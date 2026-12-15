@@ -1549,7 +1549,7 @@ fun RenderPlayerButton(
       val pausedState by MPVLib.propBoolean["pause"].collectAsState()
       val isPaused = if (interactive) (pausedState ?: false) else true
       ControlsButton(
-        icon = if (isPaused) Icons.Default.Pause else Icons.Default.PlayArrow,
+        icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
         onClick = { viewModel.handleMediaPlayPause() },
         enabled = interactive,
         modifier = Modifier.size(buttonSize),
