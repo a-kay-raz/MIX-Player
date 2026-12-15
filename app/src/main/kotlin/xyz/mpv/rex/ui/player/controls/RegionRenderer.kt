@@ -29,6 +29,7 @@ fun RegionRenderer(
   modifier: Modifier = Modifier,
   buttonSpacing: Dp = MaterialTheme.spacing.small,
   horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+  compactDarkGroups: Boolean = false,
 ) {
   if (nodes.isEmpty()) return
 
@@ -41,7 +42,7 @@ fun RegionRenderer(
     when (node) {
       is LayoutNode.Group -> {
         if (node.buttons.isNotEmpty()) {
-          ControlsGroup {
+          ControlsGroup(compactDark = compactDarkGroups) {
             node.buttons.forEach { button -> renderButton(button, true) }
           }
         }

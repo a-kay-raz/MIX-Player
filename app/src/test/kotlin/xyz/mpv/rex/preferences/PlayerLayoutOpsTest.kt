@@ -113,13 +113,9 @@ class PlayerLayoutOpsTest {
 
     assertEquals(
       listOf(
-        PlayerButton.LOCK_CONTROLS,
-        PlayerButton.SCREEN_ROTATION,
         PlayerButton.MEDIA_PREVIOUS,
         PlayerButton.MEDIA_PLAY_PAUSE,
         PlayerButton.MEDIA_NEXT,
-        PlayerButton.PICTURE_IN_PICTURE,
-        PlayerButton.ASPECT_RATIO,
       ),
       layout[LayoutRegion.PORTRAIT_CENTER].allButtons(),
     )

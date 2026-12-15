@@ -39,17 +39,16 @@ object PlayerLayoutOps {
     )
 
   /**
-   * Default portrait rows for a fresh install: the transport row is flanked by the buttons that the
-   * landscape layout puts in its bottom corners, and the bottom dock keeps the rest.
+   * Default portrait centre for a fresh install: the compact transport pill only, like the
+   * official arrangement. Lock/rotation/PiP/aspect live in the bottom dock, not flanking the
+   * centre pill (they made the centre row span the full width and duplicated the dock).
    */
   fun defaultPortraitCenterRegion(): RegionLayout =
     RegionLayout(
       listOf(
-        LayoutNode.Group(buttons = listOf(PlayerButton.LOCK_CONTROLS, PlayerButton.SCREEN_ROTATION)),
         LayoutNode.Group(
           buttons = listOf(PlayerButton.MEDIA_PREVIOUS, PlayerButton.MEDIA_PLAY_PAUSE, PlayerButton.MEDIA_NEXT),
         ),
-        LayoutNode.Group(buttons = listOf(PlayerButton.PICTURE_IN_PICTURE, PlayerButton.ASPECT_RATIO)),
       ),
     )
 

@@ -1204,17 +1204,57 @@ fun PlayerControls(
               fallback.nodes
             }
           val run = isPlaybackControlsAtBottom
+          // Centre pill stays the compact official transport pill. Portrait centre renders
+          // previous/play/next ONLY (no extra buttons: lock/rotation/PiP/aspect live in the
+          // dock row, and saved layouts seeded with the old side groups showed them twice and
+          // stretched the centre row full width). Landscape keeps the official arrangement:
+          // buttons already in the corner rows are not repeated flanking the pill. The saved
+          // layout itself is untouched, this only filters what the centre row renders.
+          val dockButtons =
+            if (isPortrait) {
+              portraitNodes.flatMap { node ->
+                when (node) {
+                  is LayoutNode.Group -> node.buttons
+                  is LayoutNode.Button -> listOf(node.button)
+                }
+              }
+            } else {
+              listOf(LayoutRegion.BOTTOM_LEFT, LayoutRegion.BOTTOM_RIGHT, LayoutRegion.TOP_RIGHT)
+                .flatMap { playerLayout[it].allButtons() }
+            }.toSet()
+          val transportButtons =
+            setOf(
+              PlayerButton.MEDIA_PREVIOUS,
+              PlayerButton.MEDIA_PLAY_PAUSE,
+              PlayerButton.MEDIA_NEXT,
+            )
+          val visibleCenterNodes =
+            centerNodes.mapNotNull { node ->
+              when (node) {
+                is LayoutNode.Group ->
+                  node.copy(
+                    buttons = node.buttons.filter {
+                      it in transportButtons || (!isPortrait && it !in dockButtons)
+                    },
+                  ).takeIf { it.buttons.isNotEmpty() }
+                is LayoutNode.Button ->
+                  node.takeIf {
+                    it.button in transportButtons || (!isPortrait && it.button !in dockButtons)
+                  }
+              }
+            }
           RegionRenderer(
             region = centerRegion,
-            nodes = centerNodes,
+            nodes = visibleCenterNodes,
             isPortrait = isPortrait,
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
+            compactDarkGroups = !run,
             renderButton = { button, inDock ->
               val size =
                 when (button) {
-                  PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 60.dp
-                  else -> if (run) 38.dp else 44.dp
+                  PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 48.dp
+                  else -> if (run) 38.dp else 40.dp
                 }
               regionContext.Render(
                 button = button,

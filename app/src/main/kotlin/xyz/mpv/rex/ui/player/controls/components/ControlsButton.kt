@@ -199,6 +199,9 @@ fun ControlsButton(
 fun ControlsGroup(
   modifier: Modifier = Modifier,
   shape: RoundedCornerShape = LocalControlStyle.current.shape,
+  // Centre transport pill: compact height with a dark surface so the white icons stay readable
+  // over bright video (the normal translucent surface washed out to light grey there).
+  compactDark: Boolean = false,
   content: @Composable RowScope.() -> Unit,
 ) {
   val appearancePreferences = koinInject<AppearancePreferences>()
@@ -209,8 +212,8 @@ fun ControlsGroup(
   val colors = style.surfaceColors(useGlass = enableGlass, matchTheme = matchTheme)
   val hideBackground = !style.showBackground
 
-  val surfaceColor = colors.surface
-  val contentColor = colors.content
+  val surfaceColor = if (compactDark) Color.Black.copy(alpha = 0.45f) else colors.surface
+  val contentColor = if (compactDark) Color.White else colors.content
   val borderColor = colors.border
 
   val glassModifier = if (colors.useGlass) {
@@ -243,7 +246,7 @@ fun ControlsGroup(
     if (colors.useGlass) {
       Modifier.glassSurface(
         shape = shape,
-        backgroundColor = colors.glassBackground,
+        backgroundColor = if (compactDark) Color.Black.copy(alpha = 0.45f) else colors.glassBackground,
         borderColor = colors.glassBorder,
         borderWidth = 1.dp,
         outerShadowColor = Color.Black.copy(alpha = 0.00f),
@@ -274,7 +277,7 @@ fun ControlsGroup(
     } else {
       Surface(
         modifier = modifier
-          .height(ControlStyle.CAPSULE_HEIGHT)
+          .height(if (compactDark) 52.dp else ControlStyle.CAPSULE_HEIGHT)
           .then(glassSurfaceModifier),
         shape = shape,
         color = surfaceColor,
