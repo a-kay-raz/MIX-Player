@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,8 +41,22 @@ object TelegramManager {
 
   private const val TAG = "TelegramManager"
   private const val PAGE_LIMIT = 50
-  private const val SEEK_SLACK_BYTES = 8L * 1024L * 1024L
   private const val CHAT_LIST_LIMIT = 500
+
+  // Streaming download window: only this much ahead of the playhead is
+  // fetched, never the whole file (limit=0 caused auto-downloading).
+  private const val STREAM_WINDOW_BYTES = 64L * 1024L * 1024L
+  // Extend/shift the window once the playhead is this close to its end.
+  private const val STREAM_EXTEND_THRESHOLD_BYTES = 16L * 1024L * 1024L
+  // Kept behind the playhead on a window shift so demuxer back-reads work.
+  private const val STREAM_BACK_BUFFER_BYTES = 4L * 1024L * 1024L
+  // Bounded far-away range requests up to this size are metadata probes.
+  private const val PROBE_MAX_BYTES = 16L * 1024L * 1024L
+  // A probe may hold the single TDLib window at most this long before the
+  // main stream is allowed to take it back (deadlock escape).
+  private const val PROBE_HOLD_TIMEOUT_MS = 15_000L
+  // Prefetch started on play tap is cancelled if no stream opens by then.
+  private const val PREFETCH_CANCEL_DELAY_MS = 45_000L
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -90,6 +105,32 @@ object TelegramManager {
   private val fileMutexes = ConcurrentHashMap<Int, Mutex>()
   private val foldersMutex = Mutex()
 
+  /** Per-file streaming state; all fields guarded by synchronized(session). */
+  private class StreamSession {
+    var mainRefCount: Int = 0
+    var probeRefCount: Int = 0
+    var mainPosition: Long = 0L
+    var windowStart: Long = -1L
+    var windowEnd: Long = -1L
+    var probeActive: Boolean = false
+    var probeStartedAtMs: Long = 0L
+  }
+
+  /** Handle for one open HTTP range stream; release exactly once. */
+  class StreamHandle internal constructor(
+    val fileId: Int,
+    val isProbe: Boolean,
+    val start: Long,
+    val end: Long,
+  ) {
+    @Volatile
+    var released: Boolean = false
+  }
+
+  private val streamSessions = ConcurrentHashMap<Int, StreamSession>()
+  // Files with a user-requested full download; stream close must not cancel.
+  private val explicitDownloads = ConcurrentHashMap.newKeySet<Int>()
+
   // ---------------------------------------------------------------- lifecycle
 
   fun ensureStarted(context: Context) {
@@ -123,6 +164,8 @@ object TelegramManager {
       collectJob?.cancel()
       collectJob = null
       chatCache.clear()
+      streamSessions.clear()
+      explicitDownloads.clear()
       thumbnailRequests.clear()
       _folders.value = emptyList()
       scope.launch {
@@ -153,6 +196,8 @@ object TelegramManager {
     client = null
     credentials = null
     chatCache.clear()
+    streamSessions.clear()
+    explicitDownloads.clear()
     thumbnailRequests.clear()
     _folders.value = emptyList()
     _meName.value = null
@@ -320,6 +365,8 @@ object TelegramManager {
         collectJob?.cancel()
         collectJob = null
         chatCache.clear()
+        streamSessions.clear()
+        explicitDownloads.clear()
         thumbnailRequests.clear()
         _folders.value = emptyList()
         _meName.value = null
@@ -770,86 +817,337 @@ object TelegramManager {
     }
   }
 
+  // ---------------------------------------------------------- stream sessions
+
+  private fun sessionFor(fileId: Int): StreamSession =
+    streamSessions.computeIfAbsent(fileId) { StreamSession() }
+
   /**
-   * Makes sure TDLib is downloading [fileId] covering [offset] towards the
-   * end of the file. TDLib keeps a single download window per file, so a
-   * seek outside the current window restarts the download at the new offset.
+   * Registers one open HTTP range stream and classifies it. A small bounded
+   * request far from the main position (e.g. mpv reading the moov tail) is a
+   * probe: it may borrow the single TDLib download window, but the main
+   * window is restored when it closes. Open-ended requests (start/seek) are
+   * always the main stream.
    */
-  suspend fun ensureDownloadWindow(fileId: Int, offset: Long): TdApi.File? {
-    val current = client ?: return null
-    val mutex = fileMutexes.computeIfAbsent(fileId) { Mutex() }
-    return mutex.withLock {
-      val file = getFileState(fileId) ?: return@withLock null
-      val local = file.local
-      if (local != null && local.isDownloadingCompleted) return@withLock file
-      val downloadOffset = local?.downloadOffset ?: 0L
-      val prefix = local?.downloadedPrefixSize ?: 0L
-      val active = local?.isDownloadingActive == true
-      val coversOffset = offset >= downloadOffset && offset < downloadOffset + prefix
-      if (active && offset >= downloadOffset &&
-        offset <= downloadOffset + prefix + SEEK_SLACK_BYTES
-      ) {
-        // Already downloading from at or before the requested offset to EOF,
-        // and the offset is close enough that the window will reach it soon.
-        return@withLock file
+  fun acquireStream(fileId: Int, start: Long, end: Long, openEnded: Boolean): StreamHandle {
+    val session = sessionFor(fileId)
+    val length = end - start + 1
+    val isProbe = synchronized(session) {
+      val mainPos = session.mainPosition
+      val farFromMain = end < mainPos - STREAM_BACK_BUFFER_BYTES ||
+        start > mainPos + STREAM_WINDOW_BYTES
+      val probe = !openEnded && length <= PROBE_MAX_BYTES &&
+        session.mainRefCount > 0 && farFromMain
+      if (probe) {
+        session.probeRefCount++
+      } else {
+        session.mainRefCount++
+        session.mainPosition = start
       }
-      if (!active && coversOffset) {
-        // Bytes are on disk but download stopped (e.g. app restart): resume
-        // from the end of the downloaded prefix so playback can continue.
-        val resumeFrom = downloadOffset + prefix
-        return@withLock startDownload(current, fileId, resumeFrom)
-      }
-      startDownload(current, fileId, offset)
+      probe
+    }
+    return StreamHandle(fileId, isProbe, start, end)
+  }
+
+  /** Tracks the main playhead so probe restore/extension aim at the right place. */
+  fun noteStreamPosition(handle: StreamHandle, position: Long) {
+    if (handle.isProbe || handle.released) return
+    val session = streamSessions[handle.fileId] ?: return
+    synchronized(session) {
+      if (position > session.mainPosition) session.mainPosition = position
     }
   }
 
-  private suspend fun startDownload(
+  /**
+   * Releases one stream. Last stream out cancels the download (unless a
+   * user-requested full download is running); a closing probe hands the
+   * window back to the main stream.
+   */
+  fun releaseStream(handle: StreamHandle) {
+    if (handle.released) return
+    handle.released = true
+    val session = streamSessions[handle.fileId] ?: return
+    var restoreMainAt: Long? = null
+    var cancel = false
+    synchronized(session) {
+      if (handle.isProbe) {
+        session.probeRefCount = maxOf(0, session.probeRefCount - 1)
+        if (session.probeRefCount == 0) session.probeActive = false
+        if (session.mainRefCount > 0) restoreMainAt = session.mainPosition
+      } else {
+        session.mainRefCount = maxOf(0, session.mainRefCount - 1)
+      }
+      if (session.mainRefCount == 0 && session.probeRefCount == 0) {
+        restoreMainAt = null
+        cancel = true
+        session.windowStart = -1L
+        session.windowEnd = -1L
+        session.probeActive = false
+      }
+    }
+    val restoreAt = restoreMainAt
+    if (restoreAt != null) {
+      scope.launch { ensureMainWindow(handle.fileId, restoreAt, force = true) }
+    } else if (cancel) {
+      scope.launch { cancelStreamDownload(handle.fileId) }
+    }
+  }
+
+  /**
+   * Starts the bounded window download as soon as play is tapped, before mpv
+   * probes, so the first bytes are already arriving. Resume position is not
+   * known here, so this starts at 0; a resume seek re-aims the window via
+   * the first open-ended range request. Cancelled if no stream opens.
+   */
+  fun prefetchStream(item: TelegramVideoItem) {
+    val session = sessionFor(item.fileId)
+    val alreadyPlaying = synchronized(session) {
+      if (session.mainRefCount == 0) session.mainPosition = 0L
+      session.mainRefCount > 0
+    }
+    if (alreadyPlaying) return
+    scope.launch {
+      ensureMainWindow(
+        item.fileId, 0L, force = false, fileSize = item.sizeBytes, allowIdle = true,
+      )
+      delay(PREFETCH_CANCEL_DELAY_MS)
+      val stillIdle = synchronized(session) {
+        session.mainRefCount == 0 && session.probeRefCount == 0
+      }
+      if (stillIdle) cancelStreamDownload(item.fileId)
+    }
+  }
+
+  /** Cancels the streaming download unless a stream/explicit download needs it. */
+  private suspend fun cancelStreamDownload(fileId: Int) {
+    val current = client ?: return
+    val mutex = fileMutexes.computeIfAbsent(fileId) { Mutex() }
+    mutex.withLock {
+      // Re-check under the file mutex: a new stream may have opened while
+      // this cancel was queued, and it must not lose its download.
+      val session = streamSessions[fileId]
+      val inUse = session != null && synchronized(session) {
+        session.mainRefCount > 0 || session.probeRefCount > 0
+      }
+      if (inUse || explicitDownloads.contains(fileId)) return@withLock
+      try {
+        // CancelDownloadFile(fileId, onlyIfPending): false stops an active
+        // download too; a completed file is left alone by TDLib.
+        current.send(TdApi.CancelDownloadFile(fileId, false))
+      } catch (e: Exception) {
+        Log.w(TAG, "CancelDownloadFile failed for $fileId", e)
+      }
+    }
+  }
+
+  private fun availableEnd(file: TdApi.File, fileSize: Long): Long {
+    val local = file.local ?: return 0L
+    return if (local.isDownloadingCompleted) {
+      maxOf(fileSize, local.downloadOffset + local.downloadedPrefixSize)
+    } else {
+      local.downloadOffset + local.downloadedPrefixSize
+    }
+  }
+
+  private fun bytesAvailable(file: TdApi.File?, offset: Long, minBytes: Long, fileSize: Long): Boolean {
+    if (file == null) return false
+    val local = file.local ?: return false
+    if (local.isDownloadingCompleted) return true
+    return offset >= local.downloadOffset &&
+      availableEnd(file, fileSize) >= offset + minBytes
+  }
+
+  private suspend fun startWindowDownload(
     current: TdClient,
     fileId: Int,
     offset: Long,
+    limit: Long,
   ): TdApi.File? {
     return try {
-      val file = current.send(TdApi.DownloadFile(fileId, 32, offset, 0L, false))
+      val file = current.send(TdApi.DownloadFile(fileId, 32, offset, limit, false))
       _fileStates.value = _fileStates.value + (file.id to file)
       file
     } catch (e: Exception) {
-      Log.w(TAG, "DownloadFile failed for $fileId at $offset", e)
+      Log.w(TAG, "DownloadFile failed for $fileId at $offset limit $limit", e)
       null
     }
   }
 
   /**
+   * Ensures the bounded main window covers [offset] with room ahead.
+   * TDLib keeps one download stretch per file; re-issuing DownloadFile with
+   * the same offset and a larger limit extends it, and shifting the offset
+   * (keeping a small back-buffer) drops bytes far behind the playhead so
+   * storage does not grow to the whole file.
+   */
+  private suspend fun ensureMainWindow(
+    fileId: Int,
+    offset: Long,
+    force: Boolean,
+    fileSize: Long = 0L,
+    allowIdle: Boolean = false,
+  ): TdApi.File? {
+    val current = client ?: return null
+    if (explicitDownloads.contains(fileId)) return _fileStates.value[fileId]
+    val session = sessionFor(fileId)
+    val mutex = fileMutexes.computeIfAbsent(fileId) { Mutex() }
+    return mutex.withLock {
+      if (explicitDownloads.contains(fileId)) return@withLock _fileStates.value[fileId]
+      // A queued ensure must not restart the download after the last stream
+      // closed and cancelled it (prefetch is the only idle caller).
+      val idle = synchronized(session) {
+        session.mainRefCount == 0 && session.probeRefCount == 0
+      }
+      if (idle && !allowIdle) return@withLock _fileStates.value[fileId]
+      val file = getFileState(fileId) ?: return@withLock null
+      val local = file.local
+      if (local != null && local.isDownloadingCompleted) return@withLock file
+      val size = if (fileSize > 0L) fileSize else fileSizeOf(file)
+      val active = local?.isDownloadingActive == true
+
+      val probeHolding = synchronized(session) {
+        session.probeActive &&
+          System.currentTimeMillis() - session.probeStartedAtMs < PROBE_HOLD_TIMEOUT_MS
+      }
+      if (probeHolding && !force) {
+        // A probe borrowed the window; wait for its close (which restores
+        // the main window) instead of thrashing it back and forth.
+        return@withLock file
+      }
+
+      val windowStart: Long
+      val windowEnd: Long
+      synchronized(session) {
+        windowStart = session.windowStart
+        windowEnd = session.windowEnd
+        if (offset > session.mainPosition) session.mainPosition = offset
+      }
+      val inWindow = windowStart >= 0L && offset >= windowStart && offset < windowEnd
+      val roomAhead = if (inWindow) windowEnd - offset else 0L
+      val windowReachesEof = size > 0L && windowEnd >= size
+      if (inWindow && (roomAhead > STREAM_EXTEND_THRESHOLD_BYTES || windowReachesEof)) {
+        val downloadingElsewhere = local != null && local.downloadOffset != windowStart
+        if (downloadingElsewhere || (!active && availableEnd(file, size) < windowEnd)) {
+          // Window download stopped early (cancel/restart): resume it.
+          return@withLock startWindowDownload(
+            current, fileId, windowStart, windowEnd - windowStart,
+          )
+        }
+        return@withLock file
+      }
+
+      // Extend in place when the playhead is still in the first half of the
+      // window; otherwise shift so old bytes behind are dropped.
+      val extendInPlace = inWindow && offset - windowStart <= STREAM_WINDOW_BYTES / 2
+      val newStart = when {
+        extendInPlace -> windowStart
+        offset <= STREAM_BACK_BUFFER_BYTES -> 0L
+        else -> offset - STREAM_BACK_BUFFER_BYTES
+      }
+      var newEnd = offset + STREAM_WINDOW_BYTES
+      if (size > 0L) newEnd = minOf(newEnd, size)
+      if (newEnd <= offset) newEnd = offset + 1
+      synchronized(session) {
+        session.windowStart = newStart
+        session.windowEnd = newEnd
+        session.probeActive = false
+      }
+      startWindowDownload(current, fileId, newStart, newEnd - newStart)
+    }
+  }
+
+  /** Fetches exactly a probe range; main window is restored on probe close. */
+  private suspend fun ensureProbeWindow(handle: StreamHandle, fileSize: Long): TdApi.File? {
+    val current = client ?: return null
+    if (explicitDownloads.contains(handle.fileId)) return _fileStates.value[handle.fileId]
+    val session = sessionFor(handle.fileId)
+    val mutex = fileMutexes.computeIfAbsent(handle.fileId) { Mutex() }
+    return mutex.withLock {
+      if (explicitDownloads.contains(handle.fileId)) {
+        return@withLock _fileStates.value[handle.fileId]
+      }
+      val idle = synchronized(session) { session.probeRefCount == 0 }
+      if (idle) return@withLock _fileStates.value[handle.fileId]
+      val file = getFileState(handle.fileId) ?: return@withLock null
+      val local = file.local
+      if (local != null && local.isDownloadingCompleted) return@withLock file
+      if (bytesAvailable(file, handle.start, handle.end - handle.start + 1, fileSize)) {
+        return@withLock file
+      }
+      if (local != null && local.isDownloadingActive &&
+        local.downloadOffset == handle.start
+      ) {
+        // Probe fetch already running; don't restart it on fallback polls.
+        return@withLock file
+      }
+      synchronized(session) {
+        session.probeActive = true
+        session.probeStartedAtMs = System.currentTimeMillis()
+      }
+      startWindowDownload(
+        current, handle.fileId, handle.start, handle.end - handle.start + 1,
+      )
+    }
+  }
+
+  /**
    * Waits until at least [minBytes] are readable from [offset] (or the file
-   * is complete / timeout). Returns the latest file state, or null.
+   * is complete / timeout). Fast path returns cached UpdateFile state with
+   * no TDLib round trip; waiting subscribes to _fileStates instead of
+   * polling GetFile, with a slow fallback poll in case an update is missed
+   * or the download stalled inactive.
    */
   suspend fun waitForBytes(
-    fileId: Int,
+    handle: StreamHandle,
     offset: Long,
     minBytes: Long,
     timeoutMs: Long,
+    fileSize: Long,
   ): TdApi.File? {
+    val fileId = handle.fileId
+    val cached = _fileStates.value[fileId]
+    if (bytesAvailable(cached, offset, minBytes, fileSize)) {
+      if (!handle.isProbe) {
+        // Kick window extension early, before the playhead reaches the end.
+        val session = streamSessions[fileId]
+        val needsExtend = session != null && synchronized(session) {
+          session.windowEnd in 1..(offset + STREAM_EXTEND_THRESHOLD_BYTES) &&
+            (fileSize <= 0L || session.windowEnd < fileSize)
+        }
+        if (needsExtend) ensureMainWindow(fileId, offset, force = false, fileSize = fileSize)
+      }
+      return cached
+    }
+
+    var latest = if (handle.isProbe) {
+      ensureProbeWindow(handle, fileSize)
+    } else {
+      ensureMainWindow(fileId, offset, force = false, fileSize = fileSize)
+    }
     val deadline = System.currentTimeMillis() + timeoutMs
-    var latest = ensureDownloadWindow(fileId, offset)
     while (true) {
-      val file = latest
-      if (file != null) {
-        val local = file.local
-        if (local != null) {
-          if (local.isDownloadingCompleted) return file
-          val availableEnd = local.downloadOffset + local.downloadedPrefixSize
-          if (offset >= local.downloadOffset && availableEnd >= offset + minBytes) {
-            return file
-          }
-          if (offset < local.downloadOffset ||
-            (!local.isDownloadingActive && availableEnd < offset + minBytes)
-          ) {
-            latest = ensureDownloadWindow(fileId, offset)
-          }
+      if (bytesAvailable(latest, offset, minBytes, fileSize)) return latest
+      val remaining = deadline - System.currentTimeMillis()
+      if (remaining <= 0L) return latest
+      val updated = withTimeoutOrNull(minOf(remaining, 2_000L)) {
+        _fileStates.first { states ->
+          bytesAvailable(states[fileId], offset, minBytes, fileSize)
+        }[fileId]
+      }
+      if (updated != null) return updated
+      // Fallback: refresh state and re-ensure if the download went inactive
+      // or a probe is still holding the window past its timeout.
+      latest = getFileState(fileId) ?: latest
+      val local = latest?.local
+      if (local != null && !local.isDownloadingCompleted &&
+        !bytesAvailable(latest, offset, minBytes, fileSize)
+      ) {
+        latest = if (handle.isProbe) {
+          ensureProbeWindow(handle, fileSize) ?: latest
+        } else {
+          ensureMainWindow(fileId, offset, force = false, fileSize = fileSize) ?: latest
         }
       }
-      if (System.currentTimeMillis() >= deadline) return latest
-      delay(120)
-      latest = getFileState(fileId) ?: latest
     }
   }
 
@@ -897,6 +1195,15 @@ object TelegramManager {
           ),
         )
         thumbnailRequests.clear()
+        // Cached bytes are gone; forget window tracking (keep refcounts) so
+        // the next read restarts the window instead of trusting stale state.
+        streamSessions.values.forEach { session ->
+          synchronized(session) {
+            session.windowStart = -1L
+            session.windowEnd = -1L
+            session.probeActive = false
+          }
+        }
         _cacheSizeBytes.value = stats.size
         refreshCacheSize()
       } catch (e: Exception) {
@@ -913,6 +1220,20 @@ object TelegramManager {
    * location string.
    */
   suspend fun downloadVideoToDownloads(
+    context: Context,
+    item: TelegramVideoItem,
+  ): String {
+    // Marked explicit so stream close / prefetch timeout never cancels the
+    // user-requested full download; streaming ensure also leaves it alone.
+    explicitDownloads.add(item.fileId)
+    try {
+      return downloadVideoToDownloadsInternal(context, item)
+    } finally {
+      explicitDownloads.remove(item.fileId)
+    }
+  }
+
+  private suspend fun downloadVideoToDownloadsInternal(
     context: Context,
     item: TelegramVideoItem,
   ): String {

@@ -94,6 +94,10 @@ object TelegramPlayback {
       uris.add(Uri.parse(server.register(item)))
     }
     val current = items[index]
+    // Start the bounded download window now, before the player opens and
+    // probes, so first bytes arrive sooner. Only the tapped item, not the
+    // whole playlist.
+    TelegramManager.prefetchStream(current)
     val intent = Intent(Intent.ACTION_VIEW, uris[index])
     intent.setClass(context, PlayerActivity::class.java)
     intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)

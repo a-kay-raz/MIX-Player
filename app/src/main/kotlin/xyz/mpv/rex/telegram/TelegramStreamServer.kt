@@ -70,6 +70,9 @@ class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
     var start = 0L
     var end = size - 1
     var partial = false
+    // Open-ended (no range, or bytes=start-) is the main sequential stream;
+    // bounded ranges may be metadata probes (see TelegramManager.acquireStream).
+    var openEnded = true
 
     if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
       val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
@@ -85,14 +88,16 @@ class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
           }
           start = maxOf(0L, size - suffix)
           end = size - 1
+          openEnded = false
         } else {
           val parsedStart = startPart.toLongOrNull()
             ?: return rangeNotSatisfiable(size)
           start = parsedStart
-          end = if (endPart.isEmpty()) {
-            size - 1
+          if (endPart.isEmpty()) {
+            end = size - 1
           } else {
-            minOf(endPart.toLongOrNull() ?: (size - 1), size - 1)
+            end = minOf(endPart.toLongOrNull() ?: (size - 1), size - 1)
+            openEnded = false
           }
         }
         if (start > end || start >= size) {
@@ -111,7 +116,8 @@ class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
       return response
     }
 
-    val stream = TelegramRangeInputStream(item, start, end)
+    val handle = TelegramManager.acquireStream(item.fileId, start, end, openEnded)
+    val stream = TelegramRangeInputStream(item, start, end, handle)
     val response = newFixedLengthResponse(status, item.mimeType, stream, length)
     addStreamHeaders(response, item, start, end, size, length, partial)
     return response
@@ -185,18 +191,20 @@ class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
 }
 
 /**
- * Reads [start]..[end] from TDLib's partial file, waiting for the download
- * window to cover the read position. A seek by mpv arrives as a new HTTP
- * range request, which restarts the TDLib download at the new offset via
- * [TelegramManager.ensureDownloadWindow].
+ * Reads [start]..[end] from TDLib's partial file, waiting for the bounded
+ * download window to cover the read position. A seek by mpv arrives as a new
+ * open-ended HTTP range request, which re-aims the window. Closing releases
+ * the stream handle; the last close cancels the download.
  */
 private class TelegramRangeInputStream(
   private val item: TelegramVideoItem,
   start: Long,
   private val end: Long,
+  private val handle: TelegramManager.StreamHandle,
 ) : InputStream() {
 
   private var position: Long = start
+  private var lastNotedPosition: Long = start
   private var randomAccessFile: RandomAccessFile? = null
   private var currentPath: String? = null
   private var closed: Boolean = false
@@ -213,8 +221,12 @@ private class TelegramRangeInputStream(
     if (position > end) return -1
     val wanted = minOf(length.toLong(), end - position + 1)
     val waitBytes = minOf(wanted, WAIT_CHUNK_BYTES)
+    if (position - lastNotedPosition >= NOTE_POSITION_STEP_BYTES) {
+      lastNotedPosition = position
+      TelegramManager.noteStreamPosition(handle, position)
+    }
     val file = runBlocking {
-      TelegramManager.waitForBytes(item.fileId, position, waitBytes, WAIT_TIMEOUT_MS)
+      TelegramManager.waitForBytes(handle, position, waitBytes, WAIT_TIMEOUT_MS, item.sizeBytes)
     }
     val local = file?.local
       ?: throw IOException("Telegram file state unavailable")
@@ -249,6 +261,7 @@ private class TelegramRangeInputStream(
   }
 
   override fun close() {
+    if (closed) return
     closed = true
     try {
       randomAccessFile?.close()
@@ -257,6 +270,9 @@ private class TelegramRangeInputStream(
     }
     randomAccessFile = null
     currentPath = null
+    // Refcounted in the manager: last stream out cancels the download,
+    // a closing probe restores the main window. Idempotent there too.
+    TelegramManager.releaseStream(handle)
   }
 
   private fun openFile(path: String): RandomAccessFile {
@@ -274,7 +290,8 @@ private class TelegramRangeInputStream(
   }
 
   companion object {
-    private const val WAIT_CHUNK_BYTES = 256L * 1024L
+    private const val WAIT_CHUNK_BYTES = 1024L * 1024L
+    private const val NOTE_POSITION_STEP_BYTES = 4L * 1024L * 1024L
     private const val WAIT_TIMEOUT_MS = 60_000L
   }
 }
