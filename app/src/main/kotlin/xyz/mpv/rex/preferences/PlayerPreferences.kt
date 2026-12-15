@@ -128,7 +128,23 @@ class PlayerPreferences(
 
   val useWavySeekbar = preferenceStore.getBoolean("use_wavy_seekbar", true)
   val bottomControlsBelowSeekbar = preferenceStore.getBoolean("bottom_controls_below_seekbar", false)
-  val playbackControlsPosition = preferenceStore.getEnum("playback_controls_position", PlaybackControlsPosition.Bottom)
+  // Official REX arrangement: transport pill in the centre (portrait and landscape), dock/corner
+  // rows below. Default is Centre; existing installs still on Bottom are moved once, below.
+  val playbackControlsPosition = preferenceStore.getEnum("playback_controls_position", PlaybackControlsPosition.Center)
+  private val playbackControlsCenterMigrated =
+    preferenceStore.getBoolean("playback_controls_center_migrated", false)
+
+  init {
+    if (!playbackControlsCenterMigrated.get()) {
+      // One-time: Bottom -> Centre so existing installs get the official arrangement. Hide is a
+      // deliberate choice and stays; button layout/order prefs are not touched. After this runs,
+      // picking Bottom again in settings sticks.
+      if (playbackControlsPosition.get() == PlaybackControlsPosition.Bottom) {
+        playbackControlsPosition.set(PlaybackControlsPosition.Center)
+      }
+      playbackControlsCenterMigrated.set(true)
+    }
+  }
   val showSeekBarWhenSeeking = preferenceStore.getBoolean("show_seekbar_when_seeking", false)
   val whiteSeekBar = preferenceStore.getBoolean("white_seekbar", true)
   val showSeekbarChapters = preferenceStore.getBoolean("show_seekbar_chapters", true)

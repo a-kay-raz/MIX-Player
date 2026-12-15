@@ -384,31 +384,6 @@ fun PlayerControls(
     filtered
   }
 
-  // Portrait centre (transport) nodes, with the same empty-region fallback the transport row
-  // rendering uses, so the merged portrait bottom row below shows exactly those buttons.
-  val portraitCenterNodes = remember(playerLayout) {
-    playerLayout[LayoutRegion.PORTRAIT_CENTER].nodes.ifEmpty {
-      xyz.mpv.rex.preferences.PlayerLayoutOps.defaultPortraitCenterRegion().nodes
-    }
-  }
-
-  // Portrait + playback controls at Bottom renders ONE row: centre (transport) nodes first, then
-  // the bottom dock nodes, deduplicated by button (first occurrence wins) so buttons present in
-  // both regions (lock/PiP/aspect in saved layouts) appear once. Group structure is preserved;
-  // groups emptied by dedupe are dropped. The layout data model is untouched: the editor still
-  // edits PORTRAIT_CENTER and PORTRAIT_BOTTOM as separate regions.
-  val mergedPortraitNodes = remember(portraitCenterNodes, portraitNodes) {
-    val seen = mutableSetOf<xyz.mpv.rex.preferences.PlayerButton>()
-    (portraitCenterNodes + portraitNodes).mapNotNull { node ->
-      when (node) {
-        is LayoutNode.Group ->
-          node.copy(buttons = node.buttons.filter { seen.add(it) })
-            .takeIf { it.buttons.isNotEmpty() }
-        is LayoutNode.Button -> node.takeIf { seen.add(it.button) }
-      }
-    }
-  }
-
   var isUnlockSliderDragging by remember { mutableStateOf(false) }
 
   LaunchedEffect(
@@ -502,12 +477,6 @@ fun PlayerControls(
         val bottomControlsBelowSeekbar by playerPreferences.bottomControlsBelowSeekbar.collectAsState()
         val playbackControlsPosition by playerPreferences.playbackControlsPosition.collectAsState()
         val isPlaybackControlsAtBottom = playbackControlsPosition == PlaybackControlsPosition.Bottom
-
-        // Portrait with transport controls docked at Bottom: the centre transport row and the
-        // portrait bottom dock merge into the single scrollable row rendered in the
-        // bottomRightControls slot; the separate transport row is suppressed. Centre position
-        // keeps both rows, Hide keeps the dock only, landscape is unchanged.
-        val mergePortraitBottomRow = isPortrait && isPlaybackControlsAtBottom
 
         val brightness by viewModel.currentBrightness.collectAsState()
         val volume by viewModel.currentVolume.collectAsState()
@@ -1058,14 +1027,7 @@ fun PlayerControls(
             modifier = Modifier.constrainAs(customButtonsPortraitRef) {
                 start.linkTo(parent.start, spacing.large)
                 end.linkTo(parent.end, spacing.large)
-                // Merged single row above the seekbar: custom buttons stack above that row
-                // instead of overlapping it. In every other state they sit above the seekbar
-                // as before (merged row below the seekbar included).
-                if (mergePortraitBottomRow && !bottomControlsBelowSeekbar) {
-                  bottom.linkTo(bottomRightControls.top, spacing.medium)
-                } else {
-                  bottom.linkTo(seekbar.top, spacing.medium)
-                }
+                bottom.linkTo(seekbar.top, spacing.medium)
                 width = Dimension.fillToConstraints
                 height = Dimension.wrapContent
             }
@@ -1182,7 +1144,7 @@ fun PlayerControls(
 
         AnimatedVisibility(
           visible =
-            ((controlsShown && !areSlidersShown) && !areControlsLocked) && !loadingState.visible && playbackControlsPosition != PlaybackControlsPosition.Hide && !mergePortraitBottomRow,
+            ((controlsShown && !areSlidersShown) && !areControlsLocked) && !loadingState.visible && playbackControlsPosition != PlaybackControlsPosition.Hide,
           enter = fadeIn(playerControlsEnterAnimationSpec()),
           exit = fadeOut(playerControlsExitAnimationSpec()),
           modifier =
@@ -1232,12 +1194,14 @@ fun PlayerControls(
           val centerRegion =
             if (isPortrait) LayoutRegion.PORTRAIT_CENTER else LayoutRegion.CENTER
           val centerNodes =
-            if (isPortrait) {
-              portraitCenterNodes
-            } else {
-              playerLayout[centerRegion].nodes.ifEmpty {
-                xyz.mpv.rex.preferences.PlayerLayoutOps.defaultCenterRegion().nodes
-              }
+            playerLayout[centerRegion].nodes.ifEmpty {
+              val fallback =
+                if (isPortrait) {
+                  xyz.mpv.rex.preferences.PlayerLayoutOps.defaultPortraitCenterRegion()
+                } else {
+                  xyz.mpv.rex.preferences.PlayerLayoutOps.defaultCenterRegion()
+                }
+              fallback.nodes
             }
           val run = isPlaybackControlsAtBottom
           RegionRenderer(
@@ -1572,17 +1536,7 @@ fun PlayerControls(
               )
               .constrainAs(bottomRightControls) {
                 if (isPortrait) {
-                  if (mergePortraitBottomRow) {
-                    // Single merged row: never reference the suppressed transport row, so its
-                    // hidden slot leaves no phantom gap. Below-seekbar keeps the seekbar
-                    // anchored to this row's top (seekbar constraint) with the row at the
-                    // screen bottom; otherwise the row sits directly above the seekbar.
-                    if (bottomControlsBelowSeekbar) {
-                      bottom.linkTo(parent.bottom, spacing.large) // Space from screen bottom
-                    } else {
-                      bottom.linkTo(seekbar.top, spacing.smaller) // Tight gap to seekbar
-                    }
-                  } else if (bottomControlsBelowSeekbar) {
+                  if (bottomControlsBelowSeekbar) {
                     if (isPlaybackControlsAtBottom) {
                       bottom.linkTo(playerPauseButton.top, spacing.smaller)
                     } else {
@@ -1613,10 +1567,9 @@ fun PlayerControls(
         ) {
           if (isPortrait) {
             BottomPlayerControlsPortrait(
-              nodes = if (mergePortraitBottomRow) mergedPortraitNodes else portraitNodes,
+              nodes = portraitNodes,
               context = regionContext,
               bottomPadding = if (bottomControlsBelowSeekbar && !isPlaybackControlsAtBottom) spacing.medium else 0.dp,
-              mergedTransportRow = mergePortraitBottomRow,
             )
           } else {
             LandscapeControlsRegion(

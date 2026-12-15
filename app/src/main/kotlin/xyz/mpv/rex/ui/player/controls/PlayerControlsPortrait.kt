@@ -38,7 +38,6 @@ import xyz.mpv.rex.preferences.ControlStyle
 import xyz.mpv.rex.preferences.LayoutNode
 import xyz.mpv.rex.preferences.LayoutRegion
 import xyz.mpv.rex.preferences.LocalControlStyle
-import xyz.mpv.rex.preferences.PlayerButton
 import xyz.mpv.rex.preferences.surfaceColors
 import xyz.mpv.rex.ui.player.PlayerViewModel
 import xyz.mpv.rex.ui.player.Sheets
@@ -135,9 +134,6 @@ fun BottomPlayerControlsPortrait(
   nodes: List<LayoutNode>,
   context: PlayerButtonContext,
   bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
-  // True when this row also carries the centre transport buttons (portrait, controls at
-  // Bottom): the row grows slightly and play/pause keeps its larger transport size.
-  mergedTransportRow: Boolean = false,
 ) {
   val scrollState = rememberScrollState()
   val clickEvent = LocalPlayerButtonsClickEvent.current
@@ -162,7 +158,7 @@ fun BottomPlayerControlsPortrait(
       modifier = Modifier
         .fillMaxWidth()
         .padding(bottom = bottomPadding)
-        .height(if (mergedTransportRow) 52.dp else 48.dp),
+        .height(48.dp),
       contentAlignment = Alignment.Center,
     ) {
       Row(
@@ -181,14 +177,7 @@ fun BottomPlayerControlsPortrait(
             context.Render(
               button,
               isPortrait = true,
-              buttonSize =
-                if (mergedTransportRow && button == PlayerButton.MEDIA_PLAY_PAUSE) {
-                  46.dp
-                } else if (inDock) {
-                  38.dp
-                } else {
-                  ControlStyle.CAPSULE_HEIGHT
-                },
+              buttonSize = if (inDock) 38.dp else ControlStyle.CAPSULE_HEIGHT,
             )
           },
         )
