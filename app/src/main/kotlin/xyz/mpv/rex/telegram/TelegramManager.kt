@@ -1254,6 +1254,13 @@ object TelegramManager {
       val extendInPlace = inWindow && offset - windowStart <= STREAM_BACK_BUFFER_BYTES
       val newStart = when {
         extendInPlace -> windowStart
+        // Seek jump: offset is outside the current window, so those bytes are
+        // not downloaded yet. TDLib downloads sequentially from the stretch
+        // start, so starting 4 MiB behind the seek target meant downloading
+        // 4 MiB before the first needed byte arrived -- the seek buffering.
+        // Start exactly at the target; a demuxer back-read arrives as its own
+        // range request and re-aims then.
+        !inWindow -> offset
         offset <= STREAM_BACK_BUFFER_BYTES -> 0L
         else -> offset - STREAM_BACK_BUFFER_BYTES
       }
@@ -1332,10 +1339,20 @@ object TelegramManager {
       return cached
     }
 
+    // A main-stream read outside the current window is a seek/start: it must
+    // take the window back from a metadata probe immediately instead of
+    // waiting out the probe hold. In-window extension stays non-forcing so
+    // normal playback does not thrash the window against a probe.
+    val seekOutsideWindow = !handle.isProbe && run {
+      val session = streamSessions[fileId]
+      session == null || synchronized(session) {
+        session.windowStart < 0L || offset < session.windowStart || offset >= session.windowEnd
+      }
+    }
     var latest = if (handle.isProbe) {
       ensureProbeWindow(handle, fileSize)
     } else {
-      ensureMainWindow(fileId, offset, force = false, fileSize = fileSize)
+      ensureMainWindow(fileId, offset, force = seekOutsideWindow, fileSize = fileSize)
     }
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
@@ -1358,7 +1375,7 @@ object TelegramManager {
         latest = if (handle.isProbe) {
           ensureProbeWindow(handle, fileSize) ?: latest
         } else {
-          ensureMainWindow(fileId, offset, force = false, fileSize = fileSize) ?: latest
+          ensureMainWindow(fileId, offset, force = seekOutsideWindow, fileSize = fileSize) ?: latest
         }
       }
     }

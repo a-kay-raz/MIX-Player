@@ -24,6 +24,11 @@ class PlaybackManager(
     companion object {
         private const val TAG = "PlaybackManager"
         private const val SEEK_COALESCE_REMOTE_MS = 150L
+
+        // Telegram loopback streams: every intermediate drag seek re-aims the
+        // bounded TDLib download window, so coalesce harder while scrubbing
+        // and let the final position start downloading sooner.
+        private const val SEEK_COALESCE_TELEGRAM_MS = 350L
         private const val SEEK_COALESCE_LOCAL_MS = 40L
 
         // mpv divides every A/V sync correction by its autosync option.
@@ -92,8 +97,14 @@ class PlaybackManager(
         if (!canAccessMpv()) return
         seekJob = scope.launch(Dispatchers.IO) {
             if (!isActive || !canAccessMpv()) return@launch
-            val isRemote = runCatching { MPVLib.getPropertyString("path") }.getOrNull()?.startsWith("http", ignoreCase = true) == true
-            val coalesceMs = if (isRemote) SEEK_COALESCE_REMOTE_MS else SEEK_COALESCE_LOCAL_MS
+            val currentPath = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+            val isRemote = currentPath?.startsWith("http", ignoreCase = true) == true
+            val isTelegram = isRemote && currentPath?.contains("/tg/") == true
+            val coalesceMs = when {
+              isTelegram -> SEEK_COALESCE_TELEGRAM_MS
+              isRemote -> SEEK_COALESCE_REMOTE_MS
+              else -> SEEK_COALESCE_LOCAL_MS
+            }
             val timeSinceLastSeek = SystemClock.elapsedRealtime() - lastSeekAt
             if (timeSinceLastSeek < coalesceMs) {
                 delay(coalesceMs - timeSinceLastSeek)

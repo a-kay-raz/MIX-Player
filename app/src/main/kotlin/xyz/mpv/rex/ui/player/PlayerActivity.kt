@@ -972,6 +972,10 @@ class PlayerActivity :
         // download-frontier hiccups do not pause playback. mpv's default
         // readahead is ~1 s, which made every hiccup a buffering pause.
         add("cache=yes")
+        // Do not hold playback after a seek until a full second of cache has
+        // refilled (mpv default cache-pause-wait=1): start as soon as data
+        // flows; the readahead cache still absorbs frontier hiccups.
+        add("cache-pause-wait=0")
         add("demuxer-readahead-secs=30")
         add("demuxer-max-bytes=16777216")
         add("demuxer-max-back-bytes=4194304")
