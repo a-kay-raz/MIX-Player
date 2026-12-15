@@ -491,7 +491,7 @@ private fun ControlButtons(
       contentPadding = PaddingValues(0.dp),
     ) {
       Icon(
-        if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+        if (isPaused) Icons.Default.Pause else Icons.Default.PlayArrow,
         contentDescription = null,
         modifier = Modifier.size(32.dp),
       )
