@@ -28,6 +28,9 @@ data class TelegramFolder(
   val minithumbnail: ByteArray?,
   val order: Long,
   val isPinned: Boolean,
+  /** True only when the chat is in the archive list and not in the main list. */
+  val isArchived: Boolean = false,
+  val isMuted: Boolean = false,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -37,7 +40,9 @@ data class TelegramFolder(
       kind == other.kind &&
       photoFileId == other.photoFileId &&
       order == other.order &&
-      isPinned == other.isPinned
+      isPinned == other.isPinned &&
+      isArchived == other.isArchived &&
+      isMuted == other.isMuted
   }
 
   override fun hashCode(): Int {
@@ -47,11 +52,13 @@ data class TelegramFolder(
     result = 31 * result + (photoFileId ?: 0)
     result = 31 * result + order.hashCode()
     result = 31 * result + isPinned.hashCode()
+    result = 31 * result + isArchived.hashCode()
+    result = 31 * result + isMuted.hashCode()
     return result
   }
 }
 
-/** A single playable video message inside a folder. */
+/** A single playable video (or, with the audio filter on, audio) message. */
 data class TelegramVideoItem(
   val chatId: Long,
   val messageId: Long,
@@ -67,6 +74,9 @@ data class TelegramVideoItem(
   val height: Int,
   val thumbnailFileId: Int?,
   val minithumbnail: ByteArray?,
+  val isAudio: Boolean = false,
+  /** Owning chat title; filled in Library mode, empty inside a folder. */
+  val chatTitle: String = "",
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -76,7 +86,8 @@ data class TelegramVideoItem(
       fileId == other.fileId &&
       title == other.title &&
       sizeBytes == other.sizeBytes &&
-      dateSec == other.dateSec
+      dateSec == other.dateSec &&
+      isAudio == other.isAudio
   }
 
   override fun hashCode(): Int {
@@ -86,29 +97,46 @@ data class TelegramVideoItem(
     result = 31 * result + title.hashCode()
     result = 31 * result + sizeBytes.hashCode()
     result = 31 * result + dateSec
+    result = 31 * result + isAudio.hashCode()
     return result
   }
 }
 
-/** Pagination cursor for the two parallel message searches (video + document). */
+/** Pagination cursor for the parallel message searches (video + document + audio). */
 data class TelegramVideoCursor(
   val videoFromMessageId: Long = 0L,
   val documentFromMessageId: Long = 0L,
+  val audioFromMessageId: Long = 0L,
   val videoDone: Boolean = false,
   val documentDone: Boolean = false,
+  val audioDone: Boolean = false,
 ) {
   val exhausted: Boolean
-    get() = videoDone && documentDone
+    get() = videoDone && documentDone && audioDone
 }
+
+/**
+ * Pagination cursor for Library mode: one global SearchMessages stream per
+ * filter, each paged by TDLib's opaque nextOffset string (empty = no more).
+ */
+data class TelegramLibraryCursor(
+  val videoOffset: String = "",
+  val documentOffset: String = "",
+  val audioOffset: String = "",
+  val videoDone: Boolean = false,
+  val documentDone: Boolean = false,
+  val audioDone: Boolean = false,
+) {
+  val exhausted: Boolean
+    get() = videoDone && documentDone && audioDone
+}
+
+data class TelegramLibraryPage(
+  val items: List<TelegramVideoItem>,
+  val nextCursor: TelegramLibraryCursor,
+)
 
 data class TelegramVideoPage(
   val items: List<TelegramVideoItem>,
   val nextCursor: TelegramVideoCursor,
 )
-
-enum class TelegramVideoSort {
-  NEWEST,
-  OLDEST,
-  NAME,
-  SIZE,
-}

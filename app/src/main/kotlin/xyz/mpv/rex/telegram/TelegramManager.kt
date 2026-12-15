@@ -105,6 +105,16 @@ object TelegramManager {
   private val fileMutexes = ConcurrentHashMap<Int, Mutex>()
   private val foldersMutex = Mutex()
 
+  // Archived chats are only fetched when the Archived Chats filter is on.
+  @Volatile
+  private var includeArchivedChats: Boolean = false
+
+  fun setIncludeArchivedChats(include: Boolean) {
+    if (includeArchivedChats == include) return
+    includeArchivedChats = include
+    refreshFolders()
+  }
+
   /** Per-file streaming state; all fields guarded by synchronized(session). */
   private class StreamSession {
     var mainRefCount: Int = 0
@@ -514,28 +524,37 @@ object TelegramManager {
     foldersMutex.withLock {
       _foldersLoading.value = true
       try {
-        // Page through the main chat list until TDLib says there is no more.
-        var guard = 0
-        while (guard < 50) {
-          guard++
-          try {
-            current.send(TdApi.LoadChats(TdApi.ChatListMain(), 100))
-          } catch (e: TdException) {
-            if (e.code == 404) break
-            throw e
-          }
-        }
-        val chats = current.send(TdApi.GetChats(TdApi.ChatListMain(), CHAT_LIST_LIMIT))
-        val ids = chats.chatIds ?: LongArray(0)
         val result = ArrayList<TelegramFolder>()
-        for (chatId in ids) {
-          val chat = chatCache[chatId] ?: try {
-            current.send(TdApi.GetChat(chatId)).also { chatCache[chatId] = it }
-          } catch (e: Exception) {
-            null
+        val seenChatIds = HashSet<Long>()
+        // Main list always; archive list only when the filter is on. Main is
+        // loaded first so a chat present in both lists keeps its main entry.
+        val chatLists = ArrayList<TdApi.ChatList>()
+        chatLists.add(TdApi.ChatListMain())
+        if (includeArchivedChats) chatLists.add(TdApi.ChatListArchive())
+        for (chatList in chatLists) {
+          // Page through the chat list until TDLib says there is no more.
+          var guard = 0
+          while (guard < 50) {
+            guard++
+            try {
+              current.send(TdApi.LoadChats(chatList, 100))
+            } catch (e: TdException) {
+              if (e.code == 404) break
+              throw e
+            }
           }
-          if (chat != null) {
-            folderFromChat(chat)?.let { result.add(it) }
+          val chats = current.send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT))
+          val ids = chats.chatIds ?: LongArray(0)
+          for (chatId in ids) {
+            if (!seenChatIds.add(chatId)) continue
+            val chat = chatCache[chatId] ?: try {
+              current.send(TdApi.GetChat(chatId)).also { chatCache[chatId] = it }
+            } catch (e: Exception) {
+              null
+            }
+            if (chat != null) {
+              folderFromChat(chat)?.let { result.add(it) }
+            }
           }
         }
         // Saved Messages may not be in the main list yet; make sure it exists.
@@ -582,15 +601,41 @@ object TelegramManager {
     }
     var order = 0L
     var pinned = false
+    var inMainList = false
+    var inArchiveList = false
+    var archiveOrder = 0L
+    var archivePinned = false
     val positions = chat.positions
     if (positions != null) {
       for (position in positions) {
-        if (position != null && position.list is TdApi.ChatListMain) {
-          order = position.order
-          pinned = position.isPinned
+        if (position == null) continue
+        when (position.list) {
+          is TdApi.ChatListMain -> {
+            inMainList = true
+            order = position.order
+            pinned = position.isPinned
+          }
+          is TdApi.ChatListArchive -> {
+            inArchiveList = true
+            archiveOrder = position.order
+            archivePinned = position.isPinned
+          }
+          else -> Unit
         }
       }
     }
+    // A chat pinned in the archive also appears in the main list; it counts
+    // as archived only when it is not in the main list, matching what the
+    // main-list-only folder view showed before the filter existed.
+    val isArchived = inArchiveList && !inMainList
+    if (isArchived) {
+      order = archiveOrder
+      pinned = archivePinned
+    }
+    val notificationSettings = chat.notificationSettings
+    val isMuted = notificationSettings != null &&
+      !notificationSettings.useDefaultMuteFor &&
+      notificationSettings.muteFor > 0
     val photo = chat.photo
     val small = photo?.small
     val mini = photo?.minithumbnail
@@ -607,6 +652,8 @@ object TelegramManager {
       minithumbnail = mini?.data,
       order = order,
       isPinned = pinned,
+      isArchived = isArchived,
+      isMuted = isMuted,
     )
   }
 
@@ -616,64 +663,62 @@ object TelegramManager {
     chatId: Long,
     query: String,
     cursor: TelegramVideoCursor,
+    includeAudio: Boolean,
   ): TelegramVideoPage {
     val current = client ?: throw IllegalStateException("Not logged in to Telegram")
     var videoFrom = cursor.videoFromMessageId
     var documentFrom = cursor.documentFromMessageId
+    var audioFrom = cursor.audioFromMessageId
     var videoDone = cursor.videoDone
     var documentDone = cursor.documentDone
+    var audioDone = cursor.audioDone || !includeAudio
     val byMessageId = LinkedHashMap<Long, TelegramVideoItem>()
 
-    if (!videoDone) {
-      val found = current.send(
+    suspend fun searchChat(filter: TdApi.SearchMessagesFilter, from: Long): TdApi.FoundChatMessages =
+      current.send(
         TdApi.SearchChatMessages(
           chatId,
           null,
           query,
           null,
-          videoFrom,
+          from,
           0,
           PAGE_LIMIT,
-          TdApi.SearchMessagesFilterVideo(),
+          filter,
         ),
       )
-      val messages = found.messages
-      if (messages != null) {
-        for (message in messages) {
-          if (message == null) continue
-          val item = videoItemFromMessage(message)
-          if (item != null) byMessageId[item.messageId] = item
+
+    fun collect(found: TdApi.FoundChatMessages) {
+      val messages = found.messages ?: return
+      for (message in messages) {
+        if (message == null) continue
+        val item = videoItemFromMessage(message) ?: continue
+        if (!includeAudio && item.isAudio) continue
+        if (!byMessageId.containsKey(item.messageId)) {
+          byMessageId[item.messageId] = item
         }
       }
+    }
+
+    if (!videoDone) {
+      val found = searchChat(TdApi.SearchMessagesFilterVideo(), videoFrom)
+      collect(found)
       videoFrom = found.nextFromMessageId
-      if (videoFrom == 0L || messages == null || messages.isEmpty()) videoDone = true
+      if (videoFrom == 0L || found.messages.isNullOrEmpty()) videoDone = true
     }
 
     if (!documentDone) {
-      val found = current.send(
-        TdApi.SearchChatMessages(
-          chatId,
-          null,
-          query,
-          null,
-          documentFrom,
-          0,
-          PAGE_LIMIT,
-          TdApi.SearchMessagesFilterDocument(),
-        ),
-      )
-      val messages = found.messages
-      if (messages != null) {
-        for (message in messages) {
-          if (message == null) continue
-          val item = videoItemFromMessage(message)
-          if (item != null && !byMessageId.containsKey(item.messageId)) {
-            byMessageId[item.messageId] = item
-          }
-        }
-      }
+      val found = searchChat(TdApi.SearchMessagesFilterDocument(), documentFrom)
+      collect(found)
       documentFrom = found.nextFromMessageId
-      if (documentFrom == 0L || messages == null || messages.isEmpty()) documentDone = true
+      if (documentFrom == 0L || found.messages.isNullOrEmpty()) documentDone = true
+    }
+
+    if (!audioDone) {
+      val found = searchChat(TdApi.SearchMessagesFilterAudio(), audioFrom)
+      collect(found)
+      audioFrom = found.nextFromMessageId
+      if (audioFrom == 0L || found.messages.isNullOrEmpty()) audioDone = true
     }
 
     val items = byMessageId.values.sortedWith(
@@ -685,8 +730,117 @@ object TelegramManager {
       nextCursor = TelegramVideoCursor(
         videoFromMessageId = videoFrom,
         documentFromMessageId = documentFrom,
+        audioFromMessageId = audioFrom,
         videoDone = videoDone,
         documentDone = documentDone,
+        audioDone = audioDone,
+      ),
+    )
+  }
+
+  /**
+   * Library mode: one flat list across all chats via global SearchMessages
+   * (video + document, plus audio when the filter is on). Each filter is its
+   * own stream paged by TDLib's opaque nextOffset. Archived chats are only
+   * included when [includeArchived] is on (null chat list = all lists).
+   */
+  suspend fun loadLibraryPage(
+    query: String,
+    cursor: TelegramLibraryCursor,
+    includeAudio: Boolean,
+    includeArchived: Boolean,
+  ): TelegramLibraryPage {
+    val current = client ?: throw IllegalStateException("Not logged in to Telegram")
+    var videoOffset = cursor.videoOffset
+    var documentOffset = cursor.documentOffset
+    var audioOffset = cursor.audioOffset
+    var videoDone = cursor.videoDone
+    var documentDone = cursor.documentDone
+    var audioDone = cursor.audioDone || !includeAudio
+    val byKey = LinkedHashMap<String, TelegramVideoItem>()
+
+    suspend fun searchAll(
+      filter: TdApi.SearchMessagesFilter,
+      offset: String,
+    ): TdApi.FoundMessages =
+      current.send(
+        TdApi.SearchMessages(
+          if (includeArchived) null else TdApi.ChatListMain(),
+          query,
+          offset,
+          PAGE_LIMIT,
+          filter,
+          null,
+          0,
+          0,
+        ),
+      )
+
+    fun collect(found: TdApi.FoundMessages) {
+      val messages = found.messages ?: return
+      for (message in messages) {
+        if (message == null) continue
+        val item = videoItemFromMessage(message) ?: continue
+        if (!includeAudio && item.isAudio) continue
+        val key = "${item.chatId}:${item.messageId}"
+        if (!byKey.containsKey(key)) byKey[key] = item
+      }
+    }
+
+    if (!videoDone) {
+      val found = searchAll(TdApi.SearchMessagesFilterVideo(), videoOffset)
+      collect(found)
+      videoOffset = found.nextOffset ?: ""
+      if (videoOffset.isEmpty() || found.messages.isNullOrEmpty()) videoDone = true
+    }
+
+    if (!documentDone) {
+      val found = searchAll(TdApi.SearchMessagesFilterDocument(), documentOffset)
+      collect(found)
+      documentOffset = found.nextOffset ?: ""
+      if (documentOffset.isEmpty() || found.messages.isNullOrEmpty()) documentDone = true
+    }
+
+    if (!audioDone) {
+      val found = searchAll(TdApi.SearchMessagesFilterAudio(), audioOffset)
+      collect(found)
+      audioOffset = found.nextOffset ?: ""
+      if (audioOffset.isEmpty() || found.messages.isNullOrEmpty()) audioDone = true
+    }
+
+    // Fill in owning chat titles for the flat list subtitle.
+    val chatTitles = HashMap<Long, String>()
+    for (chatId in byKey.values.map { it.chatId }.distinct()) {
+      val chat = chatCache[chatId] ?: try {
+        current.send(TdApi.GetChat(chatId)).also { chatCache[chatId] = it }
+      } catch (e: Exception) {
+        null
+      }
+      val title = when {
+        chat == null -> ""
+        meUserId != 0L && (chat.type as? TdApi.ChatTypePrivate)?.userId == meUserId ->
+          "Saved Messages"
+        else -> chat.title?.takeIf { it.isNotBlank() } ?: ""
+      }
+      chatTitles[chatId] = title
+    }
+
+    val items = byKey.values
+      .map { item -> item.copy(chatTitle = chatTitles[item.chatId] ?: "") }
+      .sortedWith(
+        compareByDescending<TelegramVideoItem> { it.dateSec }
+          .thenByDescending { it.chatId }
+          .thenByDescending { it.messageId },
+      )
+    return TelegramLibraryPage(
+      items = items,
+      nextCursor = TelegramLibraryCursor(
+        videoOffset = videoOffset,
+        documentOffset = documentOffset,
+        audioOffset = audioOffset,
+        videoDone = videoDone,
+        documentDone = documentDone,
+        audioDone = audioDone,
       ),
     )
   }
@@ -725,12 +879,45 @@ object TelegramManager {
           minithumbnail = video.minithumbnail?.data,
         )
       }
+      is TdApi.MessageAudio -> {
+        val audio = content.audio ?: return null
+        val file = audio.audio ?: return null
+        val caption = content.caption?.text ?: ""
+        val fileName = audio.fileName?.takeIf { it.isNotBlank() } ?: "audio_${message.id}.mp3"
+        val audioTitle = audio.title?.takeIf { it.isNotBlank() }
+        val performer = audio.performer?.takeIf { it.isNotBlank() }
+        val title = when {
+          audioTitle != null && performer != null -> "$performer - $audioTitle"
+          audioTitle != null -> audioTitle
+          else -> displayTitle(fileName, caption)
+        }
+        TelegramVideoItem(
+          chatId = message.chatId,
+          messageId = message.id,
+          fileId = file.id,
+          title = title,
+          fileName = fileName,
+          caption = caption,
+          durationSec = audio.duration,
+          sizeBytes = fileSizeOf(file),
+          dateSec = message.date,
+          mimeType = audio.mimeType?.takeIf { it.isNotBlank() } ?: mimeFromExtension(fileName),
+          width = 0,
+          height = 0,
+          thumbnailFileId = audio.albumCoverThumbnail?.file?.id,
+          minithumbnail = audio.albumCoverMinithumbnail?.data,
+          isAudio = true,
+        )
+      }
       is TdApi.MessageDocument -> {
         val document = content.document ?: return null
         val file = document.document ?: return null
         val mime = document.mimeType ?: ""
-        val fileName = document.fileName?.takeIf { it.isNotBlank() } ?: "video_${message.id}"
-        if (!isVideoDocument(mime, fileName)) return null
+        val isVideo = isVideoDocument(mime, document.fileName ?: "")
+        val isAudio = !isVideo && isAudioDocument(mime, document.fileName ?: "")
+        if (!isVideo && !isAudio) return null
+        val fileName = document.fileName?.takeIf { it.isNotBlank() }
+          ?: if (isAudio) "audio_${message.id}" else "video_${message.id}"
         val caption = content.caption?.text ?: ""
         val thumbnail = document.thumbnail
         TelegramVideoItem(
@@ -748,6 +935,7 @@ object TelegramManager {
           height = 0,
           thumbnailFileId = thumbnail?.file?.id,
           minithumbnail = document.minithumbnail?.data,
+          isAudio = isAudio,
         )
       }
       else -> null
@@ -774,6 +962,12 @@ object TelegramManager {
     return ext in VIDEO_EXTENSIONS
   }
 
+  private fun isAudioDocument(mimeType: String, fileName: String): Boolean {
+    if (mimeType.startsWith("audio/", ignoreCase = true)) return true
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return ext in AUDIO_EXTENSIONS
+  }
+
   private fun mimeFromExtension(fileName: String): String {
     return when (fileName.substringAfterLast('.', "").lowercase()) {
       "mkv" -> "video/x-matroska"
@@ -785,6 +979,13 @@ object TelegramManager {
       "flv" -> "video/x-flv"
       "wmv" -> "video/x-ms-wmv"
       "3gp" -> "video/3gpp"
+      "mp3" -> "audio/mpeg"
+      "m4a" -> "audio/mp4"
+      "aac" -> "audio/aac"
+      "flac" -> "audio/flac"
+      "ogg", "opus" -> "audio/ogg"
+      "wav" -> "audio/wav"
+      "wma" -> "audio/x-ms-wma"
       else -> "video/mp4"
     }
   }
@@ -1304,5 +1505,9 @@ object TelegramManager {
 
   private val VIDEO_EXTENSIONS = setOf(
     "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv", "wmv", "3gp", "mpg", "mpeg",
+  )
+
+  private val AUDIO_EXTENSIONS = setOf(
+    "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "wma",
   )
 }

@@ -146,6 +146,48 @@ class BrowserPreferences(
   // Watched threshold preference (percentage 1-100)
   val watchedThreshold = preferenceStore.getInt("watched_threshold", 95)
 
+  // Telegram section sort & view preferences. Own telegram_* keys so changing
+  // the Telegram sheet never changes Home/Network (and vice versa). Defaults
+  // preserve the pre-sheet Telegram behaviour: folders pinned/activity order,
+  // videos newest first, folder view, list layout, videos only, archived
+  // chats hidden, muted chats shown.
+  val telegramSortType = preferenceStore.getEnum("telegram_sort_type", VideoSortType.Date)
+  val telegramSortOrderTitle = preferenceStore.getEnum("telegram_sort_order_title", SortOrder.Ascending)
+  val telegramSortOrderDuration = preferenceStore.getEnum("telegram_sort_order_duration", SortOrder.Descending)
+  val telegramSortOrderDate = preferenceStore.getEnum("telegram_sort_order_date", SortOrder.Descending)
+  val telegramSortOrderSize = preferenceStore.getEnum("telegram_sort_order_size", SortOrder.Descending)
+
+  fun getTelegramSortOrder(type: VideoSortType): SortOrder =
+    when (type) {
+      VideoSortType.Title -> telegramSortOrderTitle.get()
+      VideoSortType.Duration -> telegramSortOrderDuration.get()
+      VideoSortType.Date -> telegramSortOrderDate.get()
+      VideoSortType.Size -> telegramSortOrderSize.get()
+    }
+
+  fun saveTelegramSortOrder(type: VideoSortType, order: SortOrder) {
+    when (type) {
+      VideoSortType.Title -> telegramSortOrderTitle.set(order)
+      VideoSortType.Duration -> telegramSortOrderDuration.set(order)
+      VideoSortType.Date -> telegramSortOrderDate.set(order)
+      VideoSortType.Size -> telegramSortOrderSize.set(order)
+    }
+  }
+
+  val telegramViewMode = preferenceStore.getEnum("telegram_view_mode", FolderViewMode.AlbumView)
+  val telegramLayoutMode = preferenceStore.getEnum("telegram_layout_mode", MediaLayoutMode.LIST)
+  val telegramFolderGridColumnsPortrait =
+    preferenceStore.getInt("telegram_folder_grid_columns_portrait", if (isTablet) 4 else 3)
+  val telegramFolderGridColumnsLandscape =
+    preferenceStore.getInt("telegram_folder_grid_columns_landscape", 5)
+  val telegramVideoGridColumnsPortrait =
+    preferenceStore.getInt("telegram_video_grid_columns_portrait", if (isTablet) 4 else 2)
+  val telegramVideoGridColumnsLandscape =
+    preferenceStore.getInt("telegram_video_grid_columns_landscape", 4)
+  val telegramShowAudioFiles = preferenceStore.getBoolean("telegram_show_audio_files", false)
+  val telegramShowArchivedChats = preferenceStore.getBoolean("telegram_show_archived_chats", false)
+  val telegramShowMutedChats = preferenceStore.getBoolean("telegram_show_muted_chats", true)
+
   // Media visibility preferences
   val showAudioFiles = preferenceStore.getBoolean("show_audio_files", false)
   val includeNoMediaContent = preferenceStore.getBoolean("include_no_media_content", false)

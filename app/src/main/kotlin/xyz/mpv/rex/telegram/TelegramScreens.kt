@@ -17,17 +17,33 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -40,7 +56,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +84,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,7 +94,21 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.koin.compose.koinInject
+import xyz.mpv.rex.R
+import xyz.mpv.rex.preferences.BrowserPreferences
+import xyz.mpv.rex.preferences.FolderViewMode
+import xyz.mpv.rex.preferences.MediaLayoutMode
+import xyz.mpv.rex.preferences.SortOrder
+import xyz.mpv.rex.preferences.VideoSortType
+import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.presentation.Screen
+import xyz.mpv.rex.ui.browser.dialogs.ContentToggle
+import xyz.mpv.rex.ui.browser.dialogs.GridColumnSelector
+import xyz.mpv.rex.ui.browser.dialogs.MultiViewModeSelector
+import xyz.mpv.rex.ui.browser.dialogs.SortDialog
+import xyz.mpv.rex.ui.browser.dialogs.ViewModeOption
+import xyz.mpv.rex.ui.browser.dialogs.ViewModeSelector
 import xyz.mpv.rex.ui.browser.LocalNavigationBarHeight
 import xyz.mpv.rex.ui.browser.components.BrowserTopBar
 import xyz.mpv.rex.ui.browser.components.ContentSurfaceContainer
@@ -132,6 +163,262 @@ private fun TelegramSectionHeader(title: String, modifier: Modifier = Modifier) 
   )
 }
 
+
+// ------------------------------------------------------------------ sort & view
+
+/**
+ * The Home Sort & View Options sheet (same SortDialog component), wired to
+ * Telegram-only preferences so Telegram and Home never affect each other.
+ */
+@Composable
+private fun TelegramSortViewDialog(isOpen: Boolean, onDismiss: () -> Unit) {
+  val preferences = koinInject<BrowserPreferences>()
+  val sortType by preferences.telegramSortType.collectAsState()
+  val orderTitle by preferences.telegramSortOrderTitle.collectAsState()
+  val orderDuration by preferences.telegramSortOrderDuration.collectAsState()
+  val orderDate by preferences.telegramSortOrderDate.collectAsState()
+  val orderSize by preferences.telegramSortOrderSize.collectAsState()
+  val sortOrder = when (sortType) {
+    VideoSortType.Title -> orderTitle
+    VideoSortType.Duration -> orderDuration
+    VideoSortType.Date -> orderDate
+    VideoSortType.Size -> orderSize
+  }
+  val viewMode by preferences.telegramViewMode.collectAsState()
+  val layoutMode by preferences.telegramLayoutMode.collectAsState()
+  val showAudio by preferences.telegramShowAudioFiles.collectAsState()
+  val showArchived by preferences.telegramShowArchivedChats.collectAsState()
+  val showMuted by preferences.telegramShowMutedChats.collectAsState()
+  val folderColumnsPortrait by preferences.telegramFolderGridColumnsPortrait.collectAsState()
+  val folderColumnsLandscape by preferences.telegramFolderGridColumnsLandscape.collectAsState()
+  val videoColumnsPortrait by preferences.telegramVideoGridColumnsPortrait.collectAsState()
+  val videoColumnsLandscape by preferences.telegramVideoGridColumnsLandscape.collectAsState()
+
+  val configuration = LocalConfiguration.current
+  val isLandscape =
+    configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+  val folderColumns = if (isLandscape) folderColumnsLandscape else folderColumnsPortrait
+  val videoColumns = if (isLandscape) videoColumnsLandscape else videoColumnsPortrait
+
+  SortDialog(
+    isOpen = isOpen,
+    onDismiss = onDismiss,
+    title = stringResource(R.string.sort_and_view_options),
+    sortType = sortType.displayName,
+    onSortTypeChange = { typeName ->
+      VideoSortType.entries.find { it.displayName == typeName }?.let { newType ->
+        if (newType == sortType) {
+          val newOrder =
+            if (sortOrder.isAscending) SortOrder.Descending else SortOrder.Ascending
+          preferences.saveTelegramSortOrder(newType, newOrder)
+        } else {
+          preferences.telegramSortType.set(newType)
+        }
+      }
+    },
+    sortOrderAsc = sortOrder.isAscending,
+    onSortOrderChange = { isAsc ->
+      preferences.saveTelegramSortOrder(
+        sortType,
+        if (isAsc) SortOrder.Ascending else SortOrder.Descending,
+      )
+    },
+    types = listOf(
+      VideoSortType.Title.displayName,
+      VideoSortType.Duration.displayName,
+      VideoSortType.Date.displayName,
+      VideoSortType.Size.displayName,
+    ),
+    typeLabels = listOf(
+      stringResource(VideoSortType.Title.stringRes),
+      stringResource(VideoSortType.Duration.stringRes),
+      stringResource(VideoSortType.Date.stringRes),
+      stringResource(VideoSortType.Size.stringRes),
+    ),
+    icons = listOf(
+      Icons.Filled.Title,
+      Icons.Filled.AccessTime,
+      Icons.Filled.CalendarToday,
+      Icons.Filled.SwapVert,
+    ),
+    viewModeSelector = MultiViewModeSelector(
+      label = stringResource(R.string.view_mode),
+      options = listOf(
+        ViewModeOption(
+          label = stringResource(R.string.view_mode_folder),
+          icon = Icons.Filled.ViewModule,
+          isSelected = viewMode == FolderViewMode.AlbumView,
+          onClick = { preferences.telegramViewMode.set(FolderViewMode.AlbumView) },
+        ),
+        ViewModeOption(
+          label = stringResource(R.string.view_mode_tree),
+          icon = Icons.Filled.AccountTree,
+          isSelected = viewMode == FolderViewMode.FileManager,
+          onClick = { preferences.telegramViewMode.set(FolderViewMode.FileManager) },
+        ),
+        ViewModeOption(
+          label = stringResource(R.string.view_mode_library),
+          icon = Icons.Filled.VideoLibrary,
+          isSelected = viewMode == FolderViewMode.MediaLibrary,
+          onClick = { preferences.telegramViewMode.set(FolderViewMode.MediaLibrary) },
+        ),
+      ),
+    ),
+    layoutModeSelector = ViewModeSelector(
+      label = stringResource(R.string.layout),
+      firstOptionLabel = stringResource(R.string.layout_mode_list),
+      secondOptionLabel = stringResource(R.string.layout_mode_grid),
+      firstOptionIcon = Icons.AutoMirrored.Filled.ViewList,
+      secondOptionIcon = Icons.Filled.GridView,
+      isFirstOptionSelected = layoutMode == MediaLayoutMode.LIST,
+      onViewModeChange = { isFirstOption ->
+        preferences.telegramLayoutMode.set(
+          if (isFirstOption) MediaLayoutMode.LIST else MediaLayoutMode.GRID,
+        )
+      },
+    ),
+    folderGridColumnSelector = if (layoutMode == MediaLayoutMode.GRID) {
+      GridColumnSelector(
+        currentValue = folderColumns,
+        onValueChange = {
+          if (isLandscape) {
+            preferences.telegramFolderGridColumnsLandscape.set(it)
+          } else {
+            preferences.telegramFolderGridColumnsPortrait.set(it)
+          }
+        },
+        valueRange = if (isLandscape) 3f..5f else 2f..4f,
+        steps = 1,
+      )
+    } else {
+      null
+    },
+    videoGridColumnSelector = if (layoutMode == MediaLayoutMode.GRID) {
+      GridColumnSelector(
+        currentValue = videoColumns,
+        onValueChange = {
+          if (isLandscape) {
+            preferences.telegramVideoGridColumnsLandscape.set(it)
+          } else {
+            preferences.telegramVideoGridColumnsPortrait.set(it)
+          }
+        },
+        valueRange = if (isLandscape) 3f..5f else 1f..3f,
+        steps = 1,
+      )
+    } else {
+      null
+    },
+    contentToggles = listOf(
+      ContentToggle(
+        label = stringResource(R.string.filter_audio_files),
+        checked = showAudio,
+        onCheckedChange = { preferences.telegramShowAudioFiles.set(it) },
+      ),
+      ContentToggle(
+        label = "Archived Chats",
+        checked = showArchived,
+        onCheckedChange = { preferences.telegramShowArchivedChats.set(it) },
+      ),
+      ContentToggle(
+        label = "Muted Chats",
+        checked = showMuted,
+        onCheckedChange = { preferences.telegramShowMutedChats.set(it) },
+      ),
+    ),
+  )
+}
+
+/**
+ * Folder sort: Title and Date (chat activity order) apply; Duration/Size
+ * have no folder data and fall back to Date. Pinned folders stay first.
+ */
+private fun sortedTelegramFolders(
+  folders: List<TelegramFolder>,
+  sortType: VideoSortType,
+  ascending: Boolean,
+): List<TelegramFolder> {
+  val comparator = when (sortType) {
+    VideoSortType.Title ->
+      if (ascending) {
+        compareBy<TelegramFolder> { it.title.lowercase() }
+      } else {
+        compareByDescending<TelegramFolder> { it.title.lowercase() }
+      }
+    else ->
+      if (ascending) {
+        compareBy<TelegramFolder> { it.order }.thenBy { it.title.lowercase() }
+      } else {
+        compareByDescending<TelegramFolder> { it.order }.thenBy { it.title.lowercase() }
+      }
+  }
+  return folders.sortedWith(
+    compareByDescending<TelegramFolder> { it.isPinned }.then(comparator),
+  )
+}
+
+/** Video/audio sort over the loaded items (same limitation as before). */
+private fun sortedTelegramItems(
+  items: List<TelegramVideoItem>,
+  sortType: VideoSortType,
+  ascending: Boolean,
+): List<TelegramVideoItem> {
+  val comparator = when (sortType) {
+    VideoSortType.Title ->
+      if (ascending) {
+        compareBy<TelegramVideoItem> { it.title.lowercase() }
+          .thenByDescending { it.dateSec }
+      } else {
+        compareByDescending<TelegramVideoItem> { it.title.lowercase() }
+          .thenByDescending { it.dateSec }
+      }
+    VideoSortType.Duration ->
+      if (ascending) {
+        compareBy<TelegramVideoItem> { it.durationSec }.thenByDescending { it.dateSec }
+      } else {
+        compareByDescending<TelegramVideoItem> { it.durationSec }
+          .thenByDescending { it.dateSec }
+      }
+    VideoSortType.Size ->
+      if (ascending) {
+        compareBy<TelegramVideoItem> { it.sizeBytes }.thenByDescending { it.dateSec }
+      } else {
+        compareByDescending<TelegramVideoItem> { it.sizeBytes }
+          .thenByDescending { it.dateSec }
+      }
+    VideoSortType.Date ->
+      if (ascending) {
+        compareBy<TelegramVideoItem> { it.dateSec }
+          .thenBy { it.chatId }
+          .thenBy { it.messageId }
+      } else {
+        compareByDescending<TelegramVideoItem> { it.dateSec }
+          .thenByDescending { it.chatId }
+          .thenByDescending { it.messageId }
+      }
+  }
+  return items.sortedWith(comparator)
+}
+
+
+/** Current Telegram sort direction for [sortType], as Compose state. */
+@Composable
+private fun rememberTelegramSortOrder(
+  preferences: BrowserPreferences,
+  sortType: VideoSortType,
+): SortOrder {
+  val orderTitle by preferences.telegramSortOrderTitle.collectAsState()
+  val orderDuration by preferences.telegramSortOrderDuration.collectAsState()
+  val orderDate by preferences.telegramSortOrderDate.collectAsState()
+  val orderSize by preferences.telegramSortOrderSize.collectAsState()
+  return when (sortType) {
+    VideoSortType.Title -> orderTitle
+    VideoSortType.Duration -> orderDuration
+    VideoSortType.Date -> orderDate
+    VideoSortType.Size -> orderSize
+  }
+}
+
 // ------------------------------------------------------------------ tab
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,6 +430,7 @@ fun TelegramTabContent() {
   val error by TelegramManager.error.collectAsState()
   val busy by TelegramManager.busy.collectAsState()
   val navigationBarHeight = LocalNavigationBarHeight.current
+  var showSortDialog by rememberSaveable { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     TelegramManager.ensureStarted(context)
@@ -164,7 +452,11 @@ fun TelegramTabContent() {
         totalCount = 0,
         onBackClick = null,
         onCancelSelection = { },
-        onSortClick = null,
+        onSortClick = if (authState == TelegramAuthState.Ready) {
+          { showSortDialog = true }
+        } else {
+          null
+        },
         onSearchClick = null,
         onSettingsClick = { backStack.add(PreferencesScreen) },
         onDeleteClick = null,
@@ -243,6 +535,11 @@ fun TelegramTabContent() {
       }
     }
   }
+
+  TelegramSortViewDialog(
+    isOpen = showSortDialog && authState == TelegramAuthState.Ready,
+    onDismiss = { showSortDialog = false },
+  )
 }
 
 @Composable
@@ -568,20 +865,38 @@ private fun TelegramPasswordForm(hint: String, busy: Boolean) {
 private fun TelegramFolderList() {
   val context = LocalContext.current
   val backStack = LocalBackStack.current
+  val preferences = koinInject<BrowserPreferences>()
   val folders by TelegramManager.folders.collectAsState()
   val loading by TelegramManager.foldersLoading.collectAsState()
   val meName by TelegramManager.meName.collectAsState()
   val cacheSize by TelegramManager.cacheSizeBytes.collectAsState()
   val busy by TelegramManager.busy.collectAsState()
+  val sortType by preferences.telegramSortType.collectAsState()
+  val sortOrder = rememberTelegramSortOrder(preferences, sortType)
+  val viewMode by preferences.telegramViewMode.collectAsState()
+  val layoutMode by preferences.telegramLayoutMode.collectAsState()
+  val showArchived by preferences.telegramShowArchivedChats.collectAsState()
+  val showMuted by preferences.telegramShowMutedChats.collectAsState()
+  val folderColumnsPortrait by preferences.telegramFolderGridColumnsPortrait.collectAsState()
+  val folderColumnsLandscape by preferences.telegramFolderGridColumnsLandscape.collectAsState()
   var query by rememberSaveable { mutableStateOf("") }
   var showSettings by rememberSaveable { mutableStateOf(false) }
 
-  val visibleFolders = remember(folders, query) {
-    if (query.isBlank()) {
-      folders
-    } else {
-      folders.filter { it.title.contains(query.trim(), ignoreCase = true) }
+  LaunchedEffect(showArchived) {
+    TelegramManager.setIncludeArchivedChats(showArchived)
+  }
+
+  val isLandscape = LocalConfiguration.current.orientation ==
+    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+  val folderColumns = if (isLandscape) folderColumnsLandscape else folderColumnsPortrait
+
+  val visibleFolders = remember(folders, query, showArchived, showMuted, sortType, sortOrder) {
+    val filtered = folders.filter { folder ->
+      (showArchived || !folder.isArchived) &&
+        (showMuted || !folder.isMuted) &&
+        (query.isBlank() || folder.title.contains(query.trim(), ignoreCase = true))
     }
+    sortedTelegramFolders(filtered, sortType, sortOrder.isAscending)
   }
 
   Column(modifier = Modifier.fillMaxSize()) {
@@ -664,7 +979,11 @@ private fun TelegramFolderList() {
       onValueChange = { query = it },
       placeholder = {
         Text(
-          text = "Search channels and groups",
+          text = if (viewMode == FolderViewMode.MediaLibrary) {
+            "Search all videos"
+          } else {
+            "Search channels and groups"
+          },
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       },
@@ -675,6 +994,11 @@ private fun TelegramFolderList() {
         .fillMaxWidth()
         .padding(horizontal = 8.dp, vertical = 4.dp),
     )
+
+    if (viewMode == FolderViewMode.MediaLibrary) {
+      TelegramLibraryContent(query = query)
+      return@Column
+    }
 
     TelegramSectionHeader(title = "Channels and groups")
 
@@ -687,61 +1011,62 @@ private fun TelegramFolderList() {
           message = if (folders.isEmpty()) {
             "No channels or groups found."
           } else {
-            "Nothing matches your search."
+            "Nothing matches your search or filters."
           },
         )
       }
       else -> {
-        LazyColumn(
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-          verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          items(visibleFolders, key = { it.chatId }) { folder ->
-            Surface(
-              shape = RoundedCornerShape(2.dp),
-              color = telegramSheetColor(),
-              modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                  backStack.add(TelegramFolderScreen(folder.chatId, folder.title))
-                },
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                TelegramThumbnail(
-                  fileId = folder.photoFileId,
-                  minithumbnail = folder.minithumbnail,
-                  modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(14.dp)),
-                )
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = folder.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Spacer(modifier = Modifier.height(2.dp))
-                  Text(
-                    text = when (folder.kind) {
-                      TelegramFolderKind.CHANNEL -> "Channel"
-                      TelegramFolderKind.GROUP -> "Group"
-                      TelegramFolderKind.SAVED -> "Saved Messages"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
+        val sections: List<Pair<String?, List<TelegramFolder>>> =
+          if (viewMode == FolderViewMode.FileManager) {
+            listOf(
+              "Channels" to visibleFolders.filter { it.kind == TelegramFolderKind.CHANNEL },
+              "Groups" to visibleFolders.filter { it.kind == TelegramFolderKind.GROUP },
+              "Saved Messages" to visibleFolders.filter { it.kind == TelegramFolderKind.SAVED },
+            ).filter { it.second.isNotEmpty() }
+          } else {
+            listOf(null to visibleFolders)
+          }
+
+        if (layoutMode == MediaLayoutMode.GRID) {
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(folderColumns.coerceAtLeast(1)),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            for ((sectionTitle, sectionFolders) in sections) {
+              if (sectionTitle != null) {
+                item(
+                  key = "section-$sectionTitle",
+                  span = { GridItemSpan(maxLineSpan) },
+                ) {
+                  TelegramSectionHeader(title = sectionTitle)
                 }
-                Icon(
-                  imageVector = Icons.Filled.Folder,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+              }
+              gridItems(sectionFolders, key = { it.chatId }) { folder ->
+                TelegramFolderGridCard(folder) {
+                  backStack.add(TelegramFolderScreen(folder.chatId, folder.title))
+                }
+              }
+            }
+          }
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            for ((sectionTitle, sectionFolders) in sections) {
+              if (sectionTitle != null) {
+                item(key = "section-$sectionTitle") {
+                  TelegramSectionHeader(title = sectionTitle)
+                }
+              }
+              items(sectionFolders, key = { it.chatId }) { folder ->
+                TelegramFolderRow(folder) {
+                  backStack.add(TelegramFolderScreen(folder.chatId, folder.title))
+                }
               }
             }
           }
@@ -750,6 +1075,507 @@ private fun TelegramFolderList() {
     }
   }
 }
+
+private fun telegramFolderKindLabel(folder: TelegramFolder): String {
+  val kind = when (folder.kind) {
+    TelegramFolderKind.CHANNEL -> "Channel"
+    TelegramFolderKind.GROUP -> "Group"
+    TelegramFolderKind.SAVED -> "Saved Messages"
+  }
+  val flags = ArrayList<String>()
+  if (folder.isArchived) flags.add("Archived")
+  if (folder.isMuted) flags.add("Muted")
+  return if (flags.isEmpty()) kind else "$kind  •  ${flags.joinToString("  •  ")}"
+}
+
+@Composable
+private fun TelegramFolderRow(folder: TelegramFolder, onClick: () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = telegramSheetColor(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onClick() },
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      TelegramThumbnail(
+        fileId = folder.photoFileId,
+        minithumbnail = folder.minithumbnail,
+        modifier = Modifier
+          .size(52.dp)
+          .clip(RoundedCornerShape(14.dp)),
+      )
+      Spacer(modifier = Modifier.width(16.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = folder.title,
+          style = MaterialTheme.typography.titleMedium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = telegramFolderKindLabel(folder),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Icon(
+        imageVector = Icons.Filled.Folder,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
+private fun TelegramFolderGridCard(folder: TelegramFolder, onClick: () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = telegramSheetColor(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onClick() },
+  ) {
+    Column {
+      TelegramThumbnail(
+        fileId = folder.photoFileId,
+        minithumbnail = folder.minithumbnail,
+        modifier = Modifier
+          .fillMaxWidth()
+          .aspectRatio(1f)
+          .clip(RoundedCornerShape(14.dp)),
+      )
+      Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Text(
+          text = folder.title,
+          style = MaterialTheme.typography.bodyMedium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = telegramFolderKindLabel(folder),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ library
+
+@Composable
+private fun TelegramLibraryContent(query: String) {
+  val preferences = koinInject<BrowserPreferences>()
+  val scope = rememberCoroutineScope()
+  val sortType by preferences.telegramSortType.collectAsState()
+  val sortOrder = rememberTelegramSortOrder(preferences, sortType)
+  val includeAudio by preferences.telegramShowAudioFiles.collectAsState()
+  val includeArchived by preferences.telegramShowArchivedChats.collectAsState()
+
+  var items by remember { mutableStateOf<List<TelegramVideoItem>>(emptyList()) }
+  var cursor by remember { mutableStateOf(TelegramLibraryCursor()) }
+  var loading by remember { mutableStateOf(false) }
+  var loadError by remember { mutableStateOf<String?>(null) }
+  var loadJob by remember { mutableStateOf<Job?>(null) }
+
+  fun loadPage(reset: Boolean) {
+    if (loading && !reset) return
+    if (reset) loadJob?.cancel()
+    loading = true
+    loadError = null
+    val startCursor = if (reset) TelegramLibraryCursor() else cursor
+    val querySnapshot = query.trim()
+    loadJob = scope.launch {
+      try {
+        val page = withContext(Dispatchers.IO) {
+          TelegramManager.loadLibraryPage(
+            querySnapshot,
+            startCursor,
+            includeAudio,
+            includeArchived,
+          )
+        }
+        cursor = page.nextCursor
+        items = if (reset) {
+          page.items
+        } else {
+          val merged = LinkedHashMap<String, TelegramVideoItem>()
+          for (item in items) merged["${item.chatId}:${item.messageId}"] = item
+          for (item in page.items) {
+            val key = "${item.chatId}:${item.messageId}"
+            if (!merged.containsKey(key)) merged[key] = item
+          }
+          merged.values.toList()
+        }
+      } catch (e: Exception) {
+        loadError = e.message ?: "Could not load videos"
+      } finally {
+        loading = false
+      }
+    }
+  }
+
+  LaunchedEffect(query, includeAudio, includeArchived) {
+    if (query.isNotBlank()) delay(450)
+    items = emptyList()
+    cursor = TelegramLibraryCursor()
+    loadPage(reset = true)
+  }
+
+  val displayed = remember(items, sortType, sortOrder) {
+    sortedTelegramItems(items, sortType, sortOrder.isAscending)
+  }
+
+  TelegramSectionHeader(title = "All videos")
+
+  val shownError = loadError
+  if (shownError != null) {
+    Text(
+      text = shownError,
+      color = MaterialTheme.colorScheme.error,
+      style = MaterialTheme.typography.bodyMedium,
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+  }
+
+  TelegramVideoList(
+    displayed = displayed,
+    loading = loading,
+    exhausted = cursor.exhausted,
+    emptyMessage = "No videos found.",
+    showChatTitle = true,
+    onLoadMore = { loadPage(reset = false) },
+  )
+}
+
+// ------------------------------------------------------------------ video list
+
+@Composable
+private fun TelegramVideoList(
+  displayed: List<TelegramVideoItem>,
+  loading: Boolean,
+  exhausted: Boolean,
+  emptyMessage: String,
+  showChatTitle: Boolean,
+  onLoadMore: () -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val preferences = koinInject<BrowserPreferences>()
+  val fileStates by TelegramManager.fileStates.collectAsState()
+  val layoutMode by preferences.telegramLayoutMode.collectAsState()
+  val videoColumnsPortrait by preferences.telegramVideoGridColumnsPortrait.collectAsState()
+  val videoColumnsLandscape by preferences.telegramVideoGridColumnsLandscape.collectAsState()
+  var downloadingIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+  val isLandscape = LocalConfiguration.current.orientation ==
+    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+  val videoColumns = if (isLandscape) videoColumnsLandscape else videoColumnsPortrait
+
+  fun startDownload(item: TelegramVideoItem) {
+    if (downloadingIds.contains(item.fileId)) return
+    downloadingIds = downloadingIds + item.fileId
+    scope.launch {
+      try {
+        val location = withContext(Dispatchers.IO) {
+          TelegramManager.downloadVideoToDownloads(context, item)
+        }
+        Toast.makeText(context, "Downloaded: $location", Toast.LENGTH_LONG).show()
+      } catch (e: Exception) {
+        Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
+      } finally {
+        downloadingIds = downloadingIds - item.fileId
+      }
+    }
+  }
+
+  when {
+    loading && displayed.isEmpty() -> TelegramCenteredProgress("Loading videos...")
+    displayed.isEmpty() -> {
+      Column(modifier = Modifier.fillMaxSize()) {
+        EmptyState(
+          icon = Icons.Filled.Folder,
+          title = "No videos",
+          message = emptyMessage,
+          modifier = Modifier.weight(1f),
+        )
+        if (!exhausted) {
+          TelegramLoadMoreFooter(loading = loading, onLoadMore = onLoadMore)
+        }
+      }
+    }
+    layoutMode == MediaLayoutMode.GRID -> {
+      LazyVerticalGrid(
+        columns = GridCells.Fixed(videoColumns.coerceAtLeast(1)),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+      ) {
+        gridItemsIndexed(
+          displayed,
+          key = { _, item -> "${item.chatId}:${item.messageId}" },
+        ) { index, item ->
+          TelegramVideoGridCard(
+            item = item,
+            fileState = fileStates[item.fileId],
+            isDownloading = downloadingIds.contains(item.fileId),
+            showChatTitle = showChatTitle,
+            onClick = { TelegramPlayback.playItems(context, displayed, index) },
+            onDownload = { startDownload(item) },
+          )
+        }
+        if (!exhausted) {
+          item(span = { GridItemSpan(maxLineSpan) }) {
+            TelegramLoadMoreFooter(loading = loading, onLoadMore = onLoadMore)
+          }
+        }
+      }
+    }
+    else -> {
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+      ) {
+        itemsIndexed(
+          displayed,
+          key = { _, item -> "${item.chatId}:${item.messageId}" },
+        ) { index, item ->
+          TelegramVideoRow(
+            item = item,
+            fileState = fileStates[item.fileId],
+            isDownloading = downloadingIds.contains(item.fileId),
+            showChatTitle = showChatTitle,
+            onClick = { TelegramPlayback.playItems(context, displayed, index) },
+            onDownload = { startDownload(item) },
+          )
+        }
+        if (!exhausted) {
+          item {
+            TelegramLoadMoreFooter(loading = loading, onLoadMore = onLoadMore)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TelegramLoadMoreFooter(loading: Boolean, onLoadMore: () -> Unit) {
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 12.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    if (loading) {
+      CircularProgressIndicator()
+    } else {
+      OutlinedButton(onClick = onLoadMore, shape = MaterialTheme.shapes.large) {
+        Text("Load more videos")
+      }
+    }
+  }
+}
+
+@Composable
+private fun TelegramVideoRow(
+  item: TelegramVideoItem,
+  fileState: org.drinkless.tdlib.TdApi.File?,
+  isDownloading: Boolean,
+  showChatTitle: Boolean,
+  onClick: () -> Unit,
+  onDownload: () -> Unit,
+) {
+  val local = fileState?.local
+  val isDownloaded = local?.isDownloadingCompleted == true
+  val downloading = isDownloading || (local?.isDownloadingActive == true && !isDownloaded)
+  val progress = if (item.sizeBytes > 0L && local != null) {
+    ((local.downloadedSize * 100L) / item.sizeBytes).toInt().coerceIn(0, 100)
+  } else {
+    0
+  }
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = telegramSheetColor(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onClick() },
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        TelegramThumbnail(
+          fileId = item.thumbnailFileId,
+          minithumbnail = item.minithumbnail,
+          modifier = Modifier
+            .width(104.dp)
+            .height(60.dp)
+            .clip(RoundedCornerShape(14.dp)),
+        )
+        Icon(
+          imageVector = if (item.isAudio) Icons.Filled.MusicNote else Icons.Filled.PlayArrow,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onPrimary,
+          modifier = Modifier
+            .size(30.dp)
+            .background(
+              MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+              RoundedCornerShape(50),
+            )
+            .padding(4.dp),
+        )
+      }
+      Spacer(modifier = Modifier.width(16.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = item.title,
+          style = MaterialTheme.typography.bodyMedium,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = buildVideoMeta(item, showChatTitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (downloading && !isDownloaded) {
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = "Downloading $progress%",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+      }
+      if (isDownloaded) {
+        Icon(
+          imageVector = Icons.Filled.CheckCircle,
+          contentDescription = "Downloaded",
+          tint = MaterialTheme.colorScheme.primary,
+        )
+      } else {
+        IconButton(onClick = onDownload) {
+          if (downloading) {
+            CircularProgressIndicator(modifier = Modifier.size(22.dp))
+          } else {
+            Icon(Icons.Filled.Download, contentDescription = "Download")
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TelegramVideoGridCard(
+  item: TelegramVideoItem,
+  fileState: org.drinkless.tdlib.TdApi.File?,
+  isDownloading: Boolean,
+  showChatTitle: Boolean,
+  onClick: () -> Unit,
+  onDownload: () -> Unit,
+) {
+  val local = fileState?.local
+  val isDownloaded = local?.isDownloadingCompleted == true
+  val downloading = isDownloading || (local?.isDownloadingActive == true && !isDownloaded)
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = telegramSheetColor(),
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onClick() },
+  ) {
+    Column {
+      Box {
+        TelegramThumbnail(
+          fileId = item.thumbnailFileId,
+          minithumbnail = item.minithumbnail,
+          modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(14.dp)),
+        )
+        if (item.durationSec > 0) {
+          Text(
+            text = formatDuration(item.durationSec),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(6.dp)
+              .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+              .padding(horizontal = 7.dp, vertical = 2.dp),
+          )
+        }
+        if (isDownloaded) {
+          Icon(
+            imageVector = Icons.Filled.CheckCircle,
+            contentDescription = "Downloaded",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(6.dp)
+              .size(22.dp),
+          )
+        } else {
+          IconButton(
+            onClick = onDownload,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(2.dp)
+              .size(36.dp),
+          ) {
+            if (downloading) {
+              CircularProgressIndicator(modifier = Modifier.size(20.dp))
+            } else {
+              Icon(
+                Icons.Filled.Download,
+                contentDescription = "Download",
+                tint = Color.White,
+                modifier = Modifier
+                  .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+                  .padding(4.dp),
+              )
+            }
+          }
+        }
+      }
+      Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Text(
+          text = item.title,
+          style = MaterialTheme.typography.bodyMedium,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = buildVideoMeta(item, showChatTitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
 
 // ------------------------------------------------------------------ folder detail
 
@@ -762,18 +1588,19 @@ data class TelegramFolderScreen(
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   override fun Content() {
-    val context = LocalContext.current
     val backStack = LocalBackStack.current
     val scope = rememberCoroutineScope()
-    val fileStates by TelegramManager.fileStates.collectAsState()
+    val preferences = koinInject<BrowserPreferences>()
+    val sortType by preferences.telegramSortType.collectAsState()
+    val sortOrder = rememberTelegramSortOrder(preferences, sortType)
+    val includeAudio by preferences.telegramShowAudioFiles.collectAsState()
+    var showSortDialog by rememberSaveable { mutableStateOf(false) }
 
     var items by remember(chatId) { mutableStateOf<List<TelegramVideoItem>>(emptyList()) }
     var cursor by remember(chatId) { mutableStateOf(TelegramVideoCursor()) }
     var loading by remember(chatId) { mutableStateOf(false) }
     var loadError by remember(chatId) { mutableStateOf<String?>(null) }
     var query by rememberSaveable(chatId) { mutableStateOf("") }
-    var sort by rememberSaveable(chatId) { mutableStateOf(TelegramVideoSort.NEWEST) }
-    var downloadingIds by remember(chatId) { mutableStateOf<Set<Int>>(emptySet()) }
     var loadJob by remember(chatId) { mutableStateOf<Job?>(null) }
 
     fun loadPage(reset: Boolean, querySnapshot: String = query) {
@@ -782,10 +1609,16 @@ data class TelegramFolderScreen(
       loading = true
       loadError = null
       val startCursor = if (reset) TelegramVideoCursor() else cursor
+      val audioSnapshot = includeAudio
       loadJob = scope.launch {
         try {
           val page = withContext(Dispatchers.IO) {
-            TelegramManager.loadVideoPage(chatId, querySnapshot.trim(), startCursor)
+            TelegramManager.loadVideoPage(
+              chatId,
+              querySnapshot.trim(),
+              startCursor,
+              audioSnapshot,
+            )
           }
           cursor = page.nextCursor
           items = if (reset) {
@@ -806,25 +1639,15 @@ data class TelegramFolderScreen(
       }
     }
 
-    LaunchedEffect(chatId, query) {
+    LaunchedEffect(chatId, query, includeAudio) {
       if (query.isNotBlank()) delay(450)
       items = emptyList()
       cursor = TelegramVideoCursor()
       loadPage(reset = true)
     }
 
-    val displayed = remember(items, sort) {
-      when (sort) {
-        TelegramVideoSort.NEWEST -> items.sortedWith(
-          compareByDescending<TelegramVideoItem> { it.dateSec }
-            .thenByDescending { it.messageId },
-        )
-        TelegramVideoSort.OLDEST -> items.sortedWith(
-          compareBy<TelegramVideoItem> { it.dateSec }.thenBy { it.messageId },
-        )
-        TelegramVideoSort.NAME -> items.sortedBy { it.title.lowercase() }
-        TelegramVideoSort.SIZE -> items.sortedByDescending { it.sizeBytes }
-      }
+    val displayed = remember(items, sortType, sortOrder) {
+      sortedTelegramItems(items, sortType, sortOrder.isAscending)
     }
 
     val topAppBarState = rememberTopAppBarState()
@@ -843,7 +1666,7 @@ data class TelegramFolderScreen(
           totalCount = 0,
           onBackClick = { backStack.navigateBack() },
           onCancelSelection = { },
-          onSortClick = null,
+          onSortClick = { showSortDialog = true },
           onSearchClick = null,
           onSettingsClick = { backStack.add(PreferencesScreen) },
           onDeleteClick = null,
@@ -873,250 +1696,56 @@ data class TelegramFolderScreen(
           ),
         ),
       ) {
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(telegramSheetColor()),
-      ) {
-      Column(
-        modifier = Modifier.fillMaxSize(),
-      ) {
-        OutlinedTextField(
-          value = query,
-          onValueChange = { query = it },
-          placeholder = {
-            Text(
-              text = "Search videos in this folder",
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          },
-          singleLine = true,
-          leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-          shape = MaterialTheme.shapes.large,
+        Box(
           modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .fillMaxSize()
+            .background(telegramSheetColor()),
         ) {
-          FilterChip(
-            selected = sort == TelegramVideoSort.NEWEST,
-            onClick = { sort = TelegramVideoSort.NEWEST },
-            label = { Text("Newest") },
-          )
-          FilterChip(
-            selected = sort == TelegramVideoSort.OLDEST,
-            onClick = { sort = TelegramVideoSort.OLDEST },
-            label = { Text("Oldest") },
-          )
-          FilterChip(
-            selected = sort == TelegramVideoSort.NAME,
-            onClick = { sort = TelegramVideoSort.NAME },
-            label = { Text("Name") },
-          )
-          FilterChip(
-            selected = sort == TelegramVideoSort.SIZE,
-            onClick = { sort = TelegramVideoSort.SIZE },
-            label = { Text("Size") },
-          )
-        }
+          Column(modifier = Modifier.fillMaxSize()) {
+            OutlinedTextField(
+              value = query,
+              onValueChange = { query = it },
+              placeholder = {
+                Text(
+                  text = "Search videos in this folder",
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              },
+              singleLine = true,
+              leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+              shape = MaterialTheme.shapes.large,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
 
-        val shownError = loadError
-        if (shownError != null) {
-          Text(
-            text = shownError,
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-          )
-        }
-
-        when {
-          loading && items.isEmpty() -> TelegramCenteredProgress("Loading videos...")
-          displayed.isEmpty() -> {
-            Column(modifier = Modifier.fillMaxSize()) {
-              EmptyState(
-                icon = Icons.Filled.Folder,
-                title = "No videos",
-                message = "No videos found in this folder.",
-                modifier = Modifier.weight(1f),
+            val shownError = loadError
+            if (shownError != null) {
+              Text(
+                text = shownError,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
               )
-              if (!cursor.exhausted) {
-                Box(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  if (loading) {
-                    CircularProgressIndicator()
-                  } else {
-                    OutlinedButton(
-                      onClick = { loadPage(reset = false) },
-                      shape = MaterialTheme.shapes.large,
-                    ) {
-                      Text("Load more videos")
-                    }
-                  }
-                }
-              }
             }
-          }
-          else -> {
-            LazyColumn(
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-              verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-              itemsIndexed(displayed, key = { _, item -> item.messageId }) { index, item ->
-                val fileState = fileStates[item.fileId]
-                val local = fileState?.local
-                val isDownloaded = local?.isDownloadingCompleted == true
-                val isDownloading = downloadingIds.contains(item.fileId) ||
-                  (local?.isDownloadingActive == true && !isDownloaded)
-                val progress = if (item.sizeBytes > 0L && local != null) {
-                  ((local.downloadedSize * 100L) / item.sizeBytes).toInt().coerceIn(0, 100)
-                } else {
-                  0
-                }
-                Surface(
-                  shape = RoundedCornerShape(2.dp),
-                  color = telegramSheetColor(),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                      TelegramPlayback.playItems(context, displayed, index)
-                    },
-                ) {
-                  Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      TelegramThumbnail(
-                        fileId = item.thumbnailFileId,
-                        minithumbnail = item.minithumbnail,
-                        modifier = Modifier
-                          .width(104.dp)
-                          .height(60.dp)
-                          .clip(RoundedCornerShape(14.dp)),
-                      )
-                      Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                          .size(30.dp)
-                          .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                            RoundedCornerShape(50),
-                          )
-                          .padding(4.dp),
-                      )
-                    }
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                      Spacer(modifier = Modifier.height(2.dp))
-                      Text(
-                        text = buildVideoMeta(item),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                      if (isDownloading && !isDownloaded) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                          text = "Downloading $progress%",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.primary,
-                        )
-                      }
-                    }
-                    if (isDownloaded) {
-                      Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = "Downloaded",
-                        tint = MaterialTheme.colorScheme.primary,
-                      )
-                    } else {
-                      IconButton(
-                        onClick = {
-                          if (!downloadingIds.contains(item.fileId)) {
-                            downloadingIds = downloadingIds + item.fileId
-                            scope.launch {
-                              try {
-                                val location = withContext(Dispatchers.IO) {
-                                  TelegramManager.downloadVideoToDownloads(context, item)
-                                }
-                                Toast.makeText(
-                                  context,
-                                  "Downloaded: $location",
-                                  Toast.LENGTH_LONG,
-                                ).show()
-                              } catch (e: Exception) {
-                                Toast.makeText(
-                                  context,
-                                  "Download failed: ${e.message}",
-                                  Toast.LENGTH_LONG,
-                                ).show()
-                              } finally {
-                                downloadingIds = downloadingIds - item.fileId
-                              }
-                            }
-                          }
-                        },
-                      ) {
-                        if (isDownloading) {
-                          CircularProgressIndicator(modifier = Modifier.size(22.dp))
-                        } else {
-                          Icon(Icons.Filled.Download, contentDescription = "Download")
-                        }
-                      }
-                    }
-                  }
-                }
-              }
 
-              if (!cursor.exhausted) {
-                item {
-                  Box(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    if (loading) {
-                      CircularProgressIndicator()
-                    } else {
-                      OutlinedButton(
-                        onClick = { loadPage(reset = false) },
-                        shape = MaterialTheme.shapes.large,
-                      ) {
-                        Text("Load more videos")
-                      }
-                    }
-                  }
-                }
-              }
-            }
+            TelegramVideoList(
+              displayed = displayed,
+              loading = loading,
+              exhausted = cursor.exhausted,
+              emptyMessage = "No videos found in this folder.",
+              showChatTitle = false,
+              onLoadMore = { loadPage(reset = false) },
+            )
           }
         }
-      }
-      }
       }
     }
+
+    TelegramSortViewDialog(
+      isOpen = showSortDialog,
+      onDismiss = { showSortDialog = false },
+    )
   }
 }
 
@@ -1187,8 +1816,9 @@ private fun TelegramThumbnail(
   }
 }
 
-private fun buildVideoMeta(item: TelegramVideoItem): String {
+private fun buildVideoMeta(item: TelegramVideoItem, showChatTitle: Boolean = false): String {
   val parts = ArrayList<String>()
+  if (showChatTitle && item.chatTitle.isNotBlank()) parts.add(item.chatTitle)
   if (item.durationSec > 0) parts.add(formatDuration(item.durationSec))
   if (item.sizeBytes > 0L) parts.add(formatBytes(item.sizeBytes))
   if (item.width > 0 && item.height > 0) parts.add("${item.width}x${item.height}")
