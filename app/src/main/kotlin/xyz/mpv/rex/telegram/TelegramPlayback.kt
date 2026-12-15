@@ -86,7 +86,7 @@ object TelegramPlayback {
     val server = try {
       TelegramStreamServer.getInstance()
     } catch (e: Exception) {
-      Toast.makeText(context, "Stream server start nahi hua: ${e.message}", Toast.LENGTH_LONG).show()
+      Toast.makeText(context, "Could not start the stream server: ${e.message}", Toast.LENGTH_LONG).show()
       return
     }
     val uris = ArrayList<Uri>()
@@ -120,7 +120,7 @@ object TelegramPlayback {
   fun playStored(context: Context, stablePath: String) {
     val parsed = parseStablePath(stablePath)
     if (parsed == null) {
-      Toast.makeText(context, "Telegram video link galat hai", Toast.LENGTH_SHORT).show()
+      Toast.makeText(context, "Invalid Telegram video link", Toast.LENGTH_SHORT).show()
       return
     }
     val appContext = context.applicationContext
@@ -128,7 +128,7 @@ object TelegramPlayback {
     if (TelegramManager.authState.value == TelegramAuthState.NoCredentials) {
       Toast.makeText(
         context,
-        "Telegram setup/login pehle Telegram tab me complete karo.",
+        "Complete Telegram setup/login in the Telegram tab first.",
         Toast.LENGTH_LONG,
       ).show()
       return
@@ -140,7 +140,7 @@ object TelegramPlayback {
       if (!ready) {
         Toast.makeText(
           context,
-          "Telegram login ready nahi hai. Telegram tab me login check karo.",
+          "Telegram login is not ready. Check login in the Telegram tab.",
           Toast.LENGTH_LONG,
         ).show()
         return@launch
@@ -155,7 +155,7 @@ object TelegramPlayback {
       if (item == null) {
         Toast.makeText(
           context,
-          "Telegram video nahi mila (delete ho gaya hoga)",
+          "Telegram video not found (it may have been deleted)",
           Toast.LENGTH_LONG,
         ).show()
         return@launch

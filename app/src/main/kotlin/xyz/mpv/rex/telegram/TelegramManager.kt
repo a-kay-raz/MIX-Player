@@ -235,7 +235,7 @@ object TelegramManager {
       System.loadLibrary("tdjni")
     } catch (e: Throwable) {
       Log.e(TAG, "loadLibrary tdjni failed", e)
-      _error.value = "Telegram native library load nahi hui: ${e.message}"
+      _error.value = "Could not load the Telegram native library: ${e.message}"
       _authState.value = TelegramAuthState.Closed
       return
     }
@@ -392,8 +392,8 @@ object TelegramManager {
       else -> {
         Log.d(TAG, "Unhandled authorization state: $state")
         _authState.value = TelegramAuthState.Unsupported(
-          "Ye login step app me support nahi hai (${state?.javaClass?.simpleName ?: "unknown"}). " +
-            "Telegram app me pehle login complete karke phir yahan try karo.",
+          "This login step is not supported in the app (${state?.javaClass?.simpleName ?: "unknown"}). " +
+            "Complete login in the Telegram app first, then try here again.",
         )
       }
     }
@@ -477,12 +477,12 @@ object TelegramManager {
   private fun humanizeError(throwable: Throwable): String {
     val raw = throwable.message ?: throwable.toString()
     return when {
-      raw.contains("PHONE_NUMBER_INVALID") -> "Phone number galat hai. Country code ke saath likho, jaise +91..."
-      raw.contains("PHONE_CODE_INVALID") -> "OTP code galat hai."
-      raw.contains("PHONE_CODE_EXPIRED") -> "OTP code expire ho gaya. Dobara login try karo."
-      raw.contains("PASSWORD_HASH_INVALID") -> "2FA password galat hai."
-      raw.contains("API_ID_INVALID") -> "api_id/api_hash galat hai. Setup reset karke sahi values daalo."
-      raw.contains("FLOOD_WAIT") -> "Telegram ne rate limit lagayi hai, thodi der baad try karo. ($raw)"
+      raw.contains("PHONE_NUMBER_INVALID") -> "Invalid phone number. Include the country code, for example +91..."
+      raw.contains("PHONE_CODE_INVALID") -> "Incorrect OTP code."
+      raw.contains("PHONE_CODE_EXPIRED") -> "OTP code expired. Try logging in again."
+      raw.contains("PASSWORD_HASH_INVALID") -> "Incorrect 2FA password."
+      raw.contains("API_ID_INVALID") -> "Invalid api_id/api_hash. Reset setup and enter the correct values."
+      raw.contains("FLOOD_WAIT") -> "Telegram rate limit reached. Try again after some time. ($raw)"
       throwable is TdException -> "Telegram error ${throwable.code}: $raw"
       else -> raw
     }
@@ -617,7 +617,7 @@ object TelegramManager {
     query: String,
     cursor: TelegramVideoCursor,
   ): TelegramVideoPage {
-    val current = client ?: throw IllegalStateException("Telegram login nahi hai")
+    val current = client ?: throw IllegalStateException("Not logged in to Telegram")
     var videoFrom = cursor.videoFromMessageId
     var documentFrom = cursor.documentFromMessageId
     var videoDone = cursor.videoDone
@@ -1237,7 +1237,7 @@ object TelegramManager {
     context: Context,
     item: TelegramVideoItem,
   ): String {
-    val current = client ?: throw IllegalStateException("Telegram login nahi hai")
+    val current = client ?: throw IllegalStateException("Not logged in to Telegram")
     val mutex = fileMutexes.computeIfAbsent(item.fileId) { Mutex() }
     // Only the download start is serialized with streaming; the long poll
     // below must not hold the file mutex or playback of the same file blocks.
@@ -1265,12 +1265,12 @@ object TelegramManager {
     val completed = getFileState(item.fileId)
     val localPath = completed?.local?.path
     if (localPath.isNullOrBlank()) {
-      throw IllegalStateException("Downloaded file path nahi mila")
+      throw IllegalStateException("Downloaded file path not found")
     }
 
     val source = File(localPath)
     if (!source.exists()) {
-      throw IllegalStateException("Downloaded file missing hai")
+      throw IllegalStateException("Downloaded file is missing")
     }
     val safeName = item.fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -1281,9 +1281,9 @@ object TelegramManager {
         put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
       }
       val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        ?: throw IllegalStateException("Downloads me file create nahi hui")
+        ?: throw IllegalStateException("Could not create the file in Downloads")
       val output = resolver.openOutputStream(uri)
-        ?: throw IllegalStateException("Downloads file open nahi hui")
+        ?: throw IllegalStateException("Could not open the Downloads file")
       output.use { out ->
         source.inputStream().use { input -> input.copyTo(out) }
       }

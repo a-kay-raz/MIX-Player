@@ -17,13 +17,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
@@ -36,7 +38,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -46,9 +47,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,14 +65,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xyz.mpv.rex.presentation.Screen
+import xyz.mpv.rex.ui.browser.LocalNavigationBarHeight
+import xyz.mpv.rex.ui.browser.components.BrowserTopBar
+import xyz.mpv.rex.ui.browser.components.ContentSurfaceContainer
+import xyz.mpv.rex.ui.browser.components.rememberHeaderNestedScroll
+import xyz.mpv.rex.ui.browser.states.EmptyState
+import xyz.mpv.rex.ui.browser.states.LoadingState
+import xyz.mpv.rex.ui.preferences.PreferencesScreen
 import xyz.mpv.rex.ui.utils.LocalBackStack
 import xyz.mpv.rex.ui.utils.navigateBack
 import java.text.SimpleDateFormat
@@ -82,91 +97,161 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
+// ------------------------------------------------------------------ shared chrome
+// Values mirror Home (FolderListScreen/UnifiedExplorerContent) and Network
+// (NetworkStreamingScreen): surfaceContainer scaffold, 8.dp content sheet,
+// 3.dp row gaps, flat 2.dp rows, section headers titleMedium/primary/bold
+// with 8.dp horizontal + 12.dp vertical padding.
+
+@Composable
+private fun telegramScaffoldColor(): Color =
+  if (MaterialTheme.colorScheme.background == Color.Black) {
+    Color.Black
+  } else {
+    MaterialTheme.colorScheme.surfaceContainer
+  }
+
+@Composable
+private fun telegramSheetColor(): Color =
+  if (MaterialTheme.colorScheme.background == Color.Black) {
+    Color.Black
+  } else {
+    MaterialTheme.colorScheme.surface
+  }
+
+@Composable
+private fun TelegramSectionHeader(title: String, modifier: Modifier = Modifier) {
+  Text(
+    text = title,
+    style = MaterialTheme.typography.titleMedium,
+    color = MaterialTheme.colorScheme.primary,
+    fontWeight = FontWeight.Bold,
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 8.dp, vertical = 12.dp),
+  )
+}
+
 // ------------------------------------------------------------------ tab
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TelegramTabContent() {
   val context = LocalContext.current
+  val backStack = LocalBackStack.current
   val authState by TelegramManager.authState.collectAsState()
   val error by TelegramManager.error.collectAsState()
   val busy by TelegramManager.busy.collectAsState()
+  val navigationBarHeight = LocalNavigationBarHeight.current
 
   LaunchedEffect(Unit) {
     TelegramManager.ensureStarted(context)
   }
 
-  Column(modifier = Modifier.fillMaxSize()) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Icon(
-        imageVector = Icons.AutoMirrored.Filled.Send,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-      )
-      Spacer(modifier = Modifier.width(10.dp))
-      Text(
-        text = "Telegram",
-        style = MaterialTheme.typography.headlineSmall,
-        modifier = Modifier.weight(1f),
-      )
-      if (authState == TelegramAuthState.Ready) {
-        IconButton(onClick = { TelegramManager.refreshFolders() }) {
-          Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
-        }
-      }
-    }
+  val topAppBarState = rememberTopAppBarState()
+  val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(topAppBarState)
 
-    val currentError = error
-    if (currentError != null) {
-      Card(
+  Scaffold(
+    modifier = Modifier.nestedScroll(rememberHeaderNestedScroll(scrollBehavior)),
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    containerColor = telegramScaffoldColor(),
+    topBar = {
+      BrowserTopBar(
+        title = "Telegram",
+        scrollBehavior = scrollBehavior,
+        isInSelectionMode = false,
+        selectedCount = 0,
+        totalCount = 0,
+        onBackClick = null,
+        onCancelSelection = { },
+        onSortClick = null,
+        onSearchClick = null,
+        onSettingsClick = { backStack.add(PreferencesScreen) },
+        onDeleteClick = null,
+        onRenameClick = null,
+        isSingleSelection = false,
+        onInfoClick = null,
+        onPlayClick = null,
+        onSelectAll = null,
+        onInvertSelection = null,
+        onDeselectAll = null,
+        additionalActions = {
+          if (authState == TelegramAuthState.Ready) {
+            IconButton(onClick = { TelegramManager.refreshFolders() }) {
+              Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+            }
+          }
+        },
+      )
+    },
+  ) { padding ->
+    ContentSurfaceContainer(
+      navigationBarHeight = navigationBarHeight,
+      modifier = Modifier.padding(
+        PaddingValues(
+          start = padding.calculateStartPadding(LocalLayoutDirection.current),
+          top = padding.calculateTopPadding(),
+          end = padding.calculateEndPadding(LocalLayoutDirection.current),
+          bottom = 0.dp,
+        ),
+      ),
+    ) {
+      Box(
         modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp),
+          .fillMaxSize()
+          .background(telegramSheetColor()),
       ) {
-        Row(
-          modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = currentError,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f),
-          )
-          IconButton(onClick = { TelegramManager.dismissError() }) {
-            Icon(Icons.Filled.Close, contentDescription = "Dismiss")
+        Column(modifier = Modifier.fillMaxSize()) {
+          val currentError = error
+          if (currentError != null) {
+            Surface(
+              shape = RoundedCornerShape(2.dp),
+              color = MaterialTheme.colorScheme.errorContainer,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+              Row(
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = currentError,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { TelegramManager.dismissError() }) {
+                  Icon(Icons.Filled.Close, contentDescription = "Dismiss")
+                }
+              }
+            }
+          }
+
+          when (val state = authState) {
+            is TelegramAuthState.NoCredentials -> TelegramSetupForm()
+            is TelegramAuthState.Connecting -> TelegramConnectingContent()
+            is TelegramAuthState.LoggingOut -> TelegramCenteredProgress("Logging out...")
+            is TelegramAuthState.Closed -> TelegramClosedContent()
+            is TelegramAuthState.WaitPhone -> TelegramPhoneForm(busy)
+            is TelegramAuthState.WaitCode -> TelegramCodeForm(state.phoneNumber, busy)
+            is TelegramAuthState.WaitPassword -> TelegramPasswordForm(state.hint, busy)
+            is TelegramAuthState.Ready -> TelegramFolderList()
+            is TelegramAuthState.Unsupported -> TelegramUnsupportedContent(state.message)
           }
         }
       }
-    }
-
-    when (val state = authState) {
-      is TelegramAuthState.NoCredentials -> TelegramSetupForm()
-      is TelegramAuthState.Connecting -> TelegramConnectingContent()
-      is TelegramAuthState.LoggingOut -> TelegramCenteredProgress("Logout ho raha hai...")
-      is TelegramAuthState.Closed -> TelegramClosedContent()
-      is TelegramAuthState.WaitPhone -> TelegramPhoneForm(busy)
-      is TelegramAuthState.WaitCode -> TelegramCodeForm(state.phoneNumber, busy)
-      is TelegramAuthState.WaitPassword -> TelegramPasswordForm(state.hint, busy)
-      is TelegramAuthState.Ready -> TelegramFolderList()
-      is TelegramAuthState.Unsupported -> TelegramUnsupportedContent(state.message)
     }
   }
 }
 
 @Composable
 private fun TelegramCenteredProgress(message: String) {
-  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      CircularProgressIndicator()
-      Spacer(modifier = Modifier.height(14.dp))
-      Text(text = message, style = MaterialTheme.typography.bodyMedium)
-    }
-  }
+  LoadingState(
+    icon = Icons.AutoMirrored.Filled.Send,
+    title = message,
+    message = "Please wait",
+  )
 }
 
 @Composable
@@ -175,14 +260,21 @@ private fun TelegramUnsupportedContent(message: String) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(24.dp),
+      .padding(horizontal = 48.dp)
+      .padding(bottom = 64.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
   ) {
-    Text(text = message, style = MaterialTheme.typography.titleMedium)
+    Text(
+      text = message,
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
+      textAlign = TextAlign.Center,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
     Spacer(modifier = Modifier.height(16.dp))
     TextButton(onClick = { TelegramManager.resetAll(context) }) {
-      Text("Setup reset karo")
+      Text("Reset setup")
     }
   }
 }
@@ -191,16 +283,32 @@ private fun TelegramUnsupportedContent(message: String) {
 private fun TelegramConnectingContent() {
   val context = LocalContext.current
   Column(
-    modifier = Modifier.fillMaxSize(),
+    modifier = Modifier
+      .fillMaxSize()
+      .padding(horizontal = 48.dp)
+      .padding(bottom = 64.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
   ) {
     CircularProgressIndicator()
-    Spacer(modifier = Modifier.height(14.dp))
-    Text(text = "Telegram se connect ho raha hai...", style = MaterialTheme.typography.bodyMedium)
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(24.dp))
+    Text(
+      text = "Connecting to Telegram...",
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
+      textAlign = TextAlign.Center,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    Text(
+      text = "Please wait",
+      style = MaterialTheme.typography.bodyMedium,
+      textAlign = TextAlign.Center,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(16.dp))
     TextButton(onClick = { TelegramManager.resetAll(context) }) {
-      Text("api_id/api_hash galat hai? Setup reset karo")
+      Text("Wrong api_id/api_hash? Reset setup")
     }
   }
 }
@@ -211,21 +319,29 @@ private fun TelegramClosedContent() {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(24.dp),
+      .padding(horizontal = 48.dp)
+      .padding(bottom = 64.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
   ) {
     Text(
-      text = "Telegram session band hai.",
-      style = MaterialTheme.typography.titleMedium,
+      text = "Telegram session is closed.",
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
+      textAlign = TextAlign.Center,
+      color = MaterialTheme.colorScheme.onSurface,
     )
     Spacer(modifier = Modifier.height(16.dp))
-    Button(onClick = { TelegramManager.ensureStarted(context) }) {
-      Text("Dobara connect karo")
+    Button(
+      onClick = { TelegramManager.ensureStarted(context) },
+      modifier = Modifier.height(56.dp),
+      shape = MaterialTheme.shapes.large,
+    ) {
+      Text("Reconnect")
     }
     Spacer(modifier = Modifier.height(8.dp))
     TextButton(onClick = { TelegramManager.resetAll(context) }) {
-      Text("Setup reset karo")
+      Text("Reset setup")
     }
   }
 }
@@ -239,28 +355,31 @@ private fun TelegramSetupForm() {
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 110.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
   ) {
     item {
       Text(
-        text = "Pehli baar setup",
-        style = MaterialTheme.typography.titleLarge,
+        text = "First-time setup",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(vertical = 12.dp),
       )
-      Spacer(modifier = Modifier.height(8.dp))
       Text(
-        text = "my.telegram.org par login karke \"API development tools\" se apna " +
-          "api_id aur api_hash banao, phir yahan daalo. Ye sirf tumhare phone me " +
-          "encrypted store hoga, app ke andar hardcode nahi hai.",
+        text = "Log in at my.telegram.org, open \"API development tools\" and create " +
+          "your api_id and api_hash, then enter them here. They are stored encrypted " +
+          "on your phone only and are not hardcoded in the app.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
-      Spacer(modifier = Modifier.height(20.dp))
+      Spacer(modifier = Modifier.height(16.dp))
       OutlinedTextField(
         value = apiIdText,
         onValueChange = { apiIdText = it.filter { ch -> ch.isDigit() } },
         label = { Text("api_id") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.fillMaxWidth(),
       )
       Spacer(modifier = Modifier.height(12.dp))
@@ -270,31 +389,33 @@ private fun TelegramSetupForm() {
         label = { Text("api_hash") },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
+        shape = MaterialTheme.shapes.large,
         modifier = Modifier.fillMaxWidth(),
       )
       val shownError = localError
       if (shownError != null) {
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
           text = shownError,
           color = MaterialTheme.colorScheme.error,
           style = MaterialTheme.typography.bodyMedium,
         )
       }
-      Spacer(modifier = Modifier.height(20.dp))
+      Spacer(modifier = Modifier.height(16.dp))
       Button(
         onClick = {
           val apiId = apiIdText.toIntOrNull()
           if (apiId == null || apiId <= 0 || apiHashText.isBlank()) {
-            localError = "Sahi api_id (number) aur api_hash daalo."
+            localError = "Enter a valid api_id (number) and api_hash."
           } else {
             localError = null
             TelegramManager.saveCredentials(context, apiId, apiHashText)
           }
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().height(56.dp),
+        shape = MaterialTheme.shapes.large,
       ) {
-        Text("Save karke aage badho")
+        Text("Save and continue")
       }
     }
   }
@@ -308,35 +429,42 @@ private fun TelegramPhoneForm(busy: Boolean) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 110.dp),
+      .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
   ) {
-    Text(text = "Telegram login", style = MaterialTheme.typography.titleLarge)
-    Spacer(modifier = Modifier.height(8.dp))
     Text(
-      text = "Apna Telegram phone number country code ke saath daalo. OTP Telegram app/SMS par aayega.",
+      text = "Telegram login",
+      style = MaterialTheme.typography.titleMedium,
+      color = MaterialTheme.colorScheme.primary,
+      fontWeight = FontWeight.Bold,
+      modifier = Modifier.padding(vertical = 12.dp),
+    )
+    Text(
+      text = "Enter your Telegram phone number with country code. The OTP will arrive in the Telegram app or by SMS.",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     OutlinedTextField(
       value = phone,
       onValueChange = { phone = it },
       label = { Text("Phone number") },
       singleLine = true,
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+      shape = MaterialTheme.shapes.large,
       modifier = Modifier.fillMaxWidth(),
     )
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     Button(
       onClick = { TelegramManager.submitPhoneNumber(phone) },
       enabled = !busy && phone.trim().length >= 8,
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier.fillMaxWidth().height(56.dp),
+      shape = MaterialTheme.shapes.large,
     ) {
-      Text(if (busy) "Bhej raha hai..." else "OTP bhejo")
+      Text(if (busy) "Sending..." else "Send OTP")
     }
     Spacer(modifier = Modifier.height(8.dp))
     TextButton(onClick = { TelegramManager.resetAll(context) }) {
-      Text("api_id/api_hash badlo (setup reset)")
+      Text("Change api_id/api_hash (reset setup)")
     }
   }
 }
@@ -348,35 +476,42 @@ private fun TelegramCodeForm(phoneNumber: String, busy: Boolean) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 110.dp),
+      .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
   ) {
-    Text(text = "OTP code", style = MaterialTheme.typography.titleLarge)
-    Spacer(modifier = Modifier.height(8.dp))
+    Text(
+      text = "OTP code",
+      style = MaterialTheme.typography.titleMedium,
+      color = MaterialTheme.colorScheme.primary,
+      fontWeight = FontWeight.Bold,
+      modifier = Modifier.padding(vertical = 12.dp),
+    )
     Text(
       text = if (phoneNumber.isNotBlank()) {
-        "$phoneNumber par bheja gaya code daalo."
+        "Enter the code sent to $phoneNumber."
       } else {
-        "Telegram par bheja gaya code daalo."
+        "Enter the code sent by Telegram."
       },
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     OutlinedTextField(
       value = code,
       onValueChange = { code = it.filter { ch -> ch.isDigit() } },
       label = { Text("Code") },
       singleLine = true,
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+      shape = MaterialTheme.shapes.large,
       modifier = Modifier.fillMaxWidth(),
     )
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     Button(
       onClick = { TelegramManager.submitCode(code) },
       enabled = !busy && code.length >= 4,
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier.fillMaxWidth().height(56.dp),
+      shape = MaterialTheme.shapes.large,
     ) {
-      Text(if (busy) "Check ho raha hai..." else "Verify karo")
+      Text(if (busy) "Checking..." else "Verify")
     }
   }
 }
@@ -388,20 +523,25 @@ private fun TelegramPasswordForm(hint: String, busy: Boolean) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 110.dp),
+      .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
   ) {
-    Text(text = "2FA password", style = MaterialTheme.typography.titleLarge)
-    Spacer(modifier = Modifier.height(8.dp))
+    Text(
+      text = "2FA password",
+      style = MaterialTheme.typography.titleMedium,
+      color = MaterialTheme.colorScheme.primary,
+      fontWeight = FontWeight.Bold,
+      modifier = Modifier.padding(vertical = 12.dp),
+    )
     Text(
       text = if (hint.isNotBlank()) {
         "Hint: $hint"
       } else {
-        "Apna Telegram two-step verification password daalo."
+        "Enter your Telegram two-step verification password."
       },
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     OutlinedTextField(
       value = password,
       onValueChange = { password = it },
@@ -409,15 +549,17 @@ private fun TelegramPasswordForm(hint: String, busy: Boolean) {
       singleLine = true,
       visualTransformation = PasswordVisualTransformation(),
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+      shape = MaterialTheme.shapes.large,
       modifier = Modifier.fillMaxWidth(),
     )
-    Spacer(modifier = Modifier.height(20.dp))
+    Spacer(modifier = Modifier.height(16.dp))
     Button(
       onClick = { TelegramManager.submitPassword(password) },
       enabled = !busy && password.isNotEmpty(),
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier.fillMaxWidth().height(56.dp),
+      shape = MaterialTheme.shapes.large,
     ) {
-      Text(if (busy) "Check ho raha hai..." else "Login karo")
+      Text(if (busy) "Checking..." else "Log in")
     }
   }
 }
@@ -446,7 +588,7 @@ private fun TelegramFolderList() {
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp),
+        .padding(start = 16.dp, end = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
@@ -463,35 +605,44 @@ private fun TelegramFolderList() {
     }
 
     if (showSettings) {
-      Card(
+      Surface(
+        shape = RoundedCornerShape(2.dp),
+        color = telegramSheetColor(),
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp),
+          .padding(horizontal = 8.dp, vertical = 3.dp),
       ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-          Text(text = "Telegram settings", style = MaterialTheme.typography.titleMedium)
-          Spacer(modifier = Modifier.height(10.dp))
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+          Text(
+            text = "Telegram settings",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold,
+          )
+          Spacer(modifier = Modifier.height(8.dp))
           Text(
             text = "Cache size: ${cacheSize?.let { formatBytes(it) } ?: "—"}",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Spacer(modifier = Modifier.height(12.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = { TelegramManager.clearCache() },
               enabled = !busy,
+              shape = MaterialTheme.shapes.large,
             ) {
               Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(6.dp))
-              Text("Cache clear")
+              Text("Clear cache")
             }
-            OutlinedButton(onClick = { TelegramManager.refreshCacheSize() }) {
-              Text("Size refresh")
+            OutlinedButton(onClick = { TelegramManager.refreshCacheSize() }, shape = MaterialTheme.shapes.large) {
+              Text("Refresh size")
             }
           }
-          Spacer(modifier = Modifier.height(10.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = { TelegramManager.logout() }) {
+          Spacer(modifier = Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { TelegramManager.logout() }, shape = MaterialTheme.shapes.large) {
               Icon(
                 Icons.AutoMirrored.Filled.Logout,
                 contentDescription = null,
@@ -501,7 +652,7 @@ private fun TelegramFolderList() {
               Text("Logout")
             }
             TextButton(onClick = { TelegramManager.resetAll(context) }) {
-              Text("Setup reset")
+              Text("Reset setup")
             }
           }
         }
@@ -511,37 +662,45 @@ private fun TelegramFolderList() {
     OutlinedTextField(
       value = query,
       onValueChange = { query = it },
-      label = { Text("Channel/group search") },
+      placeholder = {
+        Text(
+          text = "Search channels and groups",
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      },
       singleLine = true,
       leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+      shape = MaterialTheme.shapes.large,
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 8.dp),
+        .padding(horizontal = 8.dp, vertical = 4.dp),
     )
 
+    TelegramSectionHeader(title = "Channels and groups")
+
     when {
-      loading && folders.isEmpty() -> TelegramCenteredProgress("Channels/groups load ho rahe hain...")
+      loading && folders.isEmpty() -> TelegramCenteredProgress("Loading channels and groups...")
       visibleFolders.isEmpty() -> {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          Text(
-            text = if (folders.isEmpty()) {
-              "Koi channel/group nahi mila."
-            } else {
-              "Search se kuch nahi mila."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
+        EmptyState(
+          icon = Icons.Filled.Folder,
+          title = if (folders.isEmpty()) "No channels or groups" else "No results",
+          message = if (folders.isEmpty()) {
+            "No channels or groups found."
+          } else {
+            "Nothing matches your search."
+          },
+        )
       }
       else -> {
         LazyColumn(
           modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 110.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           items(visibleFolders, key = { it.chatId }) { folder ->
-            Card(
+            Surface(
+              shape = RoundedCornerShape(2.dp),
+              color = telegramSheetColor(),
               modifier = Modifier
                 .fillMaxWidth()
                 .clickable {
@@ -549,7 +708,7 @@ private fun TelegramFolderList() {
                 },
             ) {
               Row(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 TelegramThumbnail(
@@ -557,9 +716,9 @@ private fun TelegramFolderList() {
                   minithumbnail = folder.minithumbnail,
                   modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .clip(RoundedCornerShape(14.dp)),
                 )
-                Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = folder.title,
@@ -567,6 +726,7 @@ private fun TelegramFolderList() {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
+                  Spacer(modifier = Modifier.height(2.dp))
                   Text(
                     text = when (folder.kind) {
                       TelegramFolderKind.CHANNEL -> "Channel"
@@ -639,7 +799,7 @@ data class TelegramFolderScreen(
             merged.values.toList()
           }
         } catch (e: Exception) {
-          loadError = e.message ?: "Videos load nahi hue"
+          loadError = e.message ?: "Could not load videos"
         } finally {
           loading = false
         }
@@ -667,18 +827,34 @@ data class TelegramFolderScreen(
       }
     }
 
+    val topAppBarState = rememberTopAppBarState()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(topAppBarState)
+
     Scaffold(
+      modifier = Modifier.nestedScroll(rememberHeaderNestedScroll(scrollBehavior)),
+      contentWindowInsets = WindowInsets(0, 0, 0, 0),
+      containerColor = telegramScaffoldColor(),
       topBar = {
-        TopAppBar(
-          title = {
-            Text(text = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          },
-          navigationIcon = {
-            IconButton(onClick = { backStack.navigateBack() }) {
-              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-          },
-          actions = {
+        BrowserTopBar(
+          title = title,
+          scrollBehavior = scrollBehavior,
+          isInSelectionMode = false,
+          selectedCount = 0,
+          totalCount = 0,
+          onBackClick = { backStack.navigateBack() },
+          onCancelSelection = { },
+          onSortClick = null,
+          onSearchClick = null,
+          onSettingsClick = { backStack.add(PreferencesScreen) },
+          onDeleteClick = null,
+          onRenameClick = null,
+          isSingleSelection = false,
+          onInfoClick = null,
+          onPlayClick = null,
+          onSelectAll = null,
+          onInvertSelection = null,
+          onDeselectAll = null,
+          additionalActions = {
             IconButton(onClick = { loadPage(reset = true) }) {
               Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
             }
@@ -686,26 +862,46 @@ data class TelegramFolderScreen(
         )
       },
     ) { padding ->
-      Column(
+      ContentSurfaceContainer(
+        navigationBarHeight = LocalNavigationBarHeight.current,
+        modifier = Modifier.padding(
+          PaddingValues(
+            start = padding.calculateStartPadding(LocalLayoutDirection.current),
+            top = padding.calculateTopPadding(),
+            end = padding.calculateEndPadding(LocalLayoutDirection.current),
+            bottom = 0.dp,
+          ),
+        ),
+      ) {
+      Box(
         modifier = Modifier
           .fillMaxSize()
-          .padding(padding),
+          .background(telegramSheetColor()),
+      ) {
+      Column(
+        modifier = Modifier.fillMaxSize(),
       ) {
         OutlinedTextField(
           value = query,
           onValueChange = { query = it },
-          label = { Text("Is folder me video search") },
+          placeholder = {
+            Text(
+              text = "Search videos in this folder",
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          },
           singleLine = true,
           leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+          shape = MaterialTheme.shapes.large,
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         )
 
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           FilterChip(
@@ -741,25 +937,31 @@ data class TelegramFolderScreen(
         }
 
         when {
-          loading && items.isEmpty() -> TelegramCenteredProgress("Videos load ho rahe hain...")
+          loading && items.isEmpty() -> TelegramCenteredProgress("Loading videos...")
           displayed.isEmpty() -> {
-            Column(
-              modifier = Modifier.fillMaxSize(),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center,
-            ) {
-              Text(
-                text = "Is folder me koi video nahi mila.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Column(modifier = Modifier.fillMaxSize()) {
+              EmptyState(
+                icon = Icons.Filled.Folder,
+                title = "No videos",
+                message = "No videos found in this folder.",
+                modifier = Modifier.weight(1f),
               )
               if (!cursor.exhausted) {
-                Spacer(modifier = Modifier.height(16.dp))
-                if (loading) {
-                  CircularProgressIndicator()
-                } else {
-                  OutlinedButton(onClick = { loadPage(reset = false) }) {
-                    Text("Aur videos load karo")
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  if (loading) {
+                    CircularProgressIndicator()
+                  } else {
+                    OutlinedButton(
+                      onClick = { loadPage(reset = false) },
+                      shape = MaterialTheme.shapes.large,
+                    ) {
+                      Text("Load more videos")
+                    }
                   }
                 }
               }
@@ -768,8 +970,8 @@ data class TelegramFolderScreen(
           else -> {
             LazyColumn(
               modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 24.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
+              contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
               itemsIndexed(displayed, key = { _, item -> item.messageId }) { index, item ->
                 val fileState = fileStates[item.fileId]
@@ -782,7 +984,9 @@ data class TelegramFolderScreen(
                 } else {
                   0
                 }
-                Card(
+                Surface(
+                  shape = RoundedCornerShape(2.dp),
+                  color = telegramSheetColor(),
                   modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
@@ -790,7 +994,7 @@ data class TelegramFolderScreen(
                     },
                 ) {
                   Row(
-                    modifier = Modifier.padding(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -800,7 +1004,7 @@ data class TelegramFolderScreen(
                         modifier = Modifier
                           .width(104.dp)
                           .height(60.dp)
-                          .clip(RoundedCornerShape(8.dp)),
+                          .clip(RoundedCornerShape(14.dp)),
                       )
                       Icon(
                         imageVector = Icons.Filled.PlayArrow,
@@ -815,15 +1019,15 @@ data class TelegramFolderScreen(
                           .padding(4.dp),
                       )
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                       Text(
                         text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                       )
-                      Spacer(modifier = Modifier.height(4.dp))
+                      Spacer(modifier = Modifier.height(2.dp))
                       Text(
                         text = buildVideoMeta(item),
                         style = MaterialTheme.typography.bodySmall,
@@ -832,6 +1036,7 @@ data class TelegramFolderScreen(
                         overflow = TextOverflow.Ellipsis,
                       )
                       if (isDownloading && !isDownloaded) {
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                           text = "Downloading $progress%",
                           style = MaterialTheme.typography.bodySmall,
@@ -857,13 +1062,13 @@ data class TelegramFolderScreen(
                                 }
                                 Toast.makeText(
                                   context,
-                                  "Download ho gaya: $location",
+                                  "Downloaded: $location",
                                   Toast.LENGTH_LONG,
                                 ).show()
                               } catch (e: Exception) {
                                 Toast.makeText(
                                   context,
-                                  "Download fail: ${e.message}",
+                                  "Download failed: ${e.message}",
                                   Toast.LENGTH_LONG,
                                 ).show()
                               } finally {
@@ -895,8 +1100,11 @@ data class TelegramFolderScreen(
                     if (loading) {
                       CircularProgressIndicator()
                     } else {
-                      OutlinedButton(onClick = { loadPage(reset = false) }) {
-                        Text("Aur videos load karo")
+                      OutlinedButton(
+                        onClick = { loadPage(reset = false) },
+                        shape = MaterialTheme.shapes.large,
+                      ) {
+                        Text("Load more videos")
                       }
                     }
                   }
@@ -905,6 +1113,8 @@ data class TelegramFolderScreen(
             }
           }
         }
+      }
+      }
       }
     }
   }
