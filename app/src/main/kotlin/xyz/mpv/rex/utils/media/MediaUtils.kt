@@ -11,6 +11,7 @@ import xyz.mpv.rex.domain.media.model.Video
 import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.ui.player.HeadlessPlaybackController
 import xyz.mpv.rex.preferences.PlayerPreferences
+import xyz.mpv.rex.telegram.TelegramPlayback
 import xyz.mpv.rex.utils.history.RecentlyPlayedOps
 import xyz.mpv.rex.database.repository.VideoMetadataCacheRepository
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
@@ -64,6 +65,18 @@ object MediaUtils : KoinComponent {
     context: Context,
     launchSource: String? = null,
   ) {
+    // Telegram history entries store a stable tg:// identity; resolve it to
+    // a fresh loopback stream URL instead of handing tg:// to the player.
+    val telegramPath = when (source) {
+      is Video -> source.path
+      is String -> source
+      is Uri -> source.toString()
+      else -> null
+    }
+    if (telegramPath != null && TelegramPlayback.isTelegramPath(telegramPath)) {
+      TelegramPlayback.playStored(context, telegramPath)
+      return
+    }
     val intent = when (source) {
       is Video -> {
         val videoUri = if (source.uri.scheme == null) {

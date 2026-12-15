@@ -7,6 +7,7 @@ object RexIcons {
     val History = MaterialSymbolIcon("history")
     val PlaylistPlay = MaterialSymbolIcon("playlist_play")
     val Language = MaterialSymbolIcon("language")
+    val Telegram = MaterialSymbolIcon("send")
     val Person = MaterialSymbolIcon("person")
     val Settings = MaterialSymbolIcon("settings")
     val Search = MaterialSymbolIcon("search")

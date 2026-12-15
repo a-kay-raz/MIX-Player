@@ -14,7 +14,7 @@ android {
   compileSdk = 36
 
   defaultConfig {
-    applicationId = "xyz.mpv.rex"
+    applicationId = "xyz.mpv.rex.tg"
     minSdk = 26
     targetSdk = 36
     versionCode = 218
@@ -26,8 +26,9 @@ android {
 
     buildConfigField("String", "GIT_SHA", "\"${getCommitSha()}\"")
     buildConfigField("int", "GIT_COUNT", getCommitCount())
-    // Enable update feature by default
-    buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "true")
+    // Fork (REX TG): upstream updater points at mpvRex/REX-Player releases,
+    // which are a different package; updates come from the fork repo instead.
+    buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "false")
     buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
     buildConfigField("boolean", "IS_PREVIEW", "false")
   }
@@ -232,6 +233,9 @@ dependencies {
   implementation(libs.fsaf)
   implementation(libs.mediainfo.lib)
   implementation(libs.mpv.lib)
+  implementation(libs.tdlib.core)
+  implementation(libs.tdlib.ktx)
+  implementation(libs.kotlinx.coroutines.android)
   implementation(libs.androidx.security.crypto)
 
   // Network protocol libraries

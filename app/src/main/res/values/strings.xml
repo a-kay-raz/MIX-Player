@@ -1,5 +1,5 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">REX Player</string>
+    <string name="app_name" translatable="false">REX TG</string>
     <string name="author_name" translatable="false">Sakhawat</string>
 
     <string name="generic_reset">Reset</string>
@@ -36,6 +36,9 @@
     <string name="pref_appearance_tab_playlists_summary">Show local custom video playlists</string>
     <string name="pref_appearance_tab_network_title">Network Streaming</string>
     <string name="pref_appearance_tab_network_summary">Access SMB, FTP, and WebDAV drives</string>
+    <string name="pref_appearance_tab_telegram_title">Telegram</string>
+    <string name="pref_appearance_tab_telegram_summary">Browse Telegram channels and groups as folders</string>
+    <string name="telegram">Telegram</string>
     <string name="pref_appearance_summary">Dark mode, Material You</string>
     <string name="pref_appearance_category_theme">Theme</string>
     <string name="pref_appearance_darkmode_system">System</string>

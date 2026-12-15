@@ -526,6 +526,12 @@ class PlayerPlaylistLoader(
    * For other network URIs (http/https/rtmp/etc.), uses a hash of the URI string to distinguish different streams.
    */
   fun getMediaIdentifier(intent: Intent, fileName: String): String {
+    // Telegram streams: stable per-message identity, independent of the
+    // loopback port/token in the stream URL.
+    intent.getStringExtra("telegram_identity")?.takeIf { it.isNotBlank() }?.let {
+      return it
+    }
+
     // Check if this is a network file played via proxy (SMB/WebDAV/FTP)
     // Use the stable network file path instead of the temporary proxy URL
     val networkFilePath = intent.getStringExtra("network_file_path")
@@ -552,6 +558,11 @@ class PlayerPlaylistLoader(
    * For network URIs (http/https/rtmp/etc.), uses a hash of the URI string to distinguish different streams.
    */
   fun getMediaIdentifierFromUri(uri: Uri, fileName: String): String {
+    // Playlist next/previous carries only URIs; derive the same stable
+    // Telegram identity from the stream URL tail.
+    xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(uri)?.let {
+      return it
+    }
     return if (uri.scheme?.startsWith("http") == true || uri.scheme == "rtmp" || uri.scheme == "ftp" || uri.scheme == "rtsp" || uri.scheme == "mms" || uri.scheme.equals("smb", ignoreCase = true)) {
       "${fileName}_${uri.toString().hashCode()}"
     } else {

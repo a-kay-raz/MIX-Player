@@ -9,6 +9,7 @@ import xyz.mpv.rex.database.entities.RecentlyPlayedEntity
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
 import xyz.mpv.rex.preferences.AdvancedPreferences
+import xyz.mpv.rex.telegram.TelegramPlayback
 import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -355,6 +356,13 @@ class HistoryManager(
      * Resolves a URI to a stable file path for history tracking.
      */
     fun resolveFilePath(uri: Uri): String {
+        // Telegram streams arrive on a loopback URL whose port/token change per
+        // session; store the stable tg:// identity instead so Recents/resume
+        // survive restarts.
+        TelegramPlayback.stablePathFromUri(uri)?.let { stable ->
+            Log.v(TAG, "resolveFilePath: $uri -> $stable")
+            return stable
+        }
         val path = when (uri.scheme) {
             "file" -> uri.path ?: uri.toString()
             "content" -> {
@@ -385,6 +393,7 @@ class HistoryManager(
     // ==================== Private Helpers ====================
 
     private fun shouldSkipHistory(path: String): Boolean {
+        if (TelegramPlayback.isTelegramPath(path)) return false
         if (path.startsWith("smb://") || path.startsWith("ftp://") || 
             path.startsWith("ftps://") || path.startsWith("webdav://")) return true
             

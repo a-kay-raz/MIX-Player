@@ -1,0 +1,280 @@
+package xyz.mpv.rex.telegram
+
+import android.net.Uri
+import android.util.Log
+import fi.iki.elonen.NanoHTTPD
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Loopback-only HTTP range server bridging mpv to TDLib range downloads.
+ *
+ * URL shape: http://127.0.0.1:<port>/<token>/tg/<chatId>/<messageId>/<fileId>/<fileName>
+ * The token is random per server start; the tg/... tail is the stable
+ * identity PlayerActivity uses for resume/history, so the changing
+ * port/token never breaks playback state.
+ */
+class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
+
+  private val token: String = generateToken()
+  private val items = ConcurrentHashMap<String, TelegramVideoItem>()
+
+  fun register(item: TelegramVideoItem): String {
+    items[keyOf(item.chatId, item.messageId, item.fileId)] = item
+    return urlFor(item)
+  }
+
+  fun clearRegistered() {
+    items.clear()
+  }
+
+  private fun keyOf(chatId: Long, messageId: Long, fileId: Int): String =
+    "$chatId:$messageId:$fileId"
+
+  fun urlFor(item: TelegramVideoItem): String {
+    val encodedName = Uri.encode(item.fileName)
+    return "http://127.0.0.1:$listeningPort/$token/tg/${item.chatId}/${item.messageId}/${item.fileId}/$encodedName"
+  }
+
+  override fun serve(session: IHTTPSession): Response {
+    val segments = session.uri.split('/').filter { it.isNotEmpty() }
+    // [token, "tg", chatId, messageId, fileId, fileName]
+    if (segments.size < 6 || segments[0] != token || segments[1] != "tg") {
+      return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+    }
+    val chatId = segments[2].toLongOrNull()
+      ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+    val messageId = segments[3].toLongOrNull()
+      ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+    val fileId = segments[4].toIntOrNull()
+      ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found")
+    val item = items[keyOf(chatId, messageId, fileId)]
+      ?: return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not registered")
+
+    val size = item.sizeBytes
+    if (size <= 0L) {
+      return newFixedLengthResponse(
+        Response.Status.INTERNAL_ERROR,
+        MIME_PLAINTEXT,
+        "Unknown file size",
+      )
+    }
+
+    val isHead = session.method == Method.HEAD
+    val rangeHeader = session.headers["range"]
+    var start = 0L
+    var end = size - 1
+    var partial = false
+
+    if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
+      val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
+      val dash = spec.indexOf('-')
+      if (dash >= 0) {
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+        if (startPart.isEmpty()) {
+          // Suffix range: last N bytes.
+          val suffix = endPart.toLongOrNull()
+          if (suffix == null || suffix <= 0L) {
+            return rangeNotSatisfiable(size)
+          }
+          start = maxOf(0L, size - suffix)
+          end = size - 1
+        } else {
+          val parsedStart = startPart.toLongOrNull()
+            ?: return rangeNotSatisfiable(size)
+          start = parsedStart
+          end = if (endPart.isEmpty()) {
+            size - 1
+          } else {
+            minOf(endPart.toLongOrNull() ?: (size - 1), size - 1)
+          }
+        }
+        if (start > end || start >= size) {
+          return rangeNotSatisfiable(size)
+        }
+        partial = true
+      }
+    }
+
+    val length = end - start + 1
+    val status = if (partial) Response.Status.PARTIAL_CONTENT else Response.Status.OK
+
+    if (isHead) {
+      val response = newFixedLengthResponse(status, item.mimeType, ByteArray(0).inputStream(), 0L)
+      addStreamHeaders(response, item, start, end, size, length, partial)
+      return response
+    }
+
+    val stream = TelegramRangeInputStream(item, start, end)
+    val response = newFixedLengthResponse(status, item.mimeType, stream, length)
+    addStreamHeaders(response, item, start, end, size, length, partial)
+    return response
+  }
+
+  private fun addStreamHeaders(
+    response: Response,
+    item: TelegramVideoItem,
+    start: Long,
+    end: Long,
+    size: Long,
+    length: Long,
+    partial: Boolean,
+  ) {
+    response.addHeader("Accept-Ranges", "bytes")
+    response.addHeader("Content-Length", length.toString())
+    response.addHeader("Cache-Control", "no-store")
+    if (partial) {
+      response.addHeader("Content-Range", "bytes $start-$end/$size")
+    }
+  }
+
+  private fun rangeNotSatisfiable(size: Long): Response {
+    val response = newFixedLengthResponse(
+      Response.Status.RANGE_NOT_SATISFIABLE,
+      MIME_PLAINTEXT,
+      "Range not satisfiable",
+    )
+    response.addHeader("Content-Range", "bytes */$size")
+    return response
+  }
+
+  companion object {
+    private const val TAG = "TelegramStreamServer"
+
+    @Volatile
+    private var instance: TelegramStreamServer? = null
+
+    fun getInstance(): TelegramStreamServer {
+      val existing = instance
+      if (existing != null) return existing
+      return synchronized(this) {
+        val current = instance
+        if (current != null) {
+          current
+        } else {
+          val created = TelegramStreamServer()
+          created.start()
+          Log.d(TAG, "Started on 127.0.0.1:${created.listeningPort}")
+          instance = created
+          created
+        }
+      }
+    }
+
+    /** Drops registered stream items (logout/reset). Server keeps running. */
+    fun clearRegistered() {
+      instance?.clearRegistered()
+    }
+
+    private fun generateToken(): String {
+      val bytes = ByteArray(16)
+      SecureRandom().nextBytes(bytes)
+      val builder = StringBuilder()
+      for (byte in bytes) {
+        builder.append(String.format("%02x", byte.toInt() and 0xFF))
+      }
+      return builder.toString()
+    }
+  }
+}
+
+/**
+ * Reads [start]..[end] from TDLib's partial file, waiting for the download
+ * window to cover the read position. A seek by mpv arrives as a new HTTP
+ * range request, which restarts the TDLib download at the new offset via
+ * [TelegramManager.ensureDownloadWindow].
+ */
+private class TelegramRangeInputStream(
+  private val item: TelegramVideoItem,
+  start: Long,
+  private val end: Long,
+) : InputStream() {
+
+  private var position: Long = start
+  private var randomAccessFile: RandomAccessFile? = null
+  private var currentPath: String? = null
+  private var closed: Boolean = false
+
+  override fun read(): Int {
+    val single = ByteArray(1)
+    val count = read(single, 0, 1)
+    return if (count == 1) single[0].toInt() and 0xFF else -1
+  }
+
+  override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+    if (closed) return -1
+    if (length == 0) return 0
+    if (position > end) return -1
+    val wanted = minOf(length.toLong(), end - position + 1)
+    val waitBytes = minOf(wanted, WAIT_CHUNK_BYTES)
+    val file = runBlocking {
+      TelegramManager.waitForBytes(item.fileId, position, waitBytes, WAIT_TIMEOUT_MS)
+    }
+    val local = file?.local
+      ?: throw IOException("Telegram file state unavailable")
+    val path = local.path
+    if (path.isNullOrBlank()) {
+      throw IOException("Telegram partial file path unavailable")
+    }
+    val availableEnd = if (local.isDownloadingCompleted) {
+      item.sizeBytes
+    } else {
+      local.downloadOffset + local.downloadedPrefixSize
+    }
+    if (position >= availableEnd) {
+      if (local.isDownloadingCompleted) return -1
+      throw IOException("Telegram download window timeout at $position")
+    }
+    val readable = minOf(wanted, availableEnd - position)
+    val raf = openFile(path)
+    raf.seek(position)
+    val count = raf.read(buffer, offset, readable.toInt())
+    if (count <= 0) {
+      if (local.isDownloadingCompleted) return -1
+      throw IOException("Telegram partial file read returned $count at $position")
+    }
+    position += count
+    return count
+  }
+
+  override fun available(): Int {
+    val remaining = end - position + 1
+    return if (remaining <= 0L) 0 else minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
+  }
+
+  override fun close() {
+    closed = true
+    try {
+      randomAccessFile?.close()
+    } catch (e: Exception) {
+      // Ignore.
+    }
+    randomAccessFile = null
+    currentPath = null
+  }
+
+  private fun openFile(path: String): RandomAccessFile {
+    val existing = randomAccessFile
+    if (existing != null && currentPath == path) return existing
+    try {
+      existing?.close()
+    } catch (e: Exception) {
+      // Ignore.
+    }
+    val opened = RandomAccessFile(File(path), "r")
+    randomAccessFile = opened
+    currentPath = path
+    return opened
+  }
+
+  companion object {
+    private const val WAIT_CHUNK_BYTES = 256L * 1024L
+    private const val WAIT_TIMEOUT_MS = 60_000L
+  }
+}

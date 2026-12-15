@@ -23,11 +23,13 @@ kotlinx-coroutines-test = "1.10.1"
 turbine = "1.2.0"
 googleMaterial = "1.12.0"
 paletteKtx = "1.0.0"
+tdlib-android = "0.1.6"
 
 [libraries]
 junit = { module = "junit:junit", version.ref = "junit" }
 mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinx-coroutines-test" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "kotlinx-coroutines-test" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 splashScreen = { module = "androidx.core:core-splashscreen", version.ref = "splashScreen" }
@@ -57,6 +59,8 @@ androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", versi
 seeker = "com.github.abdallahmehiz:seeker:2.0.1"
 mediainfo-lib = "com.github.marlboro-advance:mediainfoAndroid:v1.0.0-fix"
 mpv-lib = "com.github.sfsakhawat999:mpvRex-libmpv:v0.1.0"
+tdlib-core = { module = "io.github.tdlib-android:core", version.ref = "tdlib-android" }
+tdlib-ktx = { module = "io.github.tdlib-android:ktx", version.ref = "tdlib-android" }
 
 koin-bom = { module = "io.insert-koin:koin-bom", version.ref = "koin" }
 koin-core = { module = "io.insert-koin:koin-core" }

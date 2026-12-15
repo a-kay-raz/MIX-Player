@@ -312,6 +312,7 @@ object AppearancePreferencesScreen : Screen {
                         val enableTabRecents by browserPreferences.enableTabRecents.collectAsState()
                         val enableTabPlaylists by browserPreferences.enableTabPlaylists.collectAsState()
                         val enableTabNetwork by browserPreferences.enableTabNetwork.collectAsState()
+                        val enableTabTelegram by browserPreferences.enableTabTelegram.collectAsState()
                         val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
 
                         val orderedTabIds = remember(bottomNavOrder) {
@@ -324,7 +325,8 @@ object AppearancePreferencesScreen : Screen {
                             enableTabYou,
                             enableTabRecents,
                             enableTabPlaylists,
-                            enableTabNetwork
+                            enableTabNetwork,
+                            enableTabTelegram
                         ) {
                             val items = mutableListOf<BottomNavTabItem>()
                             for (id in orderedTabIds) {
@@ -381,6 +383,16 @@ object AppearancePreferencesScreen : Screen {
                                             value = enableTabNetwork,
                                             enabled = true,
                                             onValueChange = { browserPreferences.enableTabNetwork.set(it) }
+                                        )
+                                    )
+                                    "telegram" -> items.add(
+                                        BottomNavTabItem(
+                                            id = "telegram",
+                                            titleRes = R.string.pref_appearance_tab_telegram_title,
+                                            summaryRes = R.string.pref_appearance_tab_telegram_summary,
+                                            value = enableTabTelegram,
+                                            enabled = true,
+                                            onValueChange = { browserPreferences.enableTabTelegram.set(it) }
                                         )
                                     )
                                     "you" -> items.add(
