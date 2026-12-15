@@ -45,13 +45,14 @@ object TelegramManager {
 
   // Streaming download window: only this much ahead of the playhead is
   // fetched, never the whole file (limit=0 caused auto-downloading).
-  private const val STREAM_WINDOW_BYTES = 64L * 1024L * 1024L
+  // 16 MiB ahead + 4 MiB back-buffer keeps the whole span within 20 MiB.
+  private const val STREAM_WINDOW_BYTES = 16L * 1024L * 1024L
   // Extend/shift the window once the playhead is this close to its end.
-  private const val STREAM_EXTEND_THRESHOLD_BYTES = 16L * 1024L * 1024L
+  private const val STREAM_EXTEND_THRESHOLD_BYTES = 4L * 1024L * 1024L
   // Kept behind the playhead on a window shift so demuxer back-reads work.
   private const val STREAM_BACK_BUFFER_BYTES = 4L * 1024L * 1024L
   // Bounded far-away range requests up to this size are metadata probes.
-  private const val PROBE_MAX_BYTES = 16L * 1024L * 1024L
+  private const val PROBE_MAX_BYTES = 4L * 1024L * 1024L
   // A probe may hold the single TDLib window at most this long before the
   // main stream is allowed to take it back (deadlock escape).
   private const val PROBE_HOLD_TIMEOUT_MS = 15_000L
@@ -1237,9 +1238,10 @@ object TelegramManager {
         return@withLock file
       }
 
-      // Extend in place when the playhead is still in the first half of the
-      // window; otherwise shift so old bytes behind are dropped.
-      val extendInPlace = inWindow && offset - windowStart <= STREAM_WINDOW_BYTES / 2
+      // Extend in place only while the total span stays within
+      // back-buffer + window (20 MiB); otherwise shift so old bytes
+      // behind the playhead are dropped.
+      val extendInPlace = inWindow && offset - windowStart <= STREAM_BACK_BUFFER_BYTES
       val newStart = when {
         extendInPlace -> windowStart
         offset <= STREAM_BACK_BUFFER_BYTES -> 0L
