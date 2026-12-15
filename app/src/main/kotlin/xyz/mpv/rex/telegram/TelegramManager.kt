@@ -48,14 +48,17 @@ object TelegramManager {
   // 16 MiB ahead + 4 MiB back-buffer keeps the whole span within 20 MiB.
   private const val STREAM_WINDOW_BYTES = 16L * 1024L * 1024L
   // Extend/shift the window once the playhead is this close to its end.
-  private const val STREAM_EXTEND_THRESHOLD_BYTES = 4L * 1024L * 1024L
+  // Half the window: the shift (a fresh DownloadFile stretch) then happens
+  // while 8 MiB of cushion is still buffered, not 4 MiB (~1-2 s at high
+  // bitrate), so a slow restart does not stall playback. Span cap unchanged.
+  private const val STREAM_EXTEND_THRESHOLD_BYTES = 8L * 1024L * 1024L
   // Kept behind the playhead on a window shift so demuxer back-reads work.
   private const val STREAM_BACK_BUFFER_BYTES = 4L * 1024L * 1024L
   // Bounded far-away range requests up to this size are metadata probes.
   private const val PROBE_MAX_BYTES = 4L * 1024L * 1024L
   // A probe may hold the single TDLib window at most this long before the
   // main stream is allowed to take it back (deadlock escape).
-  private const val PROBE_HOLD_TIMEOUT_MS = 15_000L
+  private const val PROBE_HOLD_TIMEOUT_MS = 4_000L
   // Prefetch started on play tap is cancelled if no stream opens by then.
   private const val PREFETCH_CANCEL_DELAY_MS = 45_000L
 
@@ -1101,16 +1104,23 @@ object TelegramManager {
    * known here, so this starts at 0; a resume seek re-aims the window via
    * the first open-ended range request. Cancelled if no stream opens.
    */
-  fun prefetchStream(item: TelegramVideoItem) {
+  fun prefetchStream(item: TelegramVideoItem) = prefetchStreamAt(item, 0L)
+
+  /**
+   * Prefetch aimed at a resume position instead of byte 0, so a resumed
+   * video does not first download the head of the file and then re-aim.
+   * [offset] is an estimate; the first real range request corrects it.
+   */
+  fun prefetchStreamAt(item: TelegramVideoItem, offset: Long) {
     val session = sessionFor(item.fileId)
     val alreadyPlaying = synchronized(session) {
-      if (session.mainRefCount == 0) session.mainPosition = 0L
+      if (session.mainRefCount == 0) session.mainPosition = offset
       session.mainRefCount > 0
     }
     if (alreadyPlaying) return
     scope.launch {
       ensureMainWindow(
-        item.fileId, 0L, force = false, fileSize = item.sizeBytes, allowIdle = true,
+        item.fileId, offset, force = false, fileSize = item.sizeBytes, allowIdle = true,
       )
       delay(PREFETCH_CANCEL_DELAY_MS)
       val stillIdle = synchronized(session) {

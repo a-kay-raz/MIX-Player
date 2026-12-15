@@ -951,9 +951,31 @@ class PlayerActivity :
       return
     }
 
+    val isTelegramStream = xyz.mpv.rex.telegram.TelegramPlayback
+      .identityFromUri(Uri.parse(playableUri)) != null
+    if (isTelegramStream) {
+      // Aim the bounded download window at the resume position before mpv
+      // opens the stream, not at byte 0.
+      preparedState.startPositionSeconds?.toDoubleOrNull()?.let { startSeconds ->
+        xyz.mpv.rex.telegram.TelegramPlayback
+          .prefetchForResume(Uri.parse(playableUri), startSeconds)
+      }
+    }
+
     val loadOptions = buildList {
       add("pause=yes")
       preparedState.startPositionSeconds?.let { add("start=$it") }
+      if (isTelegramStream) {
+        // Per-file only (reset on next file, global defaults untouched):
+        // let mpv pull up to 30 s ahead from the loopback bridge into its
+        // demuxer cache, capped at the 16 MiB Telegram window, so short
+        // download-frontier hiccups do not pause playback. mpv's default
+        // readahead is ~1 s, which made every hiccup a buffering pause.
+        add("cache=yes")
+        add("demuxer-readahead-secs=30")
+        add("demuxer-max-bytes=16777216")
+        add("demuxer-max-back-bytes=4194304")
+      }
       addAll(additionalOptions)
     }.joinToString(",")
 

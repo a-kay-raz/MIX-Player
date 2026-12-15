@@ -33,6 +33,9 @@ class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
     items.clear()
   }
 
+  fun itemFor(chatId: Long, messageId: Long, fileId: Int): TelegramVideoItem? =
+    items[keyOf(chatId, messageId, fileId)]
+
   private fun keyOf(chatId: Long, messageId: Long, fileId: Int): String =
     "$chatId:$messageId:$fileId"
 
@@ -291,7 +294,7 @@ private class TelegramRangeInputStream(
 
   companion object {
     private const val WAIT_CHUNK_BYTES = 1024L * 1024L
-    private const val NOTE_POSITION_STEP_BYTES = 4L * 1024L * 1024L
+    private const val NOTE_POSITION_STEP_BYTES = 1L * 1024L * 1024L
     private const val WAIT_TIMEOUT_MS = 60_000L
   }
 }

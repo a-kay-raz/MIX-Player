@@ -116,6 +116,27 @@ object TelegramPlayback {
     context.startActivity(intent)
   }
 
+  /**
+   * Aims the prefetch window at the resume position (estimated byte offset
+   * from duration) before mpv opens the stream, instead of byte 0.
+   * No-op when the item/duration is unknown; the first range request
+   * re-aims the window exactly either way.
+   */
+  fun prefetchForResume(uri: Uri, startPositionSeconds: Double) {
+    if (startPositionSeconds <= 0.0) return
+    val segments = uri.pathSegments ?: return
+    val tgIndex = segments.indexOf("tg")
+    if (tgIndex < 0 || tgIndex + 3 >= segments.size) return
+    val chatId = segments[tgIndex + 1].toLongOrNull() ?: return
+    val messageId = segments[tgIndex + 2].toLongOrNull() ?: return
+    val fileId = segments[tgIndex + 3].toIntOrNull() ?: return
+    val item = TelegramStreamServer.getInstance().itemFor(chatId, messageId, fileId) ?: return
+    if (item.durationSec <= 0 || item.sizeBytes <= 0L) return
+    val fraction = (startPositionSeconds / item.durationSec).coerceIn(0.0, 1.0)
+    val offset = (item.sizeBytes * fraction).toLong()
+    TelegramManager.prefetchStreamAt(item, offset)
+  }
+
   /** Resolves a stored tg:// path (from Recents) and plays it. */
   fun playStored(context: Context, stablePath: String) {
     val parsed = parseStablePath(stablePath)
