@@ -2057,7 +2057,7 @@ class PlayerActivity :
       if (playlist.isNotEmpty()) {
         val hasNextItem = viewModel.playlistManager.hasNext(viewModel.shouldRepeatPlaylist())
 
-        if (hasNextItem) {
+        if (hasNextItem && playerPreferences.autoplayNextVideo.get()) {
           // Play next item in playlist
           isAutoAdvancing = true
           isAutoplayNextTriggered = true
@@ -2096,8 +2096,13 @@ class PlayerActivity :
     val now = SystemClock.elapsedRealtime()
     if (now - lastStreamDropRetryMs > 120_000L) streamDropRetryCount = 0
 
-    fun recordDiagnostic(message: String) =
-      recordStreamDiagnostic(message, currentPos, currentDuration)
+    val isTelegramStream =
+      xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(Uri.parse(path)) != null
+    fun recordDiagnostic(message: String) {
+      // Diagnostics live in StreaM Settings; Telegram drops are not StreaM
+      // evidence and must not overwrite it.
+      if (!isTelegramStream) recordStreamDiagnostic(message, currentPos, currentDuration)
+    }
 
     if (streamDropRetryCount >= 3) {
       streamRetryInProgress = false
@@ -2122,11 +2127,22 @@ class PlayerActivity :
     isReady = false
     streamRetryInProgress = true
     val attempt = streamDropRetryCount
+    if (isTelegramStream) {
+      // Re-aim the bounded Telegram download window at the drop position.
+      xyz.mpv.rex.telegram.TelegramPlayback.prefetchForResume(Uri.parse(path), currentPos.toDouble())
+    }
     runCatching {
       MPVLib.command(
         "loadfile", path, "replace", "-1",
-        "start=$currentPos,pause=no,cache=yes," +
-          "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304",
+        if (isTelegramStream) {
+          // Same per-file options as the original Telegram load; the remote
+          // options would lose cache-pause-wait=0 and the 30 s readahead.
+          "start=$currentPos,pause=no,cache=yes,cache-pause-wait=0," +
+            "demuxer-readahead-secs=30,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
+        } else {
+          "start=$currentPos,pause=no,cache=yes," +
+            "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
+        },
       )
     }.onFailure { Log.e(TAG, "Stream drop retry load failed", it) }
     // If the reload never loads (host rejects the new connection), do not
@@ -2453,7 +2469,12 @@ class PlayerActivity :
           playbackKey = tgIdentity
             ?: intent.getStringExtra("telegram_identity")
             ?: intent.getStringExtra("stream_identity"),
-          displayTitle = intent.getStringExtra("title")
+          // Playlist next/previous keeps the first item's intent, so its
+          // title must not label every later item in history.
+          displayTitle = viewModel.playlistManager
+            .getTitleAt(viewModel.playlistManager.currentIndex.value)
+            ?.takeIf { it.isNotBlank() }
+            ?: if (tgIdentity != null) fileName else intent.getStringExtra("title")
         )
       }
     }
@@ -2485,7 +2506,18 @@ class PlayerActivity :
     }
 
     val isWebStream = ytDlClient.requiresYtdl(parsePathFromIntent(intent) ?: "")
-    if (subtitlesPreferences.autoloadMatchingSubtitles.get() && !isWebStream) {
+    // Telegram loopback and StreaM streams have no sibling subtitle files:
+    // autoload would guess .srt/.ass URLs beside the video URL, and the
+    // Telegram bridge ignores the filename segment, so each guess would
+    // open the video stream itself as a "subtitle" and fight the bounded
+    // download window. StreaM addon subs already arrive via extras.
+    val launchSourceForSubs = intent.getStringExtra("launch_source")
+    val isTelegramOrStreamLaunch = launchSourceForSubs == "telegram" ||
+      launchSourceForSubs == "stream" ||
+      viewModel.playlistManager.getCurrentUri()?.let {
+        xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(it)
+      } != null
+    if (subtitlesPreferences.autoloadMatchingSubtitles.get() && !isWebStream && !isTelegramOrStreamLaunch) {
       lifecycleScope.launch {
         // For network files played via proxy (SMB/WebDAV/FTP), use the original network file path
         val networkFilePath = intent.getStringExtra("network_file_path")
@@ -3189,6 +3221,12 @@ class PlayerActivity :
    * Leverages [ThumbnailRepository] to ensure the exact same thumbnails are used in miniplayer as in the file browser.
    */
   internal suspend fun extractThumbnailOrCoverArt(uri: Uri): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    // Telegram loopback: extracting a frame opens extra range connections
+    // (also for next/previous neighbours) that compete with the bounded
+    // download window. The tgthumb poster already covers history/UI.
+    if (xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(uri) != null) {
+      return@withContext null
+    }
     val cacheKey = uri.toString()
     uriThumbnailCache.get(cacheKey)?.let {
       if (!it.isRecycled && !isMostlySolidThumbnail(it)) return@withContext it
