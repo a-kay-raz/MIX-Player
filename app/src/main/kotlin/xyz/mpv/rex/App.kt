@@ -19,6 +19,8 @@ import xyz.mpv.rex.presentation.crash.CrashActivity
 import xyz.mpv.rex.presentation.crash.GlobalExceptionHandler
 import xyz.mpv.rex.utils.media.MediaLibraryEvents
 import `is`.xyz.mpv.FastThumbnails
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +35,13 @@ import org.koin.core.annotation.KoinExperimentalAPI
 
 @OptIn(KoinExperimentalAPI::class, kotlinx.coroutines.FlowPreview::class)
 class App : Application() {
-  private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  // SupervisorJob keeps one failed child from cancelling the rest; the
+  // handler makes sure such a failure is logged instead of vanishing.
+  private val applicationScope = CoroutineScope(
+    SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+      Log.e("App", "Uncaught exception in application scope", e)
+    },
+  )
   private val metadataCache: VideoMetadataCacheRepository by inject()
   private val hybridMediaIndex: HybridMediaIndexRepository by inject()
   private val advancedPreferences: xyz.mpv.rex.preferences.AdvancedPreferences by inject()

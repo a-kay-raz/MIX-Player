@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import xyz.mpv.rex.ui.player.MPVLifecycleLock
 import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.ui.player.PlayerActivity.Companion.TAG
 import xyz.mpv.rex.ui.player.PlayerOrientation
@@ -313,6 +314,17 @@ class PlayerIntentHandler(
    * Sets HTTP headers from intent extras for network playback.
    */
   fun setHttpHeadersFromExtras(extras: Bundle?) {
+    // Fresh MPV init is async: reading configuredHttpHeaders() before the
+    // singleton exists would cache an empty mpv.conf header set for the
+    // whole session. Defer until ready; the load path awaits the same
+    // gate, so headers still land before loadfile.
+    if (!MPVLifecycleLock.isNativeInitialized) {
+      activity.lifecycleScope.launch {
+        activity.awaitMpvReady()
+        setHttpHeadersFromExtras(extras)
+      }
+      return
+    }
     // mpv.conf headers (already applied by libmpv at init) are the base;
     // explicit intent extras override them, and the auto-detected Referer
     // is only a fallback when no Referer is configured at all. Must read
@@ -477,13 +489,17 @@ class PlayerIntentHandler(
     // Clear stale playlist from previous video so auto-generate runs fresh for the new file
     activity.viewModel.playlistManager.setPlaylist(items = emptyList(), index = 0)
 
-    // Load playlist from intent extras first (fast path)
-    val playlistFromIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      intent.getParcelableArrayListExtra("playlist", Uri::class.java) ?: emptyList()
-    } else {
-      @Suppress("DEPRECATION")
-      intent.getParcelableArrayListExtra("playlist") ?: emptyList()
-    }
+    // Load playlist from intent extras first (fast path). Exported
+    // activity: wrong-typed extras from another app make typed getters
+    // throw, so every read is guarded.
+    val playlistFromIntent = runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableArrayListExtra("playlist", Uri::class.java) ?: emptyList()
+      } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableArrayListExtra<Uri>("playlist") ?: emptyList()
+      }
+    }.getOrDefault(emptyList()).filterNotNull()
 
     // Only update playlist state if we have new playlist information
     if (externalPlaylist != null) {
@@ -495,15 +511,24 @@ class PlayerIntentHandler(
       Log.d(TAG, "onNewIntent: Loaded external playlist: ${externalPlaylist.items.size} items at index ${externalPlaylist.initialIndex}")
       activity.updateMiniPlayerPlaylistState()
     } else if (hasPlaylistExtras || playlistFromIntent.isNotEmpty()) {
-      val newPlaylistId = intent.getIntExtra("playlist_id", -1).takeIf { it != -1 }
-      val newPlaylistIndex = intent.getIntExtra("playlist_index", 0)
-      val titlesFromIntent = intent.getStringArrayListExtra("playlist_titles") ?: emptyList()
+      val newPlaylistId = runCatching { intent.getIntExtra("playlist_id", -1) }
+        .getOrDefault(-1).takeIf { it != -1 }
+      val newPlaylistIndex = runCatching { intent.getIntExtra("playlist_index", 0) }
+        .getOrDefault(0)
+      val titlesFromIntent = runCatching {
+        intent.getStringArrayListExtra("playlist_titles")
+      }.getOrNull()?.filterNotNull() ?: emptyList()
 
       activity.viewModel.playlistManager.setPlaylist(
         items = playlistFromIntent,
-        index = newPlaylistIndex,
+        index = if (playlistFromIntent.isEmpty()) {
+          newPlaylistIndex.coerceAtLeast(0)
+        } else {
+          newPlaylistIndex.coerceIn(playlistFromIntent.indices)
+        },
         id = newPlaylistId,
-        isM3u = intent.getBooleanExtra("is_m3u_playlist", false),
+        isM3u = runCatching { intent.getBooleanExtra("is_m3u_playlist", false) }
+          .getOrDefault(false),
         titles = titlesFromIntent
       )
     }

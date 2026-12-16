@@ -77,6 +77,7 @@ import xyz.mpv.rex.utils.media.HttpUtils
 import xyz.mpv.rex.utils.media.PlaybackHttpHeaders
 import xyz.mpv.rex.utils.media.SubtitleOps
 import xyz.mpv.rex.utils.media.M3UParser
+import xyz.mpv.rex.utils.media.MediaThumbnailUtils
 import xyz.mpv.rex.utils.media.FolderPlaylistOps
 import xyz.mpv.rex.utils.media.M3UParseResult
 import xyz.mpv.rex.domain.thumbnail.ThumbnailRepository
@@ -92,12 +93,14 @@ import com.github.k1rakishou.fsaf.FileManager
 import `is`.xyz.mpv.MPVLib
 import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.android.ext.android.inject
 import java.io.File
 import java.util.Locale
@@ -491,7 +494,14 @@ class PlayerActivity :
   private val thumbnailRepository: ThumbnailRepository by inject()
   internal val ytDlClient: xyz.mpv.rex.domain.ytdl.YtDlClient by inject()
   private val ytdlPreferences: xyz.mpv.rex.preferences.YtdlPreferences by inject()
-  private val uriThumbnailCache = android.util.LruCache<String, android.graphics.Bitmap>(32)
+  // Byte-bounded (8 MiB): entry-count bounding let 32 full-size bitmaps
+  // sit in memory; thumbnails are ~256px so this keeps roughly the same
+  // working set with a hard ceiling.
+  private val uriThumbnailCache =
+    object : android.util.LruCache<String, android.graphics.Bitmap>(8 * 1024) {
+      override fun sizeOf(key: String, value: android.graphics.Bitmap): Int =
+        (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
   /**
    * Track selector for automatic audio/subtitle selection
@@ -613,6 +623,31 @@ class PlayerActivity :
     }
   private var inheritedNativeSession = false // MPV ownership came from HeadlessPlaybackController
 
+  /**
+   * Completed once MPV is initialized (async fresh init or handoff).
+   * Load paths await this instead of blocking the main thread on config
+   * prepare + native init during onCreate.
+   */
+  private val mpvReady = CompletableDeferred<Unit>()
+
+  internal suspend fun awaitMpvReady() {
+    mpvReady.await()
+  }
+
+  // This activity's mini-player handlers, kept so onDestroy can null them
+  // only if they are still the registered ones (not a newer owner's).
+  private var miniNextHandler: (() -> Unit)? = null
+  private var miniPreviousHandler: (() -> Unit)? = null
+
+  private fun registerMiniPlayerHandlers() {
+    val next: () -> Unit = { playNext() }
+    val previous: () -> Unit = { playPrevious() }
+    miniNextHandler = next
+    miniPreviousHandler = previous
+    miniPlayerStateManager.onNextHandler = next
+    miniPlayerStateManager.onPreviousHandler = previous
+  }
+
   @Volatile private var needsAspectReapply = false // Track if aspect ratio needs to be reapplied after video is ready (for Video/Smart orientation modes)
   var isPlaybackStateLoaded: Boolean
     get() = playbackStateController.isPlaybackStateLoaded
@@ -661,6 +696,14 @@ class PlayerActivity :
     setContentView(binding.root)
 
     pendingIntentExtras = true
+    // A headless init may still be preparing config on IO; it has already
+    // claimed ownership, so wait (bounded) for it instead of creating the
+    // global MPV singleton a second time.
+    if (headlessPlaybackController.isInitInFlight) {
+      runBlocking(Dispatchers.IO) {
+        withTimeoutOrNull(3_000) { headlessPlaybackController.awaitInit() }
+      }
+    }
     // The headless controller may retain MPV idle after its mini player is closed. Always take
     // ownership before initializing so a normal video launch cannot create the global singleton
     // a second time.
@@ -670,7 +713,6 @@ class PlayerActivity :
     } else {
       setupMPV()
     }
-    viewModel.onMpvCoreInitialized()
     MediaPlaybackService.createNotificationChannel(this)
     setupAudio()
     setupBackPressHandler()
@@ -678,8 +720,8 @@ class PlayerActivity :
     setupPipHelper()
     setupMediaSession()
 
-    miniPlayerStateManager.onNextHandler = { playNext() }
-    miniPlayerStateManager.onPreviousHandler = { playPrevious() }
+    registerMiniPlayerHandlers()
+    playbackStateController.startPeriodicPositionSave()
 
     lifecycleScope.launch {
       miniPlayerStateManager.state.collect { miniState ->
@@ -707,16 +749,21 @@ class PlayerActivity :
       FolderPlaylistOps.extractExternalPlaylist(intent)
     } else null
 
-    val playlistId = intent.getIntExtra("playlist_id", -1).takeIf { it != -1 }
-    val playlistIndex = intent.getIntExtra("playlist_index", 0)
+    // PlayerActivity is exported: extras can come from another app with
+    // wrong types, which makes the typed getters throw. Guard every read.
+    val playlistId = runCatching { intent.getIntExtra("playlist_id", -1) }.getOrDefault(-1)
+      .takeIf { it != -1 }
+    val playlistIndex = runCatching { intent.getIntExtra("playlist_index", 0) }.getOrDefault(0)
 
     // Load playlist from intent extras first (fast path - backward compatibility)
-    val playlistFromIntent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-      intent.getParcelableArrayListExtra("playlist", Uri::class.java) ?: emptyList()
-    } else {
-      @Suppress("DEPRECATION")
-      intent.getParcelableArrayListExtra("playlist") ?: emptyList()
-    }
+    val playlistFromIntent = runCatching {
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableArrayListExtra("playlist", Uri::class.java) ?: emptyList()
+      } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableArrayListExtra<Uri>("playlist") ?: emptyList()
+      }
+    }.getOrDefault(emptyList()).filterNotNull()
 
     when {
       externalPlaylist != null -> {
@@ -729,12 +776,19 @@ class PlayerActivity :
         updateMiniPlayerPlaylistState()
       }
       playlistFromIntent.isNotEmpty() || playlistId != null -> {
-        val titlesFromIntent = intent.getStringArrayListExtra("playlist_titles") ?: emptyList()
+        val titlesFromIntent = runCatching {
+          intent.getStringArrayListExtra("playlist_titles")
+        }.getOrNull()?.filterNotNull() ?: emptyList()
         viewModel.playlistManager.setPlaylist(
           items = playlistFromIntent,
-          index = playlistIndex,
+          index = if (playlistFromIntent.isEmpty()) {
+            playlistIndex.coerceAtLeast(0)
+          } else {
+            playlistIndex.coerceIn(playlistFromIntent.indices)
+          },
           id = playlistId,
-          isM3u = intent.getBooleanExtra("is_m3u_playlist", false),
+          isM3u = runCatching { intent.getBooleanExtra("is_m3u_playlist", false) }
+            .getOrDefault(false),
           titles = titlesFromIntent
         )
         updateMiniPlayerPlaylistState()
@@ -767,7 +821,7 @@ class PlayerActivity :
           withContext(Dispatchers.Main) {
             viewModel.playlistManager.setPlaylist(
               items = items,
-              index = playlistIndex,
+              index = if (items.isEmpty()) 0 else playlistIndex.coerceIn(items.indices),
               id = pid,
               totalCount = totalCount,
               isM3u = isM3u,
@@ -795,17 +849,33 @@ class PlayerActivity :
       getFileName(intent)
     }
     if (fileName.isBlank()) {
-      val mpvTitle = runCatching { MPVLib.getPropertyString("media-title") }.getOrNull()
+      // Fresh init is async: only read MPV once the singleton exists.
+      val mpvTitle = if (MPVLifecycleLock.isNativeInitialized) {
+        runCatching { MPVLib.getPropertyString("media-title") }.getOrNull()
+      } else {
+        null
+      }
       fileName = if (!mpvTitle.isNullOrBlank()) mpvTitle else (intent.data?.lastPathSegment ?: "Unknown Video")
     }
     mediaIdentifier = getMediaIdentifier(intent, fileName)
     viewModel.setMediaTitle(fileName)
     viewModel.setMediaIdentifier(mediaIdentifier)
 
-    // Set HTTP headers (including referer) BEFORE playing the file
-    setHttpHeadersFromExtras(intent.extras)
+    // Set HTTP headers (including referer) BEFORE playing the file. This
+    // reads mpv.conf headers from MPV, so it must run after async init;
+    // the load path awaits the same gate and registers after this, so
+    // headers still land before loadfile.
+    val extrasForHeaders = intent.extras
+    lifecycleScope.launch {
+      awaitMpvReady()
+      setHttpHeadersFromExtras(extrasForHeaders)
+    }
 
-    val currentMpvPath = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+    val currentMpvPath = if (MPVLifecycleLock.isNativeInitialized) {
+      runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+    } else {
+      null
+    }
     val playableUri = getPlayableUri(intent)
     val hasPlayableMediaInIntent = playableUri != null
 
@@ -948,6 +1018,10 @@ class PlayerActivity :
     generation: Long,
     additionalOptions: List<String> = emptyList(),
   ) {
+    // Fresh MPV init is async (config prepare on IO); the loading UI is
+    // already up, so wait here instead of touching an uninitialized
+    // native singleton.
+    awaitMpvReady()
     if (!isPlaybackLoadRequestCurrent(generation)) return
 
     runCatching { MPVLib.setPropertyBoolean("pause", true) }
@@ -1162,6 +1236,7 @@ class PlayerActivity :
     lifecycleScope.launch {
       Log.d(TAG, "Resolving web stream URL via REX Ytdlp: $playableUri")
       val resolved = ytDlClient.resolveStream(playableUri, ytdlPreferences.buildExtractionOptions())
+      awaitMpvReady()
       if (!isPlaybackLoadRequestCurrent(generation)) return@launch
       if (resolved.isSuccess && !resolved.videoUrl.isNullOrBlank()) {
         Log.d(TAG, "Stream resolved successfully: ${resolved.title}, isDASH=${resolved.isDASH}")
@@ -1379,11 +1454,14 @@ class PlayerActivity :
   }
 
   private fun setupAudio() {
-    audioPreferences.audioChannels.get().let {
-      runCatching {
-        safeSetPropertyString(it.property, it.value)
-      }.onFailure { e ->
-        Log.e(TAG, "Error setting audio channels: ${it.property}=${it.value}", e)
+    audioPreferences.audioChannels.get().let { channels ->
+      lifecycleScope.launch {
+        awaitMpvReady()
+        runCatching {
+          safeSetPropertyString(channels.property, channels.value)
+        }.onFailure { e ->
+          Log.e(TAG, "Error setting audio channels: ${channels.property}=${channels.value}", e)
+        }
       }
     }
 
@@ -1418,6 +1496,17 @@ class PlayerActivity :
   override fun onDestroy() {
     Log.d(TAG, "PlayerActivity onDestroy")
     player.isExiting = true
+    // Drop this activity's mini-player handlers so they cannot keep a
+    // destroyed activity reachable — but only if they are still ours
+    // (a newer owner may have registered its own meanwhile).
+    if (miniPlayerStateManager.onNextHandler === miniNextHandler) {
+      miniPlayerStateManager.onNextHandler = null
+    }
+    if (miniPlayerStateManager.onPreviousHandler === miniPreviousHandler) {
+      miniPlayerStateManager.onPreviousHandler = null
+    }
+    miniNextHandler = null
+    miniPreviousHandler = null
     viewModel.playbackManager.cancelPendingJobs()
     runCatching {
       // Only stop the service if we're not doing manual background playback
@@ -1653,6 +1742,9 @@ class PlayerActivity :
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onStart() {
     super.onStart()
+    // clearState() (PiP entry, service destroy) nulls mini-player handlers;
+    // a returning activity re-registers its own.
+    registerMiniPlayerHandlers()
     orientationController.start()
 
     runCatching {
@@ -1697,30 +1789,41 @@ class PlayerActivity :
    * CRITICAL: Must copy config and scripts BEFORE initializing MPV, as MPV loads scripts during init.
    */
   private fun setupMPV() {
-    if (MPVLifecycleLock.isTearingDown.value) {
-      kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-        MPVLifecycleLock.awaitTeardown()
+    // Config prepare does SAF/file IO (user mpv dir sync, fonts, scripts);
+    // doing it synchronously in onCreate froze the first frame and could
+    // ANR on slow storage. It now runs on IO behind the loading UI, and
+    // every load path awaits [mpvReady] before touching native MPV, so
+    // ordering (prepare -> initialize -> loadfile) is unchanged.
+    lifecycleScope.launch {
+      if (MPVLifecycleLock.isTearingDown.value) {
+        withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }
       }
+      withContext(Dispatchers.IO) {
+        MpvConfigSync.prepare(this@PlayerActivity)
+      }
+      if (isFinishing || isDestroyed) return@launch
+
+      // NOW initialize MPV - it will find and load the scripts we just copied.
+      // On failure still complete mpvReady below so gated loads fail
+      // visibly instead of hanging on the loading UI forever.
+      runCatching {
+        player.initialize(filesDir.path, cacheDir.path)
+        mpvInitialized = true
+      }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
+      Log.d(TAG, "MPV initialized")
+
+      // Configure initial OSD level based on preference
+      runCatching {
+        MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
+      }.onFailure { e ->
+        Log.e(TAG, "Error setting initial osd-level", e)
+      }
+
+      // Add observer after initialization
+      MPVLib.addObserver(playerObserver)
+      viewModel.onMpvCoreInitialized()
+      mpvReady.complete(Unit)
     }
-
-    // Copy essential files FIRST, before MPV initialization
-    // MPV will load scripts during initialize(), so they must exist beforehand
-    MpvConfigSync.prepare(this@PlayerActivity)
-
-    // NOW initialize MPV - it will find and load the scripts we just copied
-    player.initialize(filesDir.path, cacheDir.path)
-    mpvInitialized = true
-    Log.d(TAG, "MPV initialized")
-
-    // Configure initial OSD level based on preference
-    runCatching {
-      MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
-    }.onFailure { e ->
-      Log.e(TAG, "Error setting initial osd-level", e)
-    }
-
-    // Add observer after initialization
-    MPVLib.addObserver(playerObserver)
   }
 
   /**
@@ -1733,7 +1836,7 @@ class PlayerActivity :
   private fun setupMPVForHandoff() {
     if (MPVLifecycleLock.isTearingDown.value) {
       kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-        MPVLifecycleLock.awaitTeardown()
+        withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }
       }
     }
 
@@ -1750,6 +1853,8 @@ class PlayerActivity :
     }
 
     MPVLib.addObserver(playerObserver)
+    viewModel.onMpvCoreInitialized()
+    mpvReady.complete(Unit)
   }
 
   /**
@@ -3277,8 +3382,8 @@ class PlayerActivity :
           }
           val picture = retriever.embeddedPicture
           if (picture != null) {
-            val bitmap = android.graphics.BitmapFactory.decodeByteArray(picture, 0, picture.size)
-            if (bitmap != null && !bitmap.isRecycled) {
+            val bitmap = MediaThumbnailUtils.decodeEmbeddedPicture(picture)
+            if (bitmap != null) {
               uriThumbnailCache.put(key, bitmap)
               return@withContext bitmap
             }
@@ -3333,8 +3438,8 @@ class PlayerActivity :
 
         val picture = retriever.embeddedPicture
         if (picture != null) {
-          val bitmap = android.graphics.BitmapFactory.decodeByteArray(picture, 0, picture.size)
-          if (bitmap != null && !bitmap.isRecycled) {
+          val bitmap = MediaThumbnailUtils.decodeEmbeddedPicture(picture)
+          if (bitmap != null) {
             uriThumbnailCache.put(cacheKey, bitmap)
             return@withContext bitmap
           }
@@ -3346,7 +3451,27 @@ class PlayerActivity :
           val frame = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             runCatching { retriever.getScaledFrameAtTime(seekUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256) }.getOrNull()
           } else null
-          val fallbackFrame = frame ?: retriever.getFrameAtTime(seekUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+          // getFrameAtTime returns a full-resolution frame; cap what we
+          // keep/cache at thumbnail size (scaled variant above is the
+          // normal path on API 27+).
+          val fallbackFrame = frame ?: retriever
+            .getFrameAtTime(seekUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?.let { full ->
+              val longEdge = maxOf(full.width, full.height)
+              if (longEdge > 512) {
+                val scale = 512f / longEdge
+                val scaled = android.graphics.Bitmap.createScaledBitmap(
+                  full,
+                  (full.width * scale).toInt().coerceAtLeast(1),
+                  (full.height * scale).toInt().coerceAtLeast(1),
+                  true,
+                )
+                if (scaled !== full) full.recycle()
+                scaled
+              } else {
+                full
+              }
+            }
           if (fallbackFrame != null && !fallbackFrame.isRecycled && !isMostlySolidThumbnail(fallbackFrame)) {
             uriThumbnailCache.put(cacheKey, fallbackFrame)
             return@withContext fallbackFrame

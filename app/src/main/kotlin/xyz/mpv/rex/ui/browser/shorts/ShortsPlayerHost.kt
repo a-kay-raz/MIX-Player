@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -145,7 +146,7 @@ fun ShortsPlayerHost(
 
         if (MPVLifecycleLock.isTearingDown.value) {
             runBlocking(Dispatchers.IO) {
-                MPVLifecycleLock.awaitTeardown()
+                withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }
             }
         }
         MpvConfigSync.prepare(context)

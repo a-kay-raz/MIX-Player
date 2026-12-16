@@ -7,6 +7,8 @@ import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.mpv.rex.database.entities.PlaybackStateEntity
@@ -45,6 +47,59 @@ class PlayerPlaybackStateController(
 
   var savePlaybackStateJob: Job? = null
 
+  private var periodicSaveJob: Job? = null
+
+  /**
+   * Periodically persists just the resume position while playing, so a
+   * native crash / process kill mid-playback does not lose the position
+   * (the full save otherwise only runs on pause/stop/EOF). Light by
+   * design: one position-only upsert every [PERIODIC_SAVE_INTERVAL_MS],
+   * only while actually playing, on IO. Runs for the activity lifecycle.
+   */
+  fun startPeriodicPositionSave() {
+    if (periodicSaveJob?.isActive == true) return
+    periodicSaveJob = activity.lifecycleScope.launch {
+      while (isActive) {
+        delay(PERIODIC_SAVE_INTERVAL_MS)
+        runCatching { savePositionOnly() }
+          .onFailure { e -> Log.w(TAG, "Periodic position save failed", e) }
+      }
+    }
+  }
+
+  private suspend fun savePositionOnly() {
+    if (!activity.mpvInitialized || !activity.isReady) return
+    if (!isPlaybackStateLoaded) return
+    if (activity.viewModel.paused == true) return
+    if (!activity.playerPreferences.savePositionOnQuit.get()) return
+    val identifier = activity.mediaIdentifier
+    if (identifier.isBlank()) return
+    val pos = activity.viewModel.pos ?: return
+    val duration = activity.viewModel.duration ?: return
+    // Skip the tail: EOF handling does the full save (finished -> 0) and a
+    // periodic write must not resurrect a near-end position after it.
+    if (pos <= 0 || duration <= 0 || pos >= duration - 1) return
+
+    withContext(Dispatchers.IO) {
+      // Media switched (or finished) while we were queued: the pause/EOF
+      // full save for the old item already ran; do not overwrite it.
+      if (activity.mediaIdentifier != identifier) return@withContext
+      val oldState = activity.playbackStateRepository.getVideoDataByTitle(identifier)
+      if (oldState == null) {
+        // First play of this item: create the row with a full save once;
+        // later ticks are position-only.
+        withContext(Dispatchers.Main) { saveVideoPlaybackState(activity.fileName) }
+      } else {
+        activity.playbackStateRepository.upsert(
+          oldState.copy(
+            lastPosition = pos,
+            timeRemaining = (duration - pos).coerceAtLeast(0),
+          ),
+        )
+      }
+    }
+  }
+
   /**
    * Saves the current playback state to the database.
    *
@@ -55,6 +110,9 @@ class PlayerPlaybackStateController(
   fun saveVideoPlaybackState(mediaTitle: String, isEof: Boolean = false) {
     val identifier = activity.mediaIdentifier
     if (identifier.isBlank()) return
+    // Nothing has played yet (async MPV init still running): the native
+    // property reads below would hit an uninitialized singleton.
+    if (!activity.mpvInitialized) return
 
     // Capture current playback state before switching files
     val currentPos = activity.viewModel.pos ?: 0
@@ -480,5 +538,6 @@ class PlayerPlaybackStateController(
     private const val DEFAULT_SUB_SPEED = 1.0
     private const val MILLISECONDS_TO_SECONDS = 1000
     private const val DELAY_DIVISOR = 1000.0
+    private const val PERIODIC_SAVE_INTERVAL_MS = 12_000L
   }
 }

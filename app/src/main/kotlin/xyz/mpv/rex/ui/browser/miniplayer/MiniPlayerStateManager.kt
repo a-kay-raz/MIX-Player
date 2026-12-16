@@ -66,44 +66,62 @@ class MiniPlayerStateManager : KoinComponent {
     }
   }
 
+  /**
+   * Partial state update. Null (the default) means "keep the current
+   * value"; the merge happens inside [_state.update] against the latest
+   * state, so concurrent updaters (service, player, headless controller)
+   * cannot lose each other's changes the way call-time default arguments
+   * read from `_state.value` could.
+   *
+   * The nullable fields use a sentinel default instead of null so callers
+   * can still explicitly clear them by passing null (e.g. clearing the
+   * next/previous thumbnails while the new ones load).
+   */
   fun updateState(
-    isPlaybackActive: Boolean = _state.value.isPlaybackActive,
-    title: String = _state.value.title,
-    artist: String = _state.value.artist,
-    currentPositionMs: Long = _state.value.currentPositionMs,
-    durationMs: Long = _state.value.durationMs,
-    isPaused: Boolean = _state.value.isPaused,
-    thumbnail: Bitmap? = _state.value.thumbnail,
-    videoPath: String? = _state.value.videoPath,
-    hasNext: Boolean = _state.value.hasNext,
-    hasPrevious: Boolean = _state.value.hasPrevious,
-    nextTitle: String? = _state.value.nextTitle,
-    prevTitle: String? = _state.value.prevTitle,
-    nextThumbnail: Bitmap? = _state.value.nextThumbnail,
-    prevThumbnail: Bitmap? = _state.value.prevThumbnail,
-    shuffleEnabled: Boolean = _state.value.shuffleEnabled,
-    repeatMode: RepeatMode = _state.value.repeatMode,
+    isPlaybackActive: Boolean? = null,
+    title: String? = null,
+    artist: String? = null,
+    currentPositionMs: Long? = null,
+    durationMs: Long? = null,
+    isPaused: Boolean? = null,
+    thumbnail: Bitmap? = UNSET_BITMAP,
+    videoPath: String? = UNSET_STRING,
+    hasNext: Boolean? = null,
+    hasPrevious: Boolean? = null,
+    nextTitle: String? = UNSET_STRING,
+    prevTitle: String? = UNSET_STRING,
+    nextThumbnail: Bitmap? = UNSET_BITMAP,
+    prevThumbnail: Bitmap? = UNSET_BITMAP,
+    shuffleEnabled: Boolean? = null,
+    repeatMode: RepeatMode? = null,
   ) {
-    _state.update {
-      it.copy(
-        isPlaybackActive = isPlaybackActive,
-        title = title,
-        artist = artist,
-        currentPositionMs = currentPositionMs,
-        durationMs = durationMs,
-        isPaused = isPaused,
-        thumbnail = thumbnail,
-        videoPath = videoPath,
-        hasNext = hasNext,
-        hasPrevious = hasPrevious,
-        nextTitle = nextTitle,
-        prevTitle = prevTitle,
-        nextThumbnail = nextThumbnail,
-        prevThumbnail = prevThumbnail,
-        shuffleEnabled = shuffleEnabled,
-        repeatMode = repeatMode,
+    _state.update { current ->
+      current.copy(
+        isPlaybackActive = isPlaybackActive ?: current.isPlaybackActive,
+        title = title ?: current.title,
+        artist = artist ?: current.artist,
+        currentPositionMs = currentPositionMs ?: current.currentPositionMs,
+        durationMs = durationMs ?: current.durationMs,
+        isPaused = isPaused ?: current.isPaused,
+        thumbnail = if (thumbnail === UNSET_BITMAP) current.thumbnail else thumbnail,
+        videoPath = if (videoPath === UNSET_STRING) current.videoPath else videoPath,
+        hasNext = hasNext ?: current.hasNext,
+        hasPrevious = hasPrevious ?: current.hasPrevious,
+        nextTitle = if (nextTitle === UNSET_STRING) current.nextTitle else nextTitle,
+        prevTitle = if (prevTitle === UNSET_STRING) current.prevTitle else prevTitle,
+        nextThumbnail = if (nextThumbnail === UNSET_BITMAP) current.nextThumbnail else nextThumbnail,
+        prevThumbnail = if (prevThumbnail === UNSET_BITMAP) current.prevThumbnail else prevThumbnail,
+        shuffleEnabled = shuffleEnabled ?: current.shuffleEnabled,
+        repeatMode = repeatMode ?: current.repeatMode,
       )
     }
+  }
+
+  private companion object {
+    // Identity-compared sentinels for "argument not provided" on nullable
+    // parameters; never stored in state.
+    val UNSET_BITMAP: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    val UNSET_STRING: String = String(charArrayOf('\u0000')) + "miniplayer-unset"
   }
 
   fun togglePlayPause() {
@@ -219,9 +237,25 @@ class MiniPlayerStateManager : KoinComponent {
     clearState()
   }
 
+  /**
+   * Full reset: playback fields, thumbnails/titles and handlers. Owners
+   * (PlayerActivity, HeadlessPlaybackController) re-register their
+   * handlers when they become active again, so clearing them here cannot
+   * strand a live session without next/previous/close handling, and a
+   * stale handler can never keep a destroyed activity reachable.
+   * Shuffle/repeat preferences are kept.
+   */
   fun clearState() {
     savedPlayerIntent = null
-    _state.update { it.copy(isPlaybackActive = false) }
+    onNextHandler = null
+    onPreviousHandler = null
+    onCloseHandler = null
+    _state.update {
+      MiniPlayerState(
+        shuffleEnabled = it.shuffleEnabled,
+        repeatMode = it.repeatMode,
+      )
+    }
   }
 
   fun openPlayer(context: Context) {

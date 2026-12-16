@@ -45,6 +45,9 @@ class MPVPipHelper(
 
   @Suppress("UnspecifiedRegisterReceiverFlag")
   private fun registerPipReceiver() {
+    // PiP mode can re-enter without an intervening exit callback; drop any
+    // previous receiver first so receivers never stack up.
+    unregisterPipReceiver()
     pipReceiver =
       object : BroadcastReceiver() {
         override fun onReceive(

@@ -13,6 +13,8 @@ import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.graphics.Bitmap
 import android.os.Binder
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.os.IBinder
 import android.support.v4.media.MediaBrowserCompat
@@ -85,6 +87,19 @@ class MediaPlaybackService :
 
   private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
+  // MPV observer callbacks arrive on mpv's thread; all state/notification
+  // work is posted to the main thread through this handler.
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  @Volatile
+  private var destroyed = false
+
+  /** Runs a native MPV call only while the singleton is alive and this service is not destroyed. */
+  private inline fun nativeCall(block: () -> Unit) {
+    if (destroyed || !MPVLifecycleLock.isNativeInitialized) return
+    runCatching(block).onFailure { e -> Log.w(TAG, "Native MPV call failed", e) }
+  }
+
   private var mediaTitle = ""
   private var mediaArtist = ""
   private var isDirectMiniPlayerSession = false
@@ -103,7 +118,7 @@ class MediaPlaybackService :
     override fun onReceive(context: Context?, intent: Intent?) {
       if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
         Log.d(TAG, "Headphones disconnected — pausing background playback")
-        MPVLib.setPropertyBoolean("pause", true)
+        nativeCall { MPVLib.setPropertyBoolean("pause", true) }
       }
     }
   }
@@ -149,14 +164,18 @@ class MediaPlaybackService :
       noisyReceiverRegistered = true
     }
     
-    // Only add MPV observer if MPV is initialized
+    // Register the observer (Java-side list, safe pre-init as before);
+    // observeProperty is native, so it only runs once MPV exists. The
+    // properties are also observed by the player/headless owners, so
+    // events still arrive if this service started first.
     try {
       MPVLib.addObserver(this)
-      // Observe properties
-      MPVLib.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-      MPVLib.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-      MPVLib.observeProperty("metadata/artist", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-      MPVLib.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+      if (MPVLifecycleLock.isNativeInitialized) {
+        MPVLib.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+        MPVLib.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+        MPVLib.observeProperty("metadata/artist", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+        MPVLib.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+      }
       Log.d(TAG, "MPV observer registered")
     } catch (e: Exception) {
       Log.e(TAG, "Error registering MPV observer", e)
@@ -204,12 +223,13 @@ class MediaPlaybackService :
     }
 
     // Fallback: Read current state from MPV if not provided via intent
-    if (mediaTitle.isBlank()) {
-      mediaTitle = MPVLib.getPropertyString("media-title") ?: ""
-      mediaArtist = MPVLib.getPropertyString("metadata/artist") ?: ""
+    if (mediaTitle.isBlank() && MPVLifecycleLock.isNativeInitialized) {
+      mediaTitle = runCatching { MPVLib.getPropertyString("media-title") }.getOrNull() ?: ""
+      mediaArtist = runCatching { MPVLib.getPropertyString("metadata/artist") }.getOrNull() ?: ""
     }
-    
-    paused = MPVLib.getPropertyBoolean("pause") == true
+
+    paused = MPVLifecycleLock.isNativeInitialized &&
+      runCatching { MPVLib.getPropertyBoolean("pause") }.getOrNull() == true
 
     updateMediaSession()
 
@@ -285,13 +305,13 @@ class MediaPlaybackService :
             override fun onPlay() {
               if (!canHandle()) return
               Log.d(TAG, "onPlay called")
-              MPVLib.setPropertyBoolean("pause", false)
+              nativeCall { MPVLib.setPropertyBoolean("pause", false) }
             }
 
             override fun onPause() {
               if (!canHandle()) return
               Log.d(TAG, "onPause called")
-              MPVLib.setPropertyBoolean("pause", true)
+              nativeCall { MPVLib.setPropertyBoolean("pause", true) }
             }
 
             override fun onStop() {
@@ -319,7 +339,7 @@ class MediaPlaybackService :
             override fun onSeekTo(pos: Long) {
               if (!canHandle()) return
               Log.d(TAG, "onSeekTo called: $pos")
-              MPVLib.setPropertyDouble("time-pos", pos / 1000.0)
+              nativeCall { MPVLib.setPropertyDouble("time-pos", pos / 1000.0) }
             }
 
             override fun onSetRepeatMode(repeatMode: Int) {
@@ -357,6 +377,7 @@ class MediaPlaybackService :
   }
 
   fun updateMediaSession() {
+    if (destroyed) return
     try {
       // Ensure we have valid media title
       val title = mediaTitle.ifBlank { "Unknown Video" }
@@ -611,8 +632,12 @@ class MediaPlaybackService :
     value: Boolean,
   ) {
     if (property == "pause") {
-      paused = value
-      updateMediaSession()
+      // mpv thread -> main thread before touching state/notification.
+      mainHandler.post {
+        if (destroyed) return@post
+        paused = value
+        updateMediaSession()
+      }
     }
   }
 
@@ -623,13 +648,19 @@ class MediaPlaybackService :
     when (property) {
       "media-title" -> {
         if (value.isNotBlank()) {
-          mediaTitle = value
-          updateMediaSession()
+          mainHandler.post {
+            if (destroyed) return@post
+            mediaTitle = value
+            updateMediaSession()
+          }
         }
       }
       "metadata/artist" -> {
-        mediaArtist = value
-        updateMediaSession()
+        mainHandler.post {
+          if (destroyed) return@post
+          mediaArtist = value
+          updateMediaSession()
+        }
       }
     }
   }
@@ -643,7 +674,10 @@ class MediaPlaybackService :
       val currentTime = System.currentTimeMillis()
       if (currentTime - lastNotificationUpdateTime >= notificationUpdateIntervalMs) {
         lastNotificationUpdateTime = currentTime
-        updateMediaSession()
+        mainHandler.post {
+          if (destroyed) return@post
+          updateMediaSession()
+        }
       }
     }
   }
@@ -655,12 +689,19 @@ class MediaPlaybackService :
 
   override fun event(eventId: Int, data: MPVNode) {
     if (eventId == MPVLib.MpvEvent.MPV_EVENT_SHUTDOWN) {
-      Log.d(TAG, "MPV shutdown event received, stopping service")
-      stopSelf()
+      mainHandler.post {
+        if (destroyed) return@post
+        Log.d(TAG, "MPV shutdown event received, stopping service")
+        stopSelf()
+      }
     }
   }
 
   override fun onDestroy() {
+    // Block any further native calls / posted event work first: after this
+    // point MPV may be destroyed by its owner at any moment.
+    destroyed = true
+    mainHandler.removeCallbacksAndMessages(null)
     try {
       Log.d(TAG, "Service destroyed")
 
@@ -675,11 +716,13 @@ class MediaPlaybackService :
         noisyReceiverRegistered = false
       }
 
-      // Remove MPV observer safely
-      try {
-        MPVLib.removeObserver(this)
-      } catch (e: Exception) {
-        Log.e(TAG, "Error removing MPV observer", e)
+      // Remove MPV observer safely (only while the singleton is alive)
+      if (MPVLifecycleLock.isNativeInitialized) {
+        try {
+          MPVLib.removeObserver(this)
+        } catch (e: Exception) {
+          Log.e(TAG, "Error removing MPV observer", e)
+        }
       }
       
       // Stop foreground and remove notification explicitly
@@ -713,8 +756,10 @@ class MediaPlaybackService :
       // Clear thumbnail to prevent memory leak
       thumbnail = null
       
-      runCatching {
-        MPVLib.command("stop")
+      if (MPVLifecycleLock.isNativeInitialized) {
+        runCatching {
+          MPVLib.command("stop")
+        }
       }
 
       miniPlayerStateManager.clearState()
@@ -732,7 +777,9 @@ class MediaPlaybackService :
     try {
       // Kill MPV playback immediately when task is removed
       try {
-        MPVLib.command("quit")
+        if (MPVLifecycleLock.isNativeInitialized) {
+          MPVLib.command("quit")
+        }
         Log.d(TAG, "MPV quit command sent")
       } catch (e: Exception) {
         Log.e(TAG, "Error sending quit command to MPV", e)

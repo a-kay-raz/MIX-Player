@@ -23,6 +23,29 @@ object MediaThumbnailUtils : KoinComponent {
   private val hybridMediaIndexRepository: xyz.mpv.rex.database.repository.HybridMediaIndexRepository by inject()
 
   /**
+   * Decodes embedded cover art bounded to [maxDimension] on the long edge.
+   * Embedded pictures can be multi-megapixel; decoding them at full size
+   * for a thumbnail-sized use is an OOM risk, so bounds are read first and
+   * the decode is sampled down.
+   */
+  fun decodeEmbeddedPicture(
+    picture: ByteArray,
+    maxDimension: Int = 512,
+  ): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(picture, 0, picture.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+    while (longEdge / (sampleSize * 2) >= maxDimension) {
+      sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeByteArray(picture, 0, picture.size, options)
+      ?.takeIf { !it.isRecycled }
+  }
+
+  /**
    * Extracts album cover art or video frame thumbnail for a given [uri].
    */
   suspend fun extractThumbnailOrCoverArt(
@@ -53,8 +76,8 @@ object MediaThumbnailUtils : KoinComponent {
         }
         val picture = retriever.embeddedPicture
         if (picture != null) {
-          val bitmap = BitmapFactory.decodeByteArray(picture, 0, picture.size)
-          if (bitmap != null && !bitmap.isRecycled) {
+          val bitmap = decodeEmbeddedPicture(picture)
+          if (bitmap != null) {
             return@withContext bitmap
           }
         }

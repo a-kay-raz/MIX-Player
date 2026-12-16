@@ -6,41 +6,50 @@ import `is`.xyz.mpv.MPVNode
 class PlayerObserver(
   private val activity: PlayerActivity,
 ) : MPVLib.EventObserver {
-  override fun eventProperty(property: String) {
+  // Events arrive on mpv's thread; by the time the posted runnable runs on
+  // the UI thread the activity may already be finishing/destroyed, so the
+  // exiting check is repeated inside the runnable and any failure there is
+  // contained instead of crashing the UI thread.
+  private fun dispatch(block: () -> Unit) {
     if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.onObserverEvent(property) }
+    activity.runOnUiThread {
+      if (activity.player.isExiting || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+      runCatching(block).onFailure { e ->
+        android.util.Log.e("PlayerObserver", "Observer dispatch failed", e)
+      }
+    }
+  }
+
+  override fun eventProperty(property: String) {
+    dispatch { activity.onObserverEvent(property) }
   }
 
   override fun eventProperty(
     property: String,
     value: Long,
   ) {
-    if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.onObserverEvent(property, value) }
+    dispatch { activity.onObserverEvent(property, value) }
   }
 
   override fun eventProperty(
     property: String,
     value: Boolean,
   ) {
-    if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.onObserverEvent(property, value) }
+    dispatch { activity.onObserverEvent(property, value) }
   }
 
   override fun eventProperty(
     property: String,
     value: String,
   ) {
-    if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.onObserverEvent(property, value) }
+    dispatch { activity.onObserverEvent(property, value) }
   }
 
   override fun eventProperty(
     property: String,
     value: Double,
   ) {
-    if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.onObserverEvent(property, value) }
+    dispatch { activity.onObserverEvent(property, value) }
   }
 
   @Suppress("EmptyFunctionBlock")
@@ -48,12 +57,10 @@ class PlayerObserver(
     property: String,
     value: MPVNode,
   ) {
-    if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.onObserverEvent(property, value) }
+    dispatch { activity.onObserverEvent(property, value) }
   }
 
   override fun event(eventId: Int, data: MPVNode) {
-    if (activity.player.isExiting) return
-    activity.runOnUiThread { activity.event(eventId) }
+    dispatch { activity.event(eventId) }
   }
 }

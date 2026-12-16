@@ -91,6 +91,38 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
   private var resumeObserver: MPVLib.EventObserver? = null
   private var headlessObserver: MPVLib.EventObserver? = null
 
+  /**
+   * True from the moment a fresh native init is claimed until it finishes
+   * (success or failure). [ownsNativeSession] is set at claim time, not
+   * after init, so a [PlayerActivity] opening during the async config
+   * prepare takes the handoff path instead of calling `MPVLib.create()`
+   * a second time on the global singleton.
+   */
+  @Volatile
+  var isInitInFlight: Boolean = false
+    private set
+
+  // Bumped on every start/stop/handoff; a pending init launch whose
+  // generation is stale must not start playback or reclaim ownership.
+  @Volatile
+  private var startGeneration: Int = 0
+
+  @Volatile
+  private var initDeferred: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+  // Latest start request, read by the pending init launch so a second
+  // startHeadless during init wins instead of being dropped or doubled.
+  @Volatile
+  private var pendingResumePositionSec: Int = 0
+
+  @Volatile
+  private var pendingArtist: String = ""
+
+  /** Suspends until a claimed native init finishes; no-op if none is running. */
+  suspend fun awaitInit() {
+    initDeferred?.await()
+  }
+
   private fun generateShuffledIndices(startIdx: Int) {
     if (activeUris.isEmpty()) return
     val indices = activeUris.indices.filter { it != startIdx }.shuffled()
@@ -124,6 +156,8 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
     activeTitle = title
     activeLaunchSource = launchSource
     activePlaylistId = playlistId
+    pendingResumePositionSec = resumePositionSec
+    pendingArtist = artist
 
     if (playerPreferences.shuffleEnabled.get()) {
       generateShuffledIndices(startIndex)
@@ -136,6 +170,14 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
     miniPlayerStateManager.onNextHandler = { playNext() }
     miniPlayerStateManager.onPreviousHandler = { playPrevious() }
     miniPlayerStateManager.onCloseHandler = { stop() }
+
+    // A fresh native init is already claimed and running: the pending
+    // launch reads the latest active*/pending* fields above, so this call
+    // just retargets it. Never start a second init.
+    if (isInitInFlight) {
+      Log.d(TAG, "startHeadless: init already in flight, retargeting pending start")
+      return
+    }
 
     val isMpvNativeInitialized = MPVLifecycleLock.isNativeInitialized
 
@@ -159,34 +201,59 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
       return
     }
 
+    // Claim ownership BEFORE the async prepare/init: PlayerActivity checks
+    // ownsNativeSession to decide handoff vs. its own MPVLib.create(), and
+    // must never create the global singleton while this init is pending.
+    ownsNativeSession = true
+    isInitInFlight = true
+    val generation = ++startGeneration
+    val deferred = kotlinx.coroutines.CompletableDeferred<Unit>()
+    initDeferred = deferred
+
     scope.launch {
-      // Prepare config/scripts off the main thread BEFORE MPV init (mpv loads scripts on init).
-      withContext(Dispatchers.IO) {
-        runCatching { MpvConfigSync.prepare(appContext) }
-          .onFailure { e -> Log.e(TAG, "Config prepare failed", e) }
+      try {
+        // Prepare config/scripts off the main thread BEFORE MPV init (mpv loads scripts on init).
+        withContext(Dispatchers.IO) {
+          runCatching { MpvConfigSync.prepare(appContext) }
+            .onFailure { e -> Log.e(TAG, "Config prepare failed", e) }
+        }
+
+        val view = createOffWindowView()
+        mpvView = view
+
+        val initialized = runCatching {
+          view.initialize(appContext.filesDir.path, appContext.cacheDir.path)
+          // Audio-first: no surface exists off-window, so disable video output.
+          MPVLib.setPropertyString("vo", "null")
+          MPVLib.setPropertyString("idle", "yes")
+        }.onFailure { e ->
+          Log.e(TAG, "MPV initialize failed", e)
+          runCatching { view.destroy() }
+          if (mpvView === view) mpvView = null
+          ownsNativeSession = false
+          isSessionActive = false
+        }.isSuccess
+        if (!initialized) return@launch
+
+        // stop()/detachForHandoff() during init bumped the generation:
+        // native MPV now exists idle (or belongs to PlayerActivity), but
+        // this start request is dead — do not play or reclaim ownership.
+        if (generation != startGeneration) {
+          Log.d(TAG, "Headless init finished after stop/handoff; staying idle")
+          return@launch
+        }
+
+        ownsNativeSession = true
+        isSessionActive = true
+        setupMpvObserver()
+        playItem(activeIndex, pendingResumePositionSec)
+        startService(activeTitle, pendingArtist)
+        Log.d(TAG, "Headless session started: $activeTitle")
+      } finally {
+        isInitInFlight = false
+        if (initDeferred === deferred) initDeferred = null
+        deferred.complete(Unit)
       }
-
-      val view = createOffWindowView()
-      mpvView = view
-
-      runCatching {
-        view.initialize(appContext.filesDir.path, appContext.cacheDir.path)
-        // Audio-first: no surface exists off-window, so disable video output.
-        MPVLib.setPropertyString("vo", "null")
-        MPVLib.setPropertyString("idle", "yes")
-      }.onFailure { e ->
-        Log.e(TAG, "MPV initialize failed", e)
-        runCatching { view.destroy() }
-        mpvView = null
-        return@launch
-      }
-
-      ownsNativeSession = true
-      isSessionActive = true
-      setupMpvObserver()
-      playItem(startIndex, resumePositionSec)
-      startService(activeTitle, artist)
-      Log.d(TAG, "Headless session started: $title")
     }
   }
 
@@ -300,6 +367,11 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
   }
 
   private fun updateStateAndMetadata(index: Int) {
+    // clearState() (service destroy, PiP) nulls handlers; a live headless
+    // session re-registers its own on every item change.
+    miniPlayerStateManager.onNextHandler = { playNext() }
+    miniPlayerStateManager.onPreviousHandler = { playPrevious() }
+    miniPlayerStateManager.onCloseHandler = { stop() }
     val currentUri = activeUris[index]
     val currentTitle = deriveTitle(currentUri)
 
@@ -475,6 +547,7 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
    * Called just before launching the full-screen player so playback continues seamlessly.
    */
   fun detachForHandoff() {
+    startGeneration++ // invalidate any pending init start
     resumeObserver?.let { runCatching { MPVLib.removeObserver(it) } }
     resumeObserver = null
     removeMpvObserver()
@@ -495,6 +568,7 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
    * is still releasing the activity surface can race libmpv's render thread on Android.
    */
   fun retainAfterPlayerExit() {
+    startGeneration++ // invalidate any pending init start
     resumeObserver?.let { runCatching { MPVLib.removeObserver(it) } }
     resumeObserver = null
     removeMpvObserver()
@@ -530,6 +604,7 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
    * playback start reuse the existing instance safely.
    */
   fun stop() {
+    startGeneration++ // invalidate any pending init start
     resumeObserver?.let { runCatching { MPVLib.removeObserver(it) } }
     resumeObserver = null
     removeMpvObserver()
