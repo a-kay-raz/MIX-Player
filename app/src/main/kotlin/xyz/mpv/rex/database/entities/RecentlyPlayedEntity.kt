@@ -19,4 +19,8 @@ data class RecentlyPlayedEntity(
   val isAudio: Boolean = false,
   val artist: String = "",
   val album: String = "",
+  /** Poster/thumbnail for history: http(s) URL, or tgthumb://<chatId>/<messageId>. */
+  val posterUrl: String? = null,
+  /** Playback-state key (telegram_<chat>_<msg> / stream_<type>_<id>) for resume lookup. */
+  val playbackKey: String? = null,
 )

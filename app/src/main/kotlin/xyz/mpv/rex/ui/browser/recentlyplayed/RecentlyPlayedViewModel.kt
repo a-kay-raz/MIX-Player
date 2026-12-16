@@ -14,6 +14,8 @@ import xyz.mpv.rex.database.repository.PlaylistRepository
 import xyz.mpv.rex.database.repository.VideoMetadataCacheRepository
 import xyz.mpv.rex.domain.media.model.Video
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
+import xyz.mpv.rex.stream.StreamLibraryStore
+import xyz.mpv.rex.telegram.TelegramPlayback
 import xyz.mpv.rex.ui.browser.base.BaseBrowserViewModel
 import xyz.mpv.rex.utils.media.MediaFormatter
 import xyz.mpv.rex.utils.media.PlaybackStateIndex
@@ -73,6 +75,13 @@ class RecentlyPlayedViewModel(application: Application) :
         val watchedThreshold = browserPreferences.watchedThreshold.get()
         val autoRemoveDeleted = advancedPreferences.autoRemoveDeletedFromHistory.get()
 
+        // Old StreaM entries saved only the stream URL; their poster/title/
+        // identity still live in Continue Watching, matched by that URL.
+        StreamLibraryStore.ensureLoaded(getApplication())
+        val continueByUrl = StreamLibraryStore.continueWatching.value
+          .mapNotNull { item -> item.streamUrl?.let { it to item } }
+          .toMap()
+
         val deadPaths = mutableListOf<String>()
         val videoItems = entities.mapNotNull { entity ->
           try {
@@ -84,45 +93,88 @@ class RecentlyPlayedViewModel(application: Application) :
               return@mapNotNull null
             }
 
-            var video = createVideoFromEntity(entity, autoRemoveDeleted)
+            // Resolve poster/title/resume identity, backfilling old entries
+            // (Telegram from its tg:// path, StreaM from Continue Watching).
+            val tgParsed = TelegramPlayback.parseStablePath(entity.filePath)
+            val cwItem = continueByUrl[entity.filePath]
+            val posterUrl = entity.posterUrl
+              ?: tgParsed?.let { "tgthumb://${it.chatId}/${it.messageId}" }
+              ?: cwItem?.background ?: cwItem?.poster
+            val playbackKey = entity.playbackKey
+              ?: tgParsed?.let { "telegram_${it.chatId}_${it.messageId}" }
+              ?: cwItem?.identity
+            val cleanTitle = entity.videoTitle?.takeIf { it.isNotBlank() } ?: cwItem?.title
+            if (posterUrl != entity.posterUrl || playbackKey != entity.playbackKey ||
+              cleanTitle != entity.videoTitle
+            ) {
+              viewModelScope.launch {
+                runCatching {
+                  recentlyPlayedRepository.updateHistoryMeta(
+                    entity.filePath, posterUrl, playbackKey, cleanTitle,
+                  )
+                }
+              }
+            }
+
+            var video = createVideoFromEntity(
+              entity, autoRemoveDeleted, posterUrl, playbackKey, cleanTitle,
+            )
             if (video != null) {
-              // Map saved orientation and progress info if available
-              val state = playbackIndex.forVideoPathOrName(video.path, video.displayName)
-              
+              // Resume state is keyed by the stable identity for Telegram/
+              // StreaM, by path/name for local files.
+              val state = playbackIndex.forKey(playbackKey)
+                ?: playbackIndex.forVideoPathOrName(video.path, video.displayName)
+
               var progress: Float? = null
               var isWatched = false
-              
+              var resumePositionSec = 0
+              var durationSec = (video.duration / 1000).toInt()
+
               if (state != null) {
                 if (state.savedOrientation != null) {
                   video = video.copy(savedOrientation = state.savedOrientation)
                 }
-                
+
                 if (state.hasBeenWatched) {
                   isWatched = true
                 }
-                
-                if (video.duration > 0) {
-                  val durationSeconds = video.duration / 1000
-                  val watched = durationSeconds - state.timeRemaining.toLong()
-                  val progressValue = if (durationSeconds > 0) {
-                    (watched.toFloat() / durationSeconds.toFloat()).coerceIn(0f, 1f)
-                  } else 0f
-                  
+
+                if (durationSec <= 0 && state.lastPosition > 0 && state.timeRemaining > 0) {
+                  durationSec = state.lastPosition + state.timeRemaining
+                  video = video.copy(
+                    duration = durationSec * 1000L,
+                    durationFormatted = MediaFormatter.formatDuration(durationSec * 1000L),
+                  )
+                }
+
+                if (durationSec > 0) {
+                  val watched = when {
+                    state.lastPosition > 0 -> state.lastPosition.toLong()
+                    state.timeRemaining > 0 ->
+                      (durationSec - state.timeRemaining).toLong().coerceAtLeast(0L)
+                    else -> 0L
+                  }
+                  val progressValue =
+                    (watched.toFloat() / durationSec.toFloat()).coerceIn(0f, 1f)
+
                   if (state.timeRemaining > 0 && progressValue >= (watchedThreshold / 100f)) {
                     isWatched = true
                   }
-                  
+
                   if (progressValue >= 0.01f && !isWatched) {
                     progress = progressValue
+                    resumePositionSec = watched.toInt()
                   }
                 }
               }
-              
+
               RecentlyPlayedItem.VideoItem(
                 video = video,
                 timestamp = entity.timestamp,
                 progress = progress,
-                isWatched = isWatched
+                isWatched = isWatched,
+                resumePositionSec = resumePositionSec,
+                durationSec = durationSec
               )
             } else null
           } catch (e: Exception) { null }
@@ -177,7 +229,13 @@ class RecentlyPlayedViewModel(application: Application) :
     loadData()
   }
 
-  private fun createVideoFromEntity(entity: RecentlyPlayedEntity?, autoRemoveDeleted: Boolean = true): Video? {
+  private fun createVideoFromEntity(
+    entity: RecentlyPlayedEntity?,
+    autoRemoveDeleted: Boolean = true,
+    posterUrl: String? = null,
+    playbackKey: String? = null,
+    cleanTitle: String? = null,
+  ): Video? {
     if (entity == null) return null
     val filePath = entity.filePath
     if (autoRemoveDeleted &&
@@ -187,8 +245,16 @@ class RecentlyPlayedViewModel(application: Application) :
     }
     val file = File(filePath)
     
-    val videoTitle = if (entity.videoTitle?.isNotBlank() == true) entity.videoTitle else file.nameWithoutExtension
-    val displayName = if (entity.fileName.isNotBlank()) entity.fileName else file.name
+    val videoTitle = cleanTitle ?: entity.videoTitle?.takeIf { it.isNotBlank() }
+      ?: file.nameWithoutExtension
+    // Telegram/StreaM cards show the clean title, never the raw file name/URL.
+    val displayName = if (posterUrl != null || playbackKey != null) {
+      videoTitle
+    } else if (entity.fileName.isNotBlank()) {
+      entity.fileName
+    } else {
+      file.name
+    }
     
     val duration = if (entity.duration > 0) entity.duration else 0L
     val size = if (entity.fileSize > 0) entity.fileSize else file.length()
@@ -232,6 +298,8 @@ class RecentlyPlayedViewModel(application: Application) :
       isAudio = isAudio,
       artist = entity.artist,
       album = entity.album,
+      posterUrl = posterUrl,
+      playbackKey = playbackKey,
     )
     }
 

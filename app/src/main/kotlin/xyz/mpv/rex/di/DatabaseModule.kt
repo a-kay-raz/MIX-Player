@@ -630,6 +630,14 @@ val MIGRATION_19_20 = object : Migration(19, 20) {
   }
 }
 
+val MIGRATION_20_21 = object : Migration(20, 21) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    // History poster + resume identity (Telegram/StreaM entries).
+    db.execSQL("ALTER TABLE RecentlyPlayedEntity ADD COLUMN posterUrl TEXT")
+    db.execSQL("ALTER TABLE RecentlyPlayedEntity ADD COLUMN playbackKey TEXT")
+  }
+}
+
 val DatabaseModule =
   module {
     single<Json> {
@@ -644,7 +652,7 @@ val DatabaseModule =
       Room
         .databaseBuilder(context, MpvExDatabase::class.java, "mpvex.db")
         .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
         .fallbackToDestructiveMigration(false) // This is now safe
         .build()
     }

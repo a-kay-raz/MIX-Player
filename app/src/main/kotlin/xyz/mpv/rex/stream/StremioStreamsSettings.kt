@@ -483,6 +483,7 @@ internal suspend fun playStream(
   intent.putExtra("launch_source", "stream")
   intent.putExtra("stream_identity", streamIdentity(type, id))
   intent.putExtra("title", title)
+  (preview?.background ?: preview?.poster)?.let { intent.putExtra("poster_url", it) }
   if (stream.requestHeaders.isNotEmpty()) {
     val flattened = stream.requestHeaders.entries
       .flatMap { listOf(it.key, it.value) }

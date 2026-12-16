@@ -82,6 +82,8 @@ fun VideoCard(
   useFolderNameStyle: Boolean = false,
   allowThumbnailGeneration: Boolean = true,
   isPinned: Boolean = false,
+  /** e.g. "Resume at 12:34 / 45:00" on history cards. */
+  resumeLabel: String? = null,
   shape: Shape? = null,
 ) {
   val maxLines = if (uiSettings.unlimitedNameLines) Int.MAX_VALUE else 2
@@ -121,6 +123,19 @@ fun VideoCard(
     }
   }
 
+  // History entries carry a saved poster (StreaM poster / Telegram thumb);
+  // it wins over a generated thumbnail, which cannot be made for streams.
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var posterBitmap by remember(video.posterUrl) {
+    mutableStateOf<android.graphics.Bitmap?>(null)
+  }
+  LaunchedEffect(video.posterUrl, uiSettings.showVideoThumbnails) {
+    val ref = video.posterUrl
+    if (!ref.isNullOrBlank() && uiSettings.showVideoThumbnails) {
+      posterBitmap = xyz.mpv.rex.utils.history.HistoryPosterLoader.load(context, ref)
+    }
+  }
+
   val displayTitle = if (uiSettings.showFileExtension) {
       video.displayName
   } else {
@@ -134,7 +149,11 @@ fun VideoCard(
     listTitleStyle = MaterialTheme.typography.bodyMedium,
     modifier = modifier,
     thumbnailAspectRatio = 16f / 9f,
-    thumbnail = if (uiSettings.showVideoThumbnails) thumbnail?.asImageBitmap() else null,
+    thumbnail = if (uiSettings.showVideoThumbnails) {
+      (posterBitmap ?: thumbnail)?.asImageBitmap()
+    } else {
+      null
+    },
     thumbnailIcon = {
       Icon(
         if (video.isAudio) Icons.Filled.MusicNote else Icons.Filled.PlayArrow,
@@ -196,6 +215,17 @@ fun VideoCard(
       }
     },
     infoContent = {
+      if (!resumeLabel.isNullOrBlank()) {
+        Text(
+          text = resumeLabel,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Medium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(top = 2.dp)
+        )
+      }
       if (video.isAudio && (video.artist.isNotBlank() || video.album.isNotBlank())) {
         val audioInfo = when {
           video.artist.isNotBlank() && video.album.isNotBlank() -> "${video.artist} • ${video.album}"

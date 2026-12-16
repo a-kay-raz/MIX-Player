@@ -90,6 +90,18 @@ object MediaUtils : KoinComponent {
           source.uri
         }
         val it = Intent(Intent.ACTION_VIEW, videoUri)
+        // History entries: restore the stable resume identity + clean title
+        // so StreaM streams resume even though the stream URL changed.
+        source.playbackKey?.let { key ->
+          when {
+            key.startsWith("stream_") -> it.putExtra("stream_identity", key)
+            key.startsWith("telegram_") -> it.putExtra("telegram_identity", key)
+          }
+          it.putExtra("title", source.title)
+          source.posterUrl?.let { poster -> it.putExtra("poster_url", poster) }
+          it.putExtra("internal_launch", true)
+          it.putExtra("launch_source", "recently_played")
+        }
         it.putExtra("width", source.width)
         it.putExtra("height", source.height)
         it.putExtra("rotation", source.rotation)

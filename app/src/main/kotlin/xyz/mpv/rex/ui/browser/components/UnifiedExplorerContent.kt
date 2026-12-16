@@ -1228,6 +1228,14 @@ private fun <T> ExplorerItemCard(
         showSubtitleIndicator = showSubtitleIndicator,
         progressPercentage = item.progress,
         isWatched = item.isWatched,
+        resumeLabel = if (item.resumePositionSec > 0 && item.durationSec > 0) {
+          "Resume at " +
+            xyz.mpv.rex.utils.media.MediaFormatter.formatDuration(item.resumePositionSec * 1000L) +
+            " / " +
+            xyz.mpv.rex.utils.media.MediaFormatter.formatDuration(item.durationSec * 1000L)
+        } else {
+          null
+        },
         isRecentlyPlayed = isRecentlyPlayed,
         isPinned = isPinned,
         shape = shape,

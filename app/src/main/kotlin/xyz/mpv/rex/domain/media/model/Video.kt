@@ -36,4 +36,8 @@ data class Video(
   val artist: String = "",
   val album: String = "",
   val savedOrientation: Int? = null,
+  /** History poster: http(s) URL or tgthumb://<chatId>/<messageId>. */
+  val posterUrl: String? = null,
+  /** Playback-state key for resume (telegram_… / stream_…), history entries only. */
+  val playbackKey: String? = null,
 )

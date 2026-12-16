@@ -21,6 +21,8 @@ class RecentlyPlayedRepositoryImpl(
     isAudio: Boolean,
     artist: String,
     album: String,
+    posterUrl: String?,
+    playbackKey: String?,
   ) {
     // Check if there's an existing entry for this file
     val existingEntry = recentlyPlayedDao.getByFilePath(filePath)
@@ -43,6 +45,8 @@ class RecentlyPlayedRepositoryImpl(
         isAudio = isAudio,
         artist = if (artist.isNotBlank()) artist else existingEntry.artist,
         album = if (album.isNotBlank()) album else existingEntry.album,
+        posterUrl = posterUrl ?: existingEntry.posterUrl,
+        playbackKey = playbackKey ?: existingEntry.playbackKey,
       )
       recentlyPlayedDao.insert(entity)
     } else {
@@ -61,6 +65,8 @@ class RecentlyPlayedRepositoryImpl(
         isAudio = isAudio,
         artist = artist,
         album = album,
+        posterUrl = posterUrl,
+        playbackKey = playbackKey,
       )
       recentlyPlayedDao.insert(entity)
     }
@@ -112,6 +118,15 @@ class RecentlyPlayedRepositoryImpl(
     videoTitle: String,
   ) {
     recentlyPlayedDao.updateVideoTitle(filePath, videoTitle)
+  }
+
+  override suspend fun updateHistoryMeta(
+    filePath: String,
+    posterUrl: String?,
+    playbackKey: String?,
+    videoTitle: String?,
+  ) {
+    recentlyPlayedDao.updateHistoryMeta(filePath, posterUrl, playbackKey, videoTitle)
   }
 
   override suspend fun updateVideoMetadata(

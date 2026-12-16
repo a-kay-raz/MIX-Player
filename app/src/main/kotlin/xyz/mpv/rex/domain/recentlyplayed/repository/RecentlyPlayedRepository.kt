@@ -17,6 +17,8 @@ interface RecentlyPlayedRepository {
     isAudio: Boolean = false,
     artist: String = "",
     album: String = "",
+    posterUrl: String? = null,
+    playbackKey: String? = null,
   )
 
   suspend fun getLastPlayed(): RecentlyPlayedEntity?
@@ -51,6 +53,13 @@ interface RecentlyPlayedRepository {
   suspend fun updateVideoTitle(
     filePath: String,
     videoTitle: String,
+  )
+
+  suspend fun updateHistoryMeta(
+    filePath: String,
+    posterUrl: String?,
+    playbackKey: String?,
+    videoTitle: String?,
   )
 
   suspend fun updateVideoMetadata(

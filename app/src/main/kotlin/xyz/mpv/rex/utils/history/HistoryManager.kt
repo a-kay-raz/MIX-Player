@@ -45,7 +45,10 @@ class HistoryManager(
         uri: Uri,
         fileName: String,
         launchSource: String,
-        playlistId: Int? = null
+        playlistId: Int? = null,
+        posterUrl: String? = null,
+        playbackKey: String? = null,
+        displayTitle: String? = null
     ) {
         val isExternalOrShare = launchSource == "share" || launchSource == "open_file" || launchSource == "external"
         if (isExternalOrShare && advancedPreferences.excludeExternalPlaybackFromHistory.get()) {
@@ -68,7 +71,8 @@ class HistoryManager(
                     return@launch
                 }
 
-                val videoTitle = MPVLib.getPropertyString("media-title")?.takeIf { it != fileName }
+                val videoTitle = displayTitle?.takeIf { it.isNotBlank() }
+                    ?: MPVLib.getPropertyString("media-title")?.takeIf { it != fileName }
                 val duration = (MPVLib.getPropertyDouble("duration") ?: 0.0).times(1000).toLong()
                 val fileSize = getMPVFileSize()
                 val (width, height) = getMPVResolution()
@@ -94,7 +98,9 @@ class HistoryManager(
                     playlistId = playlistId,
                     isAudio = isAudio,
                     artist = artist,
-                    album = album
+                    album = album,
+                    posterUrl = posterUrl ?: telegramPosterRef(filePath),
+                    playbackKey = playbackKey ?: telegramPlaybackKey(filePath)
                 )
                 Log.d(TAG, "Recorded playback start: $filePath")
             }.onFailure { e ->
@@ -118,7 +124,9 @@ class HistoryManager(
         playlistId: Int? = null,
         isAudio: Boolean = false,
         artist: String = "",
-        album: String = ""
+        album: String = "",
+        posterUrl: String? = null,
+        playbackKey: String? = null
     ) {
         if (!advancedPreferences.enableRecentlyPlayed.get()) return
         val isExternalOrShare = launchSource == "share" || launchSource == "open_file" || launchSource == "external"
@@ -127,7 +135,9 @@ class HistoryManager(
 
         recentlyPlayedRepository.addRecentlyPlayed(
             filePath, fileName, videoTitle, duration, fileSize,
-            width, height, launchSource, playlistId, isAudio, artist, album
+            width, height, launchSource, playlistId, isAudio, artist, album,
+            posterUrl ?: telegramPosterRef(filePath),
+            playbackKey ?: telegramPlaybackKey(filePath)
         )
     }
 
@@ -391,6 +401,17 @@ class HistoryManager(
     }
 
     // ==================== Private Helpers ====================
+
+    /** tgthumb://<chatId>/<messageId> poster ref for a stored tg:// path. */
+    private fun telegramPosterRef(path: String): String? {
+        val parsed = TelegramPlayback.parseStablePath(path) ?: return null
+        return "tgthumb://${parsed.chatId}/${parsed.messageId}"
+    }
+
+    private fun telegramPlaybackKey(path: String): String? {
+        val parsed = TelegramPlayback.parseStablePath(path) ?: return null
+        return "telegram_${parsed.chatId}_${parsed.messageId}"
+    }
 
     private fun shouldSkipHistory(path: String): Boolean {
         if (TelegramPlayback.isTelegramPath(path)) return false

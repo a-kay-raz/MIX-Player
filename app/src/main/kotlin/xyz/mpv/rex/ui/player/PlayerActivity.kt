@@ -2274,7 +2274,11 @@ class PlayerActivity :
           uri = currentUri,
           fileName = fileName,
           launchSource = launchSource,
-          playlistId = viewModel.playlistManager.playlistId
+          playlistId = viewModel.playlistManager.playlistId,
+          posterUrl = intent.getStringExtra("poster_url"),
+          playbackKey = intent.getStringExtra("telegram_identity")
+            ?: intent.getStringExtra("stream_identity"),
+          displayTitle = intent.getStringExtra("title")
         )
       }
     }

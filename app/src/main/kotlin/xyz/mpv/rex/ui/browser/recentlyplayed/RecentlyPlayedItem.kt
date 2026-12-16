@@ -11,6 +11,9 @@ sealed class RecentlyPlayedItem {
     override val timestamp: Long,
     val progress: Float? = null,
     val isWatched: Boolean = false,
+    /** Resume position in seconds, 0 when not started/finished. */
+    val resumePositionSec: Int = 0,
+    val durationSec: Int = 0,
   ) : RecentlyPlayedItem()
 
   data class PlaylistItem(

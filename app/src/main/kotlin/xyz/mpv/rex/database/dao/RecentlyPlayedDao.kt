@@ -109,6 +109,14 @@ interface RecentlyPlayedDao {
     height: Int,
   )
 
+  @Query("UPDATE RecentlyPlayedEntity SET posterUrl = COALESCE(:posterUrl, posterUrl), playbackKey = COALESCE(:playbackKey, playbackKey), videoTitle = COALESCE(:videoTitle, videoTitle) WHERE filePath = :filePath")
+  suspend fun updateHistoryMeta(
+    filePath: String,
+    posterUrl: String?,
+    playbackKey: String?,
+    videoTitle: String?,
+  )
+
   @Query(
     """
     SELECT DISTINCT playlistId, MAX(timestamp) as timestamp
