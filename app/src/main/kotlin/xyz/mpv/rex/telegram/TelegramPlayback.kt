@@ -109,6 +109,10 @@ object TelegramPlayback {
     intent.putExtra("title", current.title)
     intent.putExtra("filename", current.fileName)
     intent.putExtra("telegram_identity", "telegram_${current.chatId}_${current.messageId}")
+    // Dimensions let orientation (Video/Smart) settle before the stream
+    // probes, instead of jumping after load.
+    if (current.width > 0) intent.putExtra("width", current.width)
+    if (current.height > 0) intent.putExtra("height", current.height)
     intent.setDataAndType(uris[index], current.mimeType)
     if (context !is Activity) {
       intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -38,16 +38,16 @@ object SearchablePreferences {
             ))
             add(SearchablePreference(
                 titleRes = R.string.pref_appearance_tab_telegram_title,
-                summaryRes = R.string.pref_appearance_tab_telegram_summary,
-                keywords = listOf("telegram", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs"),
+                summary = "Show or hide the Telegram tab. Cache, logout, reset and sort/view live in the Telegram tab (gear icon).",
+                keywords = listOf("telegram", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs", "telegram cache", "clear cache", "logout", "reset setup", "api id", "api hash", "sort view", "pin channel", "archived", "muted"),
                 category = "Appearance",
                 screen = AppearancePreferencesScreen,
                 targetIndex = 3,
             ))
             add(SearchablePreference(
                 titleRes = R.string.pref_appearance_tab_stream_title,
-                summaryRes = R.string.pref_appearance_tab_stream_summary,
-                keywords = listOf("stream", "stremio", "addons", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs"),
+                summary = "Show or hide the StreaM tab. Addons, subtitle language and catalog rows live in StreaM Settings (red S icon).",
+                keywords = listOf("stream", "stremio", "addons", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs", "add addon", "manifest", "configure addon", "subtitle language", "catalog rows", "diagnostics", "cinemeta"),
                 category = "Appearance",
                 screen = AppearancePreferencesScreen,
                 targetIndex = 3,
