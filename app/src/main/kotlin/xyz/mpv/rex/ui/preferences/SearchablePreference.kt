@@ -47,7 +47,7 @@ object SearchablePreferences {
             add(SearchablePreference(
                 titleRes = R.string.pref_appearance_tab_stream_title,
                 summary = "Show or hide the StreaM tab. Addons, subtitle language and catalog rows live in StreaM Settings (red S icon).",
-                keywords = listOf("stream", "stremio", "addons", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs", "add addon", "manifest", "configure addon", "subtitle language", "catalog rows", "diagnostics", "cinemeta"),
+                keywords = listOf("stream", "stremio", "addons", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs", "add addon", "manifest", "configure addon", "subtitle language", "catalog rows", "cinemeta"),
                 category = "Appearance",
                 screen = AppearancePreferencesScreen,
                 targetIndex = 3,
@@ -1344,7 +1344,7 @@ object SearchablePreferences {
             add(SearchablePreference(
                 titleRes = R.string.pref_advanced_dump_logs_title,
                 summaryRes = R.string.pref_advanced_dump_logs_summary,
-                keywords = listOf("logs", "debug", "dump", "share", "export"),
+                keywords = listOf("logs", "debug", "dump", "share", "export", "diagnostics"),
                 category = "Advanced",
                 screen = AdvancedPreferencesScreen,
                 targetIndex = 11,

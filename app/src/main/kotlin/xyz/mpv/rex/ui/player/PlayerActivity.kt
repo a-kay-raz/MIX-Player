@@ -371,8 +371,8 @@ class PlayerActivity :
         handleFileLoaded(preparedState, wasAutoAdvancing)
         isReady = true
         // Silent software-decode fallback is the biggest heat source
-        // there is (full CPU decode). It used to be invisible; leave a
-        // breadcrumb so Diagnostics shows it. Behaviour unchanged.
+        // there is (full CPU decode). It used to be invisible; log it so
+        // Advanced -> Dump logs shows it. Behaviour unchanged.
         runCatching {
           val hwdec = MPVLib.getPropertyString("hwdec-current")
           val loadedPath = MPVLib.getPropertyString("path")
@@ -2304,8 +2304,8 @@ class PlayerActivity :
     val isTelegramStream =
       xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(Uri.parse(path)) != null
     fun recordDiagnostic(message: String) {
-      // Diagnostics live in StreaM Settings; Telegram drops are not StreaM
-      // evidence and must not overwrite it.
+      // Telegram drops are not StreaM evidence; keep them out of the
+      // stream diagnostic log lines.
       if (!isTelegramStream) recordStreamDiagnostic(message, currentPos, currentDuration)
     }
 
@@ -2370,36 +2370,16 @@ class PlayerActivity :
   }
 
   /**
-   * Breadcrumb for StreaM Settings -> Diagnostics: if the process dies
-   * natively (no Java stack, no EOF), the last event + time before death
-   * is the only evidence left on the phone.
+   * Stream breadcrumbs go to logcat, so Advanced -> Dump logs carries
+   * them (stream start + hwdec chain, decoder in use, rotation,
+   * reconnect attempts) with timestamps. No separate Diagnostics UI.
    */
   private fun recordStreamEvent(event: String) {
-    runCatching {
-      getSharedPreferences("stream_diagnostics", MODE_PRIVATE)
-        .edit()
-        .putString(
-          "last_stream_event",
-          event + " (" + java.text.SimpleDateFormat("dd MMM HH:mm:ss", java.util.Locale.ENGLISH)
-            .format(java.util.Date()) + ")",
-        )
-        .apply()
-    }
+    Log.i(TAG, "Stream event: $event")
   }
 
-  /** Persisted for StreaM Settings -> Diagnostics (screenshot evidence). */
   private fun recordStreamDiagnostic(message: String, pos: Int, duration: Int) {
-    runCatching {
-      getSharedPreferences("stream_diagnostics", MODE_PRIVATE)
-        .edit()
-        .putString(
-          "last_stream_error",
-          "$message (position ${pos}s of ${duration}s, " +
-            java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.ENGLISH)
-              .format(java.util.Date()) + ")",
-        )
-        .apply()
-    }
+    Log.w(TAG, "Stream diagnostic: $message (position ${pos}s of ${duration}s)")
   }
 
   /**

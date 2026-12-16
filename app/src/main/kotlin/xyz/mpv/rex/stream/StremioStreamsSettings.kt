@@ -683,23 +683,6 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
-  val lastStreamError = remember {
-    try {
-      context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
-        .getString("last_stream_error", null)
-    } catch (e: ClassCastException) {
-      null
-    }
-  }
-  val lastStreamEvent = remember {
-    try {
-      context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
-        .getString("last_stream_event", null)
-    } catch (e: ClassCastException) {
-      null
-    }
-  }
-
   fun addAddon() {
     val baseUrl = StremioClient.normalizeBaseUrl(urlInput)
     if (baseUrl == null) {
@@ -1108,30 +1091,5 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
       }
     }
 
-    if (lastStreamError != null || lastStreamEvent != null) {
-      item(key = "diagnostics-header") {
-        StreamSectionHeader(title = "Diagnostics")
-      }
-      if (lastStreamEvent != null) {
-        item(key = "diagnostics-last-event") {
-          Text(
-            text = "Last stream event: $lastStreamEvent",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-          )
-        }
-      }
-      if (lastStreamError != null) {
-        item(key = "diagnostics-last-error") {
-          Text(
-            text = "Last stream error: $lastStreamError",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-          )
-        }
-      }
-    }
   }
 }
