@@ -12,6 +12,7 @@ import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.ui.player.HeadlessPlaybackController
 import xyz.mpv.rex.preferences.PlayerPreferences
 import xyz.mpv.rex.telegram.TelegramPlayback
+import xyz.mpv.rex.database.entities.RecentlyPlayedEntity
 import xyz.mpv.rex.utils.history.RecentlyPlayedOps
 import xyz.mpv.rex.database.repository.VideoMetadataCacheRepository
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
@@ -92,10 +93,14 @@ object MediaUtils : KoinComponent {
         val it = Intent(Intent.ACTION_VIEW, videoUri)
         // History entries: restore the stable resume identity + clean title
         // so StreaM streams resume even though the stream URL changed.
-        source.playbackKey?.let { key ->
+        // Title/poster must ride along even when an old entry has no
+        // playbackKey yet, or the player titles it from the stream URL's
+        // last segment (random hash/token words).
+        if (source.playbackKey != null || source.posterUrl != null) {
+          val key = source.playbackKey
           when {
-            key.startsWith("stream_") -> it.putExtra("stream_identity", key)
-            key.startsWith("telegram_") -> it.putExtra("telegram_identity", key)
+            key?.startsWith("stream_") == true -> it.putExtra("stream_identity", key)
+            key?.startsWith("telegram_") == true -> it.putExtra("telegram_identity", key)
           }
           it.putExtra("title", source.title)
           source.posterUrl?.let { poster -> it.putExtra("poster_url", poster) }
@@ -106,8 +111,9 @@ object MediaUtils : KoinComponent {
           it.putExtra(
             "launch_source",
             when {
-              key.startsWith("stream_") -> "stream"
-              key.startsWith("telegram_") -> "telegram"
+              key?.startsWith("stream_") == true -> "stream"
+              key?.startsWith("telegram_") == true -> "telegram"
+              videoUri.scheme == "http" || videoUri.scheme == "https" -> "stream"
               else -> "recently_played"
             },
           )
@@ -248,6 +254,92 @@ object MediaUtils : KoinComponent {
     context.startActivity(
       intent,
       ActivityOptions.makeCustomAnimation(context, android.R.anim.fade_in, 0).toBundle()
+    )
+  }
+
+  /**
+   * Play a history entry (the big play FAB / "Recently Played" menu item).
+   *
+   * Passing only the stored filePath drops everything history saved about
+   * a Telegram/StreaM entry: the player then titles the video from the
+   * stream URL's last segment (random hash/token words), resume identity
+   * and poster are lost, and the stream/telegram launch-source gates
+   * (subtitle autoload, M3U intercept) miss. Route those entries through
+   * the Video branch, which restores title/identity/poster exactly like a
+   * history-card tap. Plain local files keep the exact old String path.
+   */
+  fun playHistoryEntry(
+    entity: RecentlyPlayedEntity,
+    context: Context,
+    launchSource: String = "recently_played_button",
+  ) {
+    val filePath = entity.filePath
+    val isHttp = filePath.startsWith("http://", ignoreCase = true) ||
+      filePath.startsWith("https://", ignoreCase = true)
+    val isTelegram = TelegramPlayback.isTelegramPath(filePath)
+    val hasStreamIdentity = entity.playbackKey?.let {
+      it.startsWith("stream_") || it.startsWith("telegram_")
+    } == true
+    if (!isHttp && !isTelegram && !hasStreamIdentity && entity.posterUrl == null) {
+      playFile(filePath, context, launchSource)
+      return
+    }
+
+    // Old Telegram entries may store the loopback URL (dead port/token
+    // after a restart); rebuild the stable tg:// path so it re-resolves.
+    val loopbackIdentity = if (isHttp) {
+      TelegramPlayback.identityFromUri(filePath.toUri())
+    } else {
+      null
+    }
+    val path = if (loopbackIdentity != null) {
+      TelegramPlayback.stablePathFromUri(filePath.toUri()) ?: filePath
+    } else {
+      filePath
+    }
+    val tgParsed = TelegramPlayback.parseStablePath(path)
+    val playbackKey = entity.playbackKey
+      ?: tgParsed?.let { "telegram_${it.chatId}_${it.messageId}" }
+      ?: loopbackIdentity
+    val posterUrl = entity.posterUrl
+      ?: tgParsed?.let { "tgthumb://${it.chatId}/${it.messageId}" }
+      ?: loopbackIdentity?.let { identity ->
+        val parts = identity.removePrefix("telegram_").split("_")
+        if (parts.size == 2) "tgthumb://${parts[0]}/${parts[1]}" else null
+      }
+    val title = entity.videoTitle?.takeIf { it.isNotBlank() }
+      ?: entity.fileName.takeIf { it.isNotBlank() }
+      ?: tgParsed?.fileName
+      ?: "Unknown Video"
+
+    playFile(
+      Video(
+        id = filePath.hashCode().toLong(),
+        title = title,
+        displayName = title,
+        path = path,
+        uri = path.toUri(),
+        duration = entity.duration,
+        durationFormatted = "",
+        size = entity.fileSize,
+        sizeFormatted = "",
+        dateModified = entity.timestamp / 1000,
+        dateAdded = entity.timestamp / 1000,
+        mimeType = if (entity.isAudio) "audio/*" else "video/*",
+        bucketId = "",
+        bucketDisplayName = "",
+        width = entity.width,
+        height = entity.height,
+        fps = 0f,
+        resolution = "",
+        isAudio = entity.isAudio,
+        artist = entity.artist,
+        album = entity.album,
+        posterUrl = posterUrl,
+        playbackKey = playbackKey,
+      ),
+      context,
+      launchSource,
     )
   }
 

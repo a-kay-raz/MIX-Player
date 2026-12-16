@@ -503,7 +503,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
                 val recentlyPlayedVideos = xyz.mpv.rex.utils.history.RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                 val lastPlayed = recentlyPlayedVideos.firstOrNull()
                 if (lastPlayed != null) {
-                  MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                  MediaUtils.playHistoryEntry(lastPlayed, context)
                 } else {
                   Toast.makeText(context, context.getString(R.string.no_recently_played_videos), Toast.LENGTH_SHORT).show()
                 }
@@ -806,7 +806,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
                             val recentlyPlayedVideos = xyz.mpv.rex.utils.history.RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                             val lastPlayed = recentlyPlayedVideos.firstOrNull()
                             if (lastPlayed != null) {
-                              MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                              MediaUtils.playHistoryEntry(lastPlayed, context)
                             } else {
                               Toast.makeText(context, context.getString(R.string.no_recently_played_videos), Toast.LENGTH_SHORT).show()
                             }
@@ -841,7 +841,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
                   val recentlyPlayedVideos = xyz.mpv.rex.utils.history.RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                   val lastPlayed = recentlyPlayedVideos.firstOrNull()
                   if (lastPlayed != null) {
-                    MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                    MediaUtils.playHistoryEntry(lastPlayed, context)
                   }
                 }
               },

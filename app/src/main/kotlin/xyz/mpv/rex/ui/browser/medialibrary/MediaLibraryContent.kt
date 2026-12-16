@@ -315,7 +315,7 @@ fun MediaLibraryContent() {
                 val recentlyPlayedVideos = RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                 val lastPlayed = recentlyPlayedVideos.firstOrNull()
                 if (lastPlayed != null && sortedVideosWithInfo.any { it.video.path == lastPlayed.filePath }) {
-                  MediaUtils.playFile(lastPlayed.filePath, context, "media_library_list")
+                  MediaUtils.playHistoryEntry(lastPlayed, context, "media_library_list")
                 } else {
                   MediaUtils.playFile(sortedVideosWithInfo.first().video, context, "media_library_list")
                 }
@@ -460,7 +460,7 @@ fun MediaLibraryContent() {
                             val lastPlayed = recentlyPlayedVideos.firstOrNull()
 
                             if (lastPlayed != null && sortedVideosWithInfo.any { it.video.path == lastPlayed.filePath }) {
-                              MediaUtils.playFile(lastPlayed.filePath, context, "media_library_list")
+                              MediaUtils.playHistoryEntry(lastPlayed, context, "media_library_list")
                             } else {
                               MediaUtils.playFile(sortedVideosWithInfo.first().video, context, "media_library_list")
                             }
@@ -495,7 +495,7 @@ fun MediaLibraryContent() {
                 val recentlyPlayedVideos = RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                 val lastPlayed = recentlyPlayedVideos.firstOrNull()
                 if (lastPlayed != null) {
-                  MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                  MediaUtils.playHistoryEntry(lastPlayed, context)
                 } else {
                   Toast.makeText(context, context.getString(R.string.no_recently_played_videos), Toast.LENGTH_SHORT).show()
                 }

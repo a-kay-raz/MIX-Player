@@ -452,7 +452,7 @@ data class VideoListScreen(
                   File(it.filePath).parent == folderPath
                 }
                 if (lastPlayedInFolder != null) {
-                  MediaUtils.playFile(lastPlayedInFolder.filePath, context, "recently_played_button")
+                  MediaUtils.playHistoryEntry(lastPlayedInFolder, context)
                 } else {
                   MediaUtils.playFile(sortedVideosWithInfo.first().video, context, "first_video_button")
                 }
@@ -593,7 +593,7 @@ data class VideoListScreen(
                                     File(it.filePath).parent == folderPath
                                   }
                                   if (lastPlayedInFolder != null) {
-                                    MediaUtils.playFile(lastPlayedInFolder.filePath, context, "recently_played_button")
+                                    MediaUtils.playHistoryEntry(lastPlayedInFolder, context)
                                   } else {
                                     MediaUtils.playFile(sortedVideosWithInfo.first().video, context, "first_video_button")
                                   }

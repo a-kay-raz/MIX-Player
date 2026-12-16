@@ -237,7 +237,7 @@ object RecentlyPlayedScreen : Screen {
                   val recentlyPlayedVideos = xyz.mpv.rex.utils.history.RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                   val lastPlayed = recentlyPlayedVideos.firstOrNull()
                   if (lastPlayed != null) {
-                    MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                    MediaUtils.playHistoryEntry(lastPlayed, context)
                   } else {
                     android.widget.Toast.makeText(context, context.getString(R.string.no_recently_played_videos), android.widget.Toast.LENGTH_SHORT).show()
                   }
@@ -310,11 +310,7 @@ object RecentlyPlayedScreen : Screen {
                                     xyz.mpv.rex.utils.history.RecentlyPlayedOps.getRecentlyPlayed(limit = 1)
                                   val lastPlayed = recentlyPlayedVideos.firstOrNull()
                                   if (lastPlayed != null) {
-                                    MediaUtils.playFile(
-                                      lastPlayed.filePath,
-                                      context,
-                                      "recently_played_button"
-                                    )
+                                    MediaUtils.playHistoryEntry(lastPlayed, context)
                                   } else {
                                     android.widget.Toast.makeText(
                                       context,
