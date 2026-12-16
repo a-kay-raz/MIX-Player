@@ -141,7 +141,10 @@ class PlayerPlaybackStateController(
             externalAudioTracks = currentExternalAudio.joinToString("|"),
             videoAspect = currentAspectToSave,
             customAspectRatio = currentCustomRatioToSave,
-            hasBeenWatched = isFinished || progress >= (watchedThreshold / 100f),
+            // Watched is sticky: rewatching from the start (low progress)
+            // must not clear it. Manual unwatch goes through markAs().
+            hasBeenWatched = oldState?.hasBeenWatched == true || isFinished ||
+              progress >= (watchedThreshold / 100f),
           ),
         )
       }.onFailure { e ->

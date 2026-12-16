@@ -28,7 +28,7 @@ interface RecentlyPlayedDao {
     """
     SELECT * FROM RecentlyPlayedEntity 
     WHERE (launchSource IS NULL OR launchSource IN ('', 'normal', 'playlist', 'video_list', 'media_library_list', 'share', 'open_file', 'recently_played_button', 'first_video_button', 'tree_mode', 'search', 'mark_as_last_played'))
-    AND (NOT (filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%'))
+    AND (NOT ((filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%') AND filePath NOT LIKE 'http://%' AND filePath NOT LIKE 'https://%'))
     ORDER BY timestamp DESC 
     LIMIT 1
   """,
@@ -39,7 +39,7 @@ interface RecentlyPlayedDao {
     """
     SELECT * FROM RecentlyPlayedEntity 
     WHERE (launchSource IS NULL OR launchSource IN ('', 'normal', 'playlist', 'video_list', 'media_library_list', 'share', 'open_file', 'recently_played_button', 'first_video_button', 'tree_mode', 'search', 'mark_as_last_played'))
-    AND (NOT (filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%'))
+    AND (NOT ((filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%') AND filePath NOT LIKE 'http://%' AND filePath NOT LIKE 'https://%'))
     ORDER BY timestamp DESC 
     LIMIT 1
   """,
@@ -48,7 +48,7 @@ interface RecentlyPlayedDao {
 
   @Query("""
     SELECT * FROM RecentlyPlayedEntity 
-    WHERE (NOT (filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%')) 
+    WHERE (NOT ((filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%') AND filePath NOT LIKE 'http://%' AND filePath NOT LIKE 'https://%'))
     ORDER BY timestamp DESC 
     LIMIT :limit
   """)
@@ -56,7 +56,7 @@ interface RecentlyPlayedDao {
 
   @Query("""
     SELECT * FROM RecentlyPlayedEntity 
-    WHERE (NOT (filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%')) 
+    WHERE (NOT ((filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%') AND filePath NOT LIKE 'http://%' AND filePath NOT LIKE 'https://%'))
     ORDER BY timestamp DESC 
     LIMIT :limit
   """)
@@ -65,7 +65,7 @@ interface RecentlyPlayedDao {
   @Query("""
     SELECT * FROM RecentlyPlayedEntity 
     WHERE launchSource = :launchSource
-    AND (NOT (filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%'))
+    AND (NOT ((filePath LIKE '%.m3u%' OR filePath LIKE '%.m3u8%') AND filePath NOT LIKE 'http://%' AND filePath NOT LIKE 'https://%'))
     ORDER BY timestamp DESC 
     LIMIT :limit
   """)

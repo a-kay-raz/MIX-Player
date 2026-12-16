@@ -528,7 +528,7 @@ class PlayerActivity :
     )
     configuredHttpHeadersCache = parsed
     if (parsed.isNotEmpty()) {
-      Log.d(TAG, "Using http-header-fields from mpv.conf: ${PlaybackHttpHeaders.toMpvHeaderFields(parsed)}")
+      Log.d(TAG, "Using http-header-fields from mpv.conf: ${parsed.keys.joinToString()}")
     }
     return parsed
   }
@@ -811,7 +811,8 @@ class PlayerActivity :
       }
       val launchSource = intent.getStringExtra("launch_source")
       if ((isM3uIntent(intent) || isUriM3U(playableUri)) &&
-        launchSource != "stream" && launchSource != "telegram"
+        launchSource != "stream" && launchSource != "telegram" &&
+        !intent.hasExtra("stream_identity") && !intent.hasExtra("telegram_identity")
       ) {
         val m3uSourceUri = extractUriFromIntent(intent) ?: Uri.parse(playableUri)
         loadM3uPlaylistOrPlayDirectly(m3uSourceUri, playableUri)
@@ -1168,7 +1169,7 @@ class PlayerActivity :
           runCatching { MPVLib.setPropertyString("user-agent", userAgent) }
         }
         if (mpvHeaderFields.isNotBlank()) {
-          Log.d(TAG, "Setting MPV http-header-fields: $mpvHeaderFields")
+          Log.d(TAG, "Setting MPV http-header-fields: ${fullHeaders.keys.joinToString()}")
           runCatching { MPVLib.setPropertyString("http-header-fields", mpvHeaderFields) }
         } else {
           runCatching { MPVLib.setPropertyString("http-header-fields", "") }
@@ -2022,13 +2023,22 @@ class PlayerActivity :
       // Position sanity check: if duration is known and positive, EOF should only be accepted if we are near the end of video
       val currentPos = viewModel.pos ?: runCatching { MPVLib.getPropertyInt("time-pos") }.getOrNull() ?: 0
       val currentDuration = viewModel.duration ?: runCatching { MPVLib.getPropertyInt("duration") }.getOrNull() ?: 0
+      val currentPath = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+      val isHttpPath = currentPath?.startsWith("http://") == true ||
+        currentPath?.startsWith("https://") == true
       if (currentDuration > 2 && currentPos < (currentDuration - 3)) {
         Log.w(
           TAG,
           "handleEndOfFile: spurious EOF, playback is not near end (pos=$currentPos, duration=$currentDuration)"
         )
-        retryDroppedStream(currentPos, currentDuration)
-        return
+        if (isHttpPath) {
+          retryDroppedStream(currentPos, currentDuration)
+          return
+        }
+        // Local/network (non-HTTP) file: there is no reconnect to retry,
+        // and swallowing the EOF left the player stuck mid-file. Treat it
+        // as the end and take the normal finish/next path below.
+        Log.w(TAG, "handleEndOfFile: non-HTTP EOF before known end, treating as end of file")
       }
 
       // Duration unknown on an HTTP stream: a dropped connection or a
@@ -2036,10 +2046,10 @@ class PlayerActivity :
       // without this the player finished straight to home
       // (close-after-EOF defaults on). An HTTP stream only finishes the
       // player at a known, genuinely reached end (handled above/below).
-      val currentPath = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
-      if (currentDuration <= 2 &&
-        (currentPath?.startsWith("http://") == true || currentPath?.startsWith("https://") == true)
-      ) {
+      // A genuinely short clip whose known duration was reached is that
+      // end, not a drop: retrying it would loop reload/EOF.
+      val reachedKnownShortEnd = currentDuration in 1..2 && currentPos >= currentDuration
+      if (currentDuration <= 2 && isHttpPath && !reachedKnownShortEnd) {
         Log.w(TAG, "handleEndOfFile: EOF with unknown duration at pos=$currentPos, treating as stream drop")
         retryDroppedStream(currentPos, currentDuration)
         return
@@ -2066,6 +2076,11 @@ class PlayerActivity :
           isAutoplayNextTriggered = true
           isReady = false
           playNext()
+        } else if (hasNextItem) {
+          // Autoplay-next is off mid-playlist: stay in the player, paused
+          // at the end, so manual Next still works. Close-after-end only
+          // applies to the last item.
+          isAutoAdvancing = false
         } else {
           isAutoAdvancing = false
           miniPlayerStateManager.clearState()
@@ -2082,6 +2097,21 @@ class PlayerActivity :
         }
       }
     }
+  }
+
+  /**
+   * Terminal state for a failed stream reconnect: clear every loading/
+   * retry flag and hand the controls back instead of leaving a black,
+   * unresponsive player (isReady stayed false, so EOF/pause handling and
+   * the controls never recovered). The user can go back, pick another
+   * link, or use manual next/previous.
+   */
+  private fun finishStreamRetryFailure(message: String) {
+    streamRetryInProgress = false
+    isAutoAdvancing = false
+    viewModel.onFileLoaded(0.0)
+    isReady = true
+    android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
   }
 
   /**
@@ -2108,13 +2138,8 @@ class PlayerActivity :
     }
 
     if (streamDropRetryCount >= 3) {
-      streamRetryInProgress = false
       recordDiagnostic("Stream connection lost, retries exhausted")
-      android.widget.Toast.makeText(
-        this,
-        "Stream connection lost. Go back and try another link.",
-        android.widget.Toast.LENGTH_LONG,
-      ).show()
+      finishStreamRetryFailure("Stream connection lost. Go back and try another link.")
       return
     }
 
@@ -2147,20 +2172,19 @@ class PlayerActivity :
             "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
         },
       )
-    }.onFailure { Log.e(TAG, "Stream drop retry load failed", it) }
+    }.onFailure {
+      Log.e(TAG, "Stream drop retry load failed", it)
+      recordDiagnostic("Stream reconnect load failed")
+      finishStreamRetryFailure("Stream reconnect failed. Go back and try another link.")
+    }
     // If the reload never loads (host rejects the new connection), do not
     // sit on a black player forever and do not finish to home either:
     // clear the guard and tell the user, staying in the player.
     lifecycleScope.launch {
       delay(25_000L)
       if (streamRetryInProgress && streamDropRetryCount == attempt && !isFinishing) {
-        streamRetryInProgress = false
         recordDiagnostic("Stream reconnect timed out")
-        android.widget.Toast.makeText(
-          this@PlayerActivity,
-          "Stream reconnect failed. Go back and try another link.",
-          android.widget.Toast.LENGTH_LONG,
-        ).show()
+        finishStreamRetryFailure("Stream reconnect failed. Go back and try another link.")
       }
     }
   }
@@ -2517,6 +2541,8 @@ class PlayerActivity :
     val launchSourceForSubs = intent.getStringExtra("launch_source")
     val isTelegramOrStreamLaunch = launchSourceForSubs == "telegram" ||
       launchSourceForSubs == "stream" ||
+      intent.hasExtra("stream_identity") ||
+      intent.hasExtra("telegram_identity") ||
       viewModel.playlistManager.getCurrentUri()?.let {
         xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(it)
       } != null

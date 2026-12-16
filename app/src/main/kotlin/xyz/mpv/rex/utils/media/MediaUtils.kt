@@ -100,7 +100,17 @@ object MediaUtils : KoinComponent {
           it.putExtra("title", source.title)
           source.posterUrl?.let { poster -> it.putExtra("poster_url", poster) }
           it.putExtra("internal_launch", true)
-          it.putExtra("launch_source", "recently_played")
+          // A StreaM/Telegram history entry must keep the stream/telegram
+          // launch source so the player's M3U-intercept and subtitle-
+          // autoload gates apply, exactly as on the original launch.
+          it.putExtra(
+            "launch_source",
+            when {
+              key.startsWith("stream_") -> "stream"
+              key.startsWith("telegram_") -> "telegram"
+              else -> "recently_played"
+            },
+          )
         }
         it.putExtra("width", source.width)
         it.putExtra("height", source.height)
@@ -181,7 +191,12 @@ object MediaUtils : KoinComponent {
     intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     intent.putExtra("internal_launch", true) // Enables subtitle autoload
-    launchSource?.let { intent.putExtra("launch_source", it) }
+    // Do not let the caller's generic source (recently_played/you_tab/...)
+    // overwrite the stream/telegram source set above for history entries.
+    val existingLaunchSource = intent.getStringExtra("launch_source")
+    if (existingLaunchSource != "stream" && existingLaunchSource != "telegram") {
+      launchSource?.let { intent.putExtra("launch_source", it) }
+    }
     
     // For playlist items, pass the title so it shows correctly in the player
     if (source is Video && launchSource != null && (launchSource.contains("playlist") || launchSource == "m3u_playlist" || launchSource == "media_library_list")) {

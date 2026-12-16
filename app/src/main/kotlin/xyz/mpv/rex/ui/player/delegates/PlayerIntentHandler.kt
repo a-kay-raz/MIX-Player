@@ -349,7 +349,8 @@ class PlayerIntentHandler(
     val headersString = PlaybackHttpHeaders.toMpvHeaderFields(headerMap)
     if (headersString.isNotBlank()) {
       activity.safeSetPropertyString("http-header-fields", headersString)
-      Log.d(TAG, "Set HTTP headers: $headersString")
+      // Names only: values can carry Authorization/Cookie credentials.
+      Log.d(TAG, "Set HTTP headers: ${headerMap.keys.joinToString()}")
     } else {
       activity.safeSetPropertyString("http-header-fields", "")
       Log.d(TAG, "Cleared HTTP headers")
@@ -427,9 +428,25 @@ class PlayerIntentHandler(
     val incomingFileName = getFileName(intent).ifBlank { intent.data?.lastPathSegment ?: "" }
     val incomingMediaIdentifier = if (incomingFileName.isNotBlank()) activity.getMediaIdentifier(intent, incomingFileName) else ""
 
+    // Same media means same identity AND same source. Filename alone is
+    // not enough: a different file/stream with the same title must reload.
+    // Local identifiers are just the filename, and a StreaM identity is
+    // per title/episode, so the URI has to match too. Telegram is exempt:
+    // its identity is per message while the loopback URL (port/token)
+    // changes every session, so identity match alone is the same file.
+    val incomingUri = extractUriFromIntent(intent)?.toString()
+    val currentUri = activity.viewModel.playlistManager.getCurrentUri()?.toString()
+      ?: runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+    fun normalizedSource(source: String?): String? =
+      source?.removePrefix("file://")?.takeIf { it.isNotBlank() }
+    val sameSource = incomingMediaIdentifier.startsWith("telegram_") ||
+      normalizedSource(incomingUri) == null ||
+      normalizedSource(currentUri) == null ||
+      normalizedSource(incomingUri) == normalizedSource(currentUri)
     val isSameMedia = activity.isReady && hasIntentMedia &&
-      ((incomingMediaIdentifier.isNotBlank() && incomingMediaIdentifier == activity.mediaIdentifier) ||
-       (incomingFileName.isNotBlank() && incomingFileName == activity.fileName))
+      incomingMediaIdentifier.isNotBlank() &&
+      incomingMediaIdentifier == activity.mediaIdentifier &&
+      sameSource
 
     // If expanding active session without intent media, or if the exact same media is already active in foreground
     if (activity.isReady && (!hasIntentMedia || (isSameMedia && !activity.isInBackgroundPlayback && !activity.isManualBackgroundPlayback))) {
@@ -563,7 +580,8 @@ class PlayerIntentHandler(
 
       val launchSource = intent.getStringExtra("launch_source")
       if (parsedUri != null && (isM3uIntent(intent) || activity.isUriM3U(parsedUri)) &&
-        launchSource != "stream" && launchSource != "telegram"
+        launchSource != "stream" && launchSource != "telegram" &&
+        !intent.hasExtra("stream_identity") && !intent.hasExtra("telegram_identity")
       ) {
         val m3uSourceUri = activity.extractUriFromIntent(intent) ?: parsedUri
         activity.loadM3uPlaylistOrPlayDirectly(m3uSourceUri, uriStr)

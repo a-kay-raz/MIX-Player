@@ -90,10 +90,15 @@ class RecentlyPlayedViewModel(application: Application) :
             item.streamUrl?.let { normalizeUrl(it) to item }
           }
           .toMap()
+        // An empty normalized title must never match: unrelated entries
+        // whose names strip to "" would otherwise adopt each other's
+        // StreaM identity/poster.
         val continueByTitle = continueItems
           .groupBy { normalizeTitle(it.title) }
+          .filterKeys { it.isNotEmpty() }
         val libraryByTitle = StreamLibraryStore.library.value
           .groupBy { normalizeTitle(it.name) }
+          .filterKeys { it.isNotEmpty() }
 
         val deadPaths = mutableListOf<String>()
         val videoItems = entities.mapNotNull { entity ->
@@ -117,16 +122,27 @@ class RecentlyPlayedViewModel(application: Application) :
             } else {
               null
             }
-            val cwItem = continueByUrl[entity.filePath]
-              ?: continueByNormalizedUrl[normalizeUrl(entity.filePath)]
-              ?: listOfNotNull(entity.videoTitle, entity.fileName)
-                .firstNotNullOfOrNull { name ->
-                  continueByTitle[normalizeTitle(name)]?.singleOrNull()
-                }
-            val libraryItem = if (cwItem == null) {
+            // StreaM backfill is for stream (http) history entries only.
+            // A local file that merely shares a title with a StreaM item
+            // must never adopt its identity/poster/resume key.
+            val isHttpEntry = entity.filePath.startsWith("http://", ignoreCase = true) ||
+              entity.filePath.startsWith("https://", ignoreCase = true)
+            val cwItem = if (!isHttpEntry) {
+              null
+            } else {
+              continueByUrl[entity.filePath]
+                ?: continueByNormalizedUrl[normalizeUrl(entity.filePath)]
+                ?: listOfNotNull(entity.videoTitle, entity.fileName)
+                  .firstNotNullOfOrNull { name ->
+                    normalizeTitle(name).takeIf { it.isNotEmpty() }
+                      ?.let { continueByTitle[it]?.singleOrNull() }
+                  }
+            }
+            val libraryItem = if (cwItem == null && isHttpEntry) {
               listOfNotNull(entity.videoTitle, entity.fileName)
                 .firstNotNullOfOrNull { name ->
-                  libraryByTitle[normalizeTitle(name)]?.singleOrNull()
+                  normalizeTitle(name).takeIf { it.isNotEmpty() }
+                    ?.let { libraryByTitle[it]?.singleOrNull() }
                 }
             } else {
               null

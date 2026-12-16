@@ -703,7 +703,8 @@ class PlayerPlaylistLoader(
     val headersString = PlaybackHttpHeaders.toMpvHeaderFields(headerMap)
     if (headersString.isNotBlank()) {
       activity.safeSetPropertyString("http-header-fields", headersString)
-      Log.d(TAG, "Set HTTP headers for playlist item: $headersString")
+      // Names only: values can carry Authorization/Cookie credentials.
+      Log.d(TAG, "Set HTTP headers for playlist item: ${headerMap.keys.joinToString()}")
     } else {
       activity.safeSetPropertyString("http-header-fields", "")
       Log.d(TAG, "Cleared HTTP headers for playlist item")
