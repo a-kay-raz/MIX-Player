@@ -634,7 +634,13 @@ private fun StreamHome(
 
   // Rows arrive one by one: a slow or dead addon must not hold the whole
   // home screen on a loading spinner until its timeout.
+  var handledRefreshTick by remember { mutableIntStateOf(refreshTick) }
   LaunchedEffect(catalogPairs, refreshTick) {
+    // Only a fresh tap on Refresh bypasses the catalog TTL cache; coming
+    // back from Details or another tab reuses it instead of refetching
+    // every catalog over the network.
+    val forceRefresh = refreshTick != handledRefreshTick
+    handledRefreshTick = refreshTick
     rows = null
     pendingRows = catalogPairs.size
     val slots = arrayOfNulls<CatalogRow>(catalogPairs.size)
@@ -651,6 +657,7 @@ private fun StreamHome(
                 } else {
                   emptyMap()
                 },
+                forceRefresh = forceRefresh,
               ),
               null,
             )

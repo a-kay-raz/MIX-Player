@@ -9,6 +9,8 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -437,19 +439,31 @@ object StremioClient {
     addon: StremioAddon,
     catalog: StremioCatalogDef,
     extras: Map<String, String> = emptyMap(),
+    forceRefresh: Boolean = false,
   ): List<StremioMetaPreview> {
     val url = addonUrl(
       addon.baseUrl,
       "/catalog/${encodeSegment(catalog.type)}/" +
         "${encodeSegment(catalog.id)}${extraPath(extras)}.json",
     )
+    // Read-through TTL cache: returning from Details or switching tabs
+    // recomposes home and used to refetch every catalog over the network
+    // (radio wakeup per catalog per back-press). Fresh-enough rows are
+    // served locally; the manual Refresh button forces a refetch.
+    if (!forceRefresh) {
+      catalogCache[url]?.let { (items, fetchedAt) ->
+        if (System.currentTimeMillis() - fetchedAt < CATALOG_CACHE_TTL_MS) {
+          return items
+        }
+      }
+    }
     val root = try {
       getJson(url)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       // Transient addon failure: last good catalog beats an empty screen.
-      catalogCache[url]?.let { return it }
+      catalogCache[url]?.let { return it.first }
       throw e
     }
     val metas = (root["metas"] as? JsonArray) ?: return emptyList()
@@ -464,14 +478,15 @@ object StremioClient {
     if (!catalogCache.containsKey(url) && catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
       catalogCache.clear()
     }
-    catalogCache[url] = items
+    catalogCache[url] = items to System.currentTimeMillis()
     return items
   }
 
   private const val MAX_CATALOG_CACHE_ENTRIES = 64
+  private const val CATALOG_CACHE_TTL_MS = 10 * 60 * 1000L
 
   private val catalogCache =
-    ConcurrentHashMap<String, List<StremioMetaPreview>>()
+    ConcurrentHashMap<String, Pair<List<StremioMetaPreview>, Long>>()
 
   private fun parseMetaPreview(obj: JsonObject, addon: StremioAddon): StremioMetaPreview? {
     val id = obj.str("id") ?: return null
@@ -807,7 +822,29 @@ object StremioClient {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
   }
 
+  private val posterInFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+
   suspend fun loadPoster(url: String): Bitmap? {
+    posterCache.get(url)?.let { return it }
+    // The same poster is often on screen in CW, Library, and a catalog row
+    // at once; without dedupe each card downloaded and decoded it in
+    // parallel. First caller loads, the rest await the same result.
+    val mine = CompletableDeferred<Bitmap?>()
+    val existing = posterInFlight.putIfAbsent(url, mine)
+    if (existing != null) return existing.await()
+    try {
+      val bitmap = withContext(NonCancellable) { loadPosterUncached(url) }
+      mine.complete(bitmap)
+      return bitmap
+    } catch (e: Exception) {
+      mine.completeExceptionally(e)
+      throw e
+    } finally {
+      posterInFlight.remove(url, mine)
+    }
+  }
+
+  private suspend fun loadPosterUncached(url: String): Bitmap? {
     posterCache.get(url)?.let { return it }
     return withContext(Dispatchers.IO) {
       try {
