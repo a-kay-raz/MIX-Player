@@ -4,7 +4,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -39,7 +45,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -85,6 +93,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
+import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.ui.browser.LocalNavigationBarHeight
 import xyz.mpv.rex.ui.browser.components.BrowserTopBar
 import xyz.mpv.rex.ui.browser.components.ContentSurfaceContainer
@@ -104,7 +114,13 @@ sealed interface StreamRoute {
   data class CatalogAll(val addonBaseUrl: String, val catalogType: String, val catalogId: String) :
     StreamRoute
   data class Details(val preview: StremioMetaPreview) : StreamRoute
-  data class Streams(val type: String, val id: String, val title: String) : StreamRoute
+  data class Streams(
+    val type: String,
+    val id: String,
+    val title: String,
+    val preview: StremioMetaPreview? = null,
+    val episodeLabel: String? = null,
+  ) : StreamRoute
 }
 
 // ------------------------------------------------------------------ shared UI
@@ -171,23 +187,49 @@ internal fun PosterImage(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MetaCard(
   preview: StremioMetaPreview,
   modifier: Modifier = Modifier,
+  onLongClick: (() -> Unit)? = null,
   onClick: () -> Unit,
 ) {
+  val watched by StreamLibraryStore.watched.collectAsState()
   Column(
-    modifier = modifier.clickable { onClick() },
+    modifier = modifier.combinedClickable(
+      onClick = onClick,
+      onLongClick = onLongClick,
+    ),
   ) {
-    PosterImage(
-      url = preview.poster,
-      contentDescription = preview.name,
-      modifier = Modifier
-        .fillMaxWidth()
-        .aspectRatio(2f / 3f)
-        .clip(RoundedCornerShape(14.dp)),
-    )
+    Box {
+      PosterImage(
+        url = preview.poster,
+        contentDescription = preview.name,
+        modifier = Modifier
+          .fillMaxWidth()
+          .aspectRatio(2f / 3f)
+          .clip(RoundedCornerShape(14.dp)),
+      )
+      if (StreamLibraryStore.watchedKey(preview.type, preview.id) in watched) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(6.dp)
+            .size(22.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(MaterialTheme.colorScheme.primary),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            Icons.Filled.Check,
+            contentDescription = "Watched",
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(14.dp),
+          )
+        }
+      }
+    }
     Spacer(modifier = Modifier.height(6.dp))
     Text(
       text = preview.name,
@@ -239,7 +281,10 @@ fun StreamTabContent() {
   val backStack = LocalBackStack.current
   val navigationBarHeight = LocalNavigationBarHeight.current
 
-  LaunchedEffect(Unit) { StremioStore.ensureLoaded(context) }
+  LaunchedEffect(Unit) {
+    StremioStore.ensureLoaded(context)
+    StreamLibraryStore.ensureLoaded(context)
+  }
   val addons by StremioStore.addons.collectAsState()
 
   val stack = remember { mutableStateListOf<StreamRoute>(StreamRoute.Home) }
@@ -362,6 +407,13 @@ fun StreamTabContent() {
             },
             onOpenDetails = { stack.add(StreamRoute.Details(it)) },
             onOpenSettings = { stack.add(StreamRoute.Settings) },
+            onOpenStreams = { item ->
+              stack.add(
+                StreamRoute.Streams(
+                  item.type, item.videoId, item.title, item.toPreview(), item.episodeLabel,
+                ),
+              )
+            },
           )
           is StreamRoute.Search -> StreamSearch(
             addons = addons.filter { it.enabled },
@@ -407,8 +459,8 @@ fun StreamTabContent() {
           is StreamRoute.Details -> StreamDetails(
             preview = route.preview,
             addons = addons.filter { it.enabled },
-            onOpenStreams = { type, id, streamTitle ->
-              stack.add(StreamRoute.Streams(type, id, streamTitle))
+            onOpenStreams = { type, id, streamTitle, preview, episodeLabel ->
+              stack.add(StreamRoute.Streams(type, id, streamTitle, preview, episodeLabel))
             },
           )
           is StreamRoute.Streams -> StreamStreams(
@@ -416,6 +468,8 @@ fun StreamTabContent() {
             id = route.id,
             title = route.title,
             addons = addons.filter { it.enabled },
+            preview = route.preview,
+            episodeLabel = route.episodeLabel,
           )
         }
       }
@@ -439,11 +493,42 @@ private fun StreamHome(
   onOpenCatalog: (StremioAddon, StremioCatalogDef) -> Unit,
   onOpenDetails: (StremioMetaPreview) -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenStreams: (ContinueWatchingItem) -> Unit,
 ) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   val enabledAddons = addons.filter { it.enabled }
-  val catalogPairs = remember(enabledAddons) {
+  val hiddenCatalogs by StreamLibraryStore.hiddenCatalogs.collectAsState()
+  val continueItems by StreamLibraryStore.continueWatching.collectAsState()
+  val libraryItems by StreamLibraryStore.library.collectAsState()
+  val playbackRepository = koinInject<PlaybackStateRepository>()
+  val playbackStates by playbackRepository.observeAllPlaybackStates()
+    .collectAsState(initial = emptyList())
+  val progressByIdentity = remember(playbackStates) {
+    playbackStates.associateBy { it.mediaTitle }
+  }
+  // Finished titles leave Continue Watching and get a watched mark.
+  LaunchedEffect(continueItems, progressByIdentity) {
+    continueItems.forEach { item ->
+      val state = progressByIdentity[item.identity] ?: return@forEach
+      val total = state.lastPosition + state.timeRemaining
+      val finished = state.hasBeenWatched && state.timeRemaining <= 0 ||
+        (total > 0 && state.lastPosition.toFloat() / total >= 0.9f && state.timeRemaining <= 60)
+      if (finished) {
+        StreamLibraryStore.setWatched(context, item.type, item.videoId, true)
+        if (item.type != "series") {
+          StreamLibraryStore.setWatched(context, item.type, item.metaId, true)
+        }
+        StreamLibraryStore.removeContinue(context, item)
+      }
+    }
+  }
+  val catalogPairs = remember(enabledAddons, hiddenCatalogs) {
     enabledAddons.flatMap { addon ->
-      addon.manifest.catalogs.filter { it.isBrowsable }.map { addon to it }
+      addon.manifest.catalogs
+        .filter { it.isBrowsable }
+        .filterNot { StreamLibraryStore.catalogKey(addon.baseUrl, it) in hiddenCatalogs }
+        .map { addon to it }
     }
   }
   var rows by remember { mutableStateOf<List<CatalogRow>?>(null) }
@@ -454,7 +539,18 @@ private fun StreamHome(
       catalogPairs.map { (addon, catalog) ->
         async {
           try {
-            CatalogRow(addon, catalog, StremioClient.fetchCatalog(addon, catalog), null)
+            CatalogRow(
+              addon, catalog,
+              StremioClient.fetchCatalog(
+                addon, catalog,
+                if ("genre" in catalog.requiredExtraNames) {
+                  mapOf("genre" to catalog.genreOptions.first())
+                } else {
+                  emptyMap()
+                },
+              ),
+              null,
+            )
           } catch (e: Exception) {
             CatalogRow(addon, catalog, emptyList(), e.message ?: "Failed to load")
           }
@@ -463,7 +559,7 @@ private fun StreamHome(
     }
   }
 
-  if (addons.isEmpty()) {
+  if (addons.isEmpty() && continueItems.isEmpty() && libraryItems.isEmpty()) {
     Column(
       modifier = Modifier.fillMaxSize(),
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -491,7 +587,7 @@ private fun StreamHome(
     }
     return
   }
-  if (enabledAddons.isEmpty()) {
+  if (enabledAddons.isEmpty() && continueItems.isEmpty() && libraryItems.isEmpty()) {
     EmptyState(
       icon = Icons.Filled.Movie,
       title = "All addons are disabled",
@@ -501,7 +597,7 @@ private fun StreamHome(
   }
 
   val currentRows = rows
-  if (currentRows == null) {
+  if (currentRows == null && continueItems.isEmpty() && libraryItems.isEmpty()) {
     LoadingState(
       icon = Icons.Filled.Movie,
       title = "Loading catalogs",
@@ -509,9 +605,9 @@ private fun StreamHome(
     )
     return
   }
-  val visibleRows = currentRows.filter { it.items.isNotEmpty() }
-  val failedRows = currentRows.filter { it.error != null }
-  if (visibleRows.isEmpty()) {
+  val visibleRows = currentRows?.filter { it.items.isNotEmpty() } ?: emptyList()
+  val failedRows = currentRows?.filter { it.error != null } ?: emptyList()
+  if (visibleRows.isEmpty() && continueItems.isEmpty() && libraryItems.isEmpty()) {
     Column(modifier = Modifier.fillMaxSize()) {
       failedRows.forEach { row ->
         StreamErrorBanner("${row.addon.manifest.name} • ${row.catalog.name}: ${row.error}")
@@ -532,6 +628,77 @@ private fun StreamHome(
     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
     verticalArrangement = Arrangement.spacedBy(3.dp),
   ) {
+    if (continueItems.isNotEmpty()) {
+      item(key = "continue-watching") {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          StreamSectionHeader(title = "Continue Watching")
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+          ) {
+            items(continueItems, key = { it.key }) { item ->
+              val state = progressByIdentity[item.identity]
+              val total = (state?.lastPosition ?: 0) + (state?.timeRemaining ?: 0)
+              val progress = if (total > 0) {
+                (state?.lastPosition ?: 0).toFloat() / total
+              } else {
+                0f
+              }
+              ContinueCard(
+                item = item,
+                progress = progress,
+                remainingSeconds = state?.timeRemaining ?: 0,
+                onClick = {
+                  val url = item.streamUrl
+                  if (url.isNullOrBlank()) {
+                    onOpenStreams(item)
+                  } else {
+                    scope.launch {
+                      playStream(
+                        context,
+                        StremioStream(
+                          url = url, ytId = null, externalUrl = null, infoHash = null,
+                          name = item.streamName, title = null, description = null,
+                          addonName = item.addonName, videoSizeBytes = null,
+                          requestHeaders = emptyMap(),
+                        ),
+                        item.type, item.videoId, item.title,
+                        enabledAddons, item.toPreview(), item.episodeLabel,
+                      )
+                    }
+                  }
+                },
+                onRemove = { StreamLibraryStore.removeContinue(context, item) },
+                onOpenStreams = { onOpenStreams(item) },
+                onOpenDetails = { onOpenDetails(item.toPreview()) },
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+        }
+      }
+    }
+    if (libraryItems.isNotEmpty()) {
+      item(key = "library") {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          StreamSectionHeader(title = "Library")
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+          ) {
+            items(libraryItems, key = { "${it.type}-${it.id}" }) { preview ->
+              MetaCard(
+                preview = preview,
+                modifier = Modifier.width(110.dp),
+                onLongClick = { StreamLibraryStore.removeFromLibrary(context, preview) },
+                onClick = { onOpenDetails(preview) },
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+        }
+      }
+    }
     failedRows.forEach { row ->
       item(key = "error-${row.addon.baseUrl}-${row.catalog.type}-${row.catalog.id}") {
         StreamErrorBanner("${row.addon.manifest.name} • ${row.catalog.name}: ${row.error}")
@@ -572,6 +739,105 @@ private fun StreamHome(
   }
 }
 
+// ------------------------------------------------------------------ continue watching
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ContinueCard(
+  item: ContinueWatchingItem,
+  progress: Float,
+  remainingSeconds: Int,
+  onClick: () -> Unit,
+  onRemove: () -> Unit,
+  onOpenStreams: () -> Unit,
+  onOpenDetails: () -> Unit,
+) {
+  var showMenu by remember { mutableStateOf(false) }
+  Column(
+    modifier = Modifier
+      .width(150.dp)
+      .combinedClickable(onClick = onClick, onLongClick = { showMenu = true }),
+  ) {
+    Box {
+      PosterImage(
+        url = item.background ?: item.poster,
+        contentDescription = item.title,
+        modifier = Modifier
+          .fillMaxWidth()
+          .aspectRatio(16f / 9f)
+          .clip(RoundedCornerShape(14.dp)),
+      )
+      Box(
+        modifier = Modifier
+          .align(Alignment.Center)
+          .size(36.dp)
+          .clip(androidx.compose.foundation.shape.CircleShape)
+          .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          Icons.Filled.PlayArrow,
+          contentDescription = "Resume",
+          tint = Color.White,
+          modifier = Modifier.size(22.dp),
+        )
+      }
+      if (progress > 0f) {
+        LinearProgressIndicator(
+          progress = { progress.coerceIn(0f, 1f) },
+          modifier = Modifier
+            .align(Alignment.BottomStart)
+            .fillMaxWidth()
+            .height(4.dp),
+        )
+      }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    Text(
+      text = item.episodeLabel ?: item.title,
+      style = MaterialTheme.typography.bodyMedium,
+      fontWeight = FontWeight.Medium,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+    )
+    if (remainingSeconds > 0) {
+      Text(
+        text = "${formatRemaining(remainingSeconds)} left",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+        maxLines = 1,
+      )
+    }
+  }
+  if (showMenu) {
+    AlertDialog(
+      onDismissRequest = { showMenu = false },
+      title = { Text(item.episodeLabel ?: item.title) },
+      text = { Text("Resume, pick another stream, or remove this from Continue Watching.") },
+      confirmButton = {
+        TextButton(onClick = { showMenu = false; onClick() }) { Text("Resume") }
+      },
+      dismissButton = {
+        Row {
+          TextButton(onClick = { showMenu = false; onOpenDetails() }) { Text("Details") }
+          TextButton(onClick = { showMenu = false; onOpenStreams() }) { Text("Streams") }
+          TextButton(onClick = { showMenu = false; onRemove() }) { Text("Remove") }
+        }
+      },
+    )
+  }
+}
+
+private fun formatRemaining(seconds: Int): String {
+  val hours = seconds / 3600
+  val minutes = (seconds % 3600) / 60
+  return when {
+    hours > 0 -> "${hours}h ${minutes}m"
+    minutes > 0 -> "${minutes}m"
+    else -> "${seconds}s"
+  }
+}
+
 // ------------------------------------------------------------------ catalog all
 
 @Composable
@@ -586,11 +852,23 @@ private fun StreamCatalogAll(
   var error by remember { mutableStateOf<String?>(null) }
   var loadingMore by remember { mutableStateOf(false) }
   var canLoadMore by remember { mutableStateOf(false) }
+  var selectedGenre by remember(addon.baseUrl, catalog.type, catalog.id) {
+    mutableStateOf(
+      if ("genre" in catalog.requiredExtraNames) catalog.genreOptions.firstOrNull() else null
+    )
+  }
   val scope = rememberCoroutineScope()
 
-  LaunchedEffect(addon.baseUrl, catalog.type, catalog.id) {
+  fun catalogExtras(skip: Int = 0): Map<String, String> = buildMap {
+    selectedGenre?.let { put("genre", it) }
+    if (skip > 0) put("skip", skip.toString())
+  }
+
+  LaunchedEffect(addon.baseUrl, catalog.type, catalog.id, selectedGenre) {
+    items = null
+    error = null
     try {
-      val first = StremioClient.fetchCatalog(addon, catalog)
+      val first = StremioClient.fetchCatalog(addon, catalog, catalogExtras())
       items = first
       canLoadMore = catalog.supportsSkip && first.isNotEmpty()
     } catch (e: Exception) {
@@ -600,6 +878,30 @@ private fun StreamCatalogAll(
   }
 
   Column(modifier = Modifier.fillMaxSize()) {
+    if (catalog.supportsGenre) {
+      LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if ("genre" !in catalog.requiredExtraNames) {
+          item(key = "genre-all") {
+            FilterChip(
+              selected = selectedGenre == null,
+              onClick = { selectedGenre = null },
+              label = { Text("All genres") },
+            )
+          }
+        }
+        items(catalog.genreOptions, key = { it }) { genre ->
+          FilterChip(
+            selected = selectedGenre == genre,
+            onClick = { selectedGenre = genre },
+            label = { Text(genre) },
+          )
+        }
+      }
+    }
     error?.let { StreamErrorBanner(it) }
     val current = items
     when {
@@ -637,7 +939,7 @@ private fun StreamCatalogAll(
                   val more = StremioClient.fetchCatalog(
                     addon,
                     catalog,
-                    mapOf("skip" to current.size.toString()),
+                    catalogExtras(skip = current.size),
                   )
                   val merged = (current + more).distinctBy { "${it.type}-${it.id}" }
                   items = merged
@@ -1017,8 +1319,15 @@ private fun SuggestionRow(
 private fun StreamDetails(
   preview: StremioMetaPreview,
   addons: List<StremioAddon>,
-  onOpenStreams: (type: String, id: String, title: String) -> Unit,
+  onOpenStreams: (
+    type: String, id: String, title: String,
+    preview: StremioMetaPreview, episodeLabel: String?,
+  ) -> Unit,
 ) {
+  val context = LocalContext.current
+  val libraryItems by StreamLibraryStore.library.collectAsState()
+  val watchedKeys by StreamLibraryStore.watched.collectAsState()
+  val continueItems by StreamLibraryStore.continueWatching.collectAsState()
   var meta by remember(preview.type, preview.id) { mutableStateOf<StremioMeta?>(null) }
   var loading by remember { mutableStateOf(true) }
   var selectedSeason by remember { mutableStateOf<Int?>(null) }
@@ -1116,6 +1425,51 @@ private fun StreamDetails(
             Text("Loading details...", style = MaterialTheme.typography.bodyMedium)
           }
         }
+      }
+    }
+
+    item(key = "actions") {
+      val inLibrary = libraryItems.any { it.type == shown.type && it.id == shown.id }
+      val isWatched = StreamLibraryStore.watchedKey(shown.type, shown.id) in watchedKeys
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = inLibrary,
+          onClick = {
+            val added = StreamLibraryStore.toggleLibrary(context, shown)
+            Toast.makeText(
+              context,
+              if (added) "Added to Library" else "Removed from Library",
+              Toast.LENGTH_SHORT,
+            ).show()
+          },
+          leadingIcon = {
+            Icon(
+              if (inLibrary) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          label = { Text(if (inLibrary) "In Library" else "Add to Library") },
+        )
+        FilterChip(
+          selected = isWatched,
+          onClick = {
+            StreamLibraryStore.setWatched(context, shown.type, shown.id, !isWatched)
+          },
+          leadingIcon = {
+            Icon(
+              Icons.Filled.CheckCircle,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          label = { Text(if (isWatched) "Watched" else "Mark watched") },
+        )
       }
     }
 
@@ -1247,7 +1601,7 @@ private fun StreamDetails(
     if (!loading && videos.isEmpty()) {
       item(key = "streams-button") {
         Button(
-          onClick = { onOpenStreams(shown.type, shown.id, shown.name) },
+          onClick = { onOpenStreams(shown.type, shown.id, shown.name, shown, null) },
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 16.dp)
@@ -1257,6 +1611,61 @@ private fun StreamDetails(
           Icon(Icons.Filled.PlayArrow, contentDescription = null)
           Spacer(modifier = Modifier.width(8.dp))
           Text("Streams")
+        }
+      }
+    }
+
+    val orderedVideos = videos.sortedWith(
+      compareBy({ it.season ?: Int.MAX_VALUE }, { it.episode ?: Int.MAX_VALUE }, { it.title })
+    )
+    val lastPlayed = continueItems.firstOrNull { it.metaId == shown.id }
+    val nextEpisode = when {
+      orderedVideos.isEmpty() -> null
+      lastPlayed != null -> {
+        val index = orderedVideos.indexOfFirst { it.id == lastPlayed.videoId }
+        when {
+          index < 0 -> orderedVideos.firstOrNull {
+            StreamLibraryStore.watchedKey(shown.type, it.id) !in watchedKeys
+          }
+          StreamLibraryStore.watchedKey(shown.type, lastPlayed.videoId) in watchedKeys ->
+            orderedVideos.getOrNull(index + 1)
+          else -> orderedVideos[index]
+        }
+      }
+      else -> orderedVideos.firstOrNull {
+        StreamLibraryStore.watchedKey(shown.type, it.id) !in watchedKeys
+      }
+    }
+    if (!loading && nextEpisode != null) {
+      item(key = "next-episode") {
+        val label = buildString {
+          append(shown.name)
+          if (nextEpisode.season != null && nextEpisode.episode != null) {
+            append(" S${nextEpisode.season}E${nextEpisode.episode}")
+          }
+          append(" - ${nextEpisode.title}")
+        }
+        val isResume = lastPlayed?.videoId == nextEpisode.id &&
+          StreamLibraryStore.watchedKey(shown.type, nextEpisode.id) !in watchedKeys
+        Button(
+          onClick = { onOpenStreams(shown.type, nextEpisode.id, label, shown, label) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 12.dp)
+            .height(56.dp),
+          shape = MaterialTheme.shapes.large,
+        ) {
+          Icon(Icons.Filled.PlayArrow, contentDescription = null)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            if (isResume) {
+              "Continue ${episodeCode(nextEpisode)}"
+            } else {
+              "Next episode ${episodeCode(nextEpisode)}"
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }
@@ -1305,21 +1714,30 @@ private fun StreamDetails(
         )
       }
       items(shownVideos, key = { it.id }) { video ->
+        val episodeWatched =
+          StreamLibraryStore.watchedKey(shown.type, video.id) in watchedKeys
+        val isNext = nextEpisode?.id == video.id
+        var showEpisodeMenu by remember(video.id) { mutableStateOf(false) }
+        val episodeLabel = buildString {
+          append(shown.name)
+          if (video.season != null && video.episode != null) {
+            append(" S${video.season}E${video.episode}")
+          }
+          append(" - ${video.title}")
+        }
         Surface(
           shape = RoundedCornerShape(2.dp),
-          color = MaterialTheme.colorScheme.surface,
+          color = if (isNext) {
+            MaterialTheme.colorScheme.primaryContainer
+          } else {
+            MaterialTheme.colorScheme.surface
+          },
           modifier = Modifier
             .fillMaxWidth()
-            .clickable {
-              val episodeLabel = buildString {
-                append(shown.name)
-                if (video.season != null && video.episode != null) {
-                  append(" S${video.season}E${video.episode}")
-                }
-                append(" - ${video.title}")
-              }
-              onOpenStreams(shown.type, video.id, episodeLabel)
-            },
+            .combinedClickable(
+              onClick = { onOpenStreams(shown.type, video.id, episodeLabel, shown, episodeLabel) },
+              onLongClick = { showEpisodeMenu = true },
+            ),
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1370,14 +1788,62 @@ private fun StreamDetails(
                 )
               }
             }
-            Icon(
-              Icons.Filled.PlayArrow,
-              contentDescription = "Streams",
-              tint = MaterialTheme.colorScheme.primary,
-            )
+            if (episodeWatched) {
+              Icon(
+                Icons.Filled.CheckCircle,
+                contentDescription = "Watched",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            } else {
+              Icon(
+                Icons.Filled.PlayArrow,
+                contentDescription = "Streams",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
           }
+        }
+        if (showEpisodeMenu) {
+          AlertDialog(
+            onDismissRequest = { showEpisodeMenu = false },
+            title = { Text(episodeLabel) },
+            text = {
+              Text(
+                if (episodeWatched) {
+                  "This episode is marked watched."
+                } else {
+                  "Mark this episode as watched, or open its streams."
+                }
+              )
+            },
+            confirmButton = {
+              TextButton(
+                onClick = {
+                  showEpisodeMenu = false
+                  onOpenStreams(shown.type, video.id, episodeLabel, shown, episodeLabel)
+                },
+              ) { Text("Streams") }
+            },
+            dismissButton = {
+              TextButton(
+                onClick = {
+                  showEpisodeMenu = false
+                  StreamLibraryStore.setWatched(
+                    context, shown.type, video.id, !episodeWatched,
+                  )
+                },
+              ) { Text(if (episodeWatched) "Mark unwatched" else "Mark watched") }
+            },
+          )
         }
       }
     }
   }
 }
+
+private fun episodeCode(video: StremioVideo): String =
+  if (video.season != null && video.episode != null) {
+    "S${video.season}E${video.episode}"
+  } else {
+    video.title
+  }
