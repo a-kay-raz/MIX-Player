@@ -828,37 +828,137 @@ private fun StreamDetails(
             }
           }
         }
-        if (!shown.description.isNullOrBlank()) {
-          Spacer(modifier = Modifier.height(12.dp))
-          Text(
-            text = shown.description,
-            style = MaterialTheme.typography.bodyMedium,
-          )
-        }
-        val cast = meta?.cast ?: emptyList()
-        if (cast.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(8.dp))
-          Text(
-            text = "Cast: ${cast.joinToString(", ")}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
-          )
-        }
-        val director = meta?.director ?: emptyList()
-        if (director.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = "Director: ${director.joinToString(", ")}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
-          )
-        }
         if (loading) {
           Spacer(modifier = Modifier.height(16.dp))
           Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text("Loading details...", style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+      }
+    }
+
+    val aboutRows = buildList {
+      shown.description?.takeIf { it.isNotBlank() }?.let { add("About" to it) }
+      add("Type" to shown.type.replaceFirstChar { it.uppercase() })
+      shown.releaseInfo?.takeIf { it.isNotBlank() }?.let { add("Year" to it) }
+      meta?.released?.take(10)?.takeIf { it.isNotBlank() }?.let { add("Release date" to it) }
+      meta?.runtime?.takeIf { it.isNotBlank() }?.let { add("Runtime" to it) }
+      shown.imdbRating?.takeIf { it.isNotBlank() }?.let { add("IMDb rating" to "★ $it") }
+      if (shown.genres.isNotEmpty()) add("Genres" to shown.genres.joinToString(", "))
+      meta?.director?.takeIf { it.isNotEmpty() }?.let { add("Director" to it.joinToString(", ")) }
+      meta?.writer?.takeIf { it.isNotEmpty() }?.let { add("Writer" to it.joinToString(", ")) }
+      meta?.country?.takeIf { it.isNotBlank() }?.let { add("Country" to it) }
+      meta?.language?.takeIf { it.isNotBlank() }?.let { add("Language" to it) }
+      meta?.awards?.takeIf { it.isNotBlank() }?.let { add("Awards" to it) }
+    }
+    if (aboutRows.isNotEmpty() || meta?.trailerYtId != null) {
+      item(key = "about") {
+        val context = LocalContext.current
+        Column(modifier = Modifier.fillMaxWidth()) {
+          StreamSectionHeader(title = "About")
+          Surface(
+            shape = RoundedCornerShape(2.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+              aboutRows.forEachIndexed { index, (label, value) ->
+                if (index > 0) Spacer(modifier = Modifier.height(8.dp))
+                if (label == "About") {
+                  Text(text = value, style = MaterialTheme.typography.bodyMedium)
+                } else {
+                  Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                      text = label,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.outline,
+                      modifier = Modifier.width(110.dp),
+                    )
+                    Text(
+                      text = value,
+                      style = MaterialTheme.typography.bodyMedium,
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                }
+              }
+              val trailerYtId = meta?.trailerYtId
+              if (trailerYtId != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                TextButton(
+                  onClick = {
+                    openExternal(context, "https://www.youtube.com/watch?v=$trailerYtId")
+                  },
+                ) {
+                  Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text("Watch trailer")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    val cast = meta?.cast ?: emptyList()
+    if (cast.isNotEmpty()) {
+      item(key = "cast") {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          StreamSectionHeader(title = "Cast")
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          ) {
+            items(cast, key = { it.name }) { member ->
+              Column(modifier = Modifier.width(84.dp)) {
+                if (!member.photo.isNullOrBlank()) {
+                  PosterImage(
+                    url = member.photo,
+                    contentDescription = member.name,
+                    modifier = Modifier
+                      .width(84.dp)
+                      .aspectRatio(2f / 3f)
+                      .clip(RoundedCornerShape(14.dp)),
+                  )
+                } else {
+                  Box(
+                    modifier = Modifier
+                      .width(84.dp)
+                      .aspectRatio(2f / 3f)
+                      .clip(RoundedCornerShape(14.dp))
+                      .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = member.name.trim().firstOrNull()?.uppercase() ?: "?",
+                      style = MaterialTheme.typography.headlineMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                  text = member.name,
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = FontWeight.Medium,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (!member.character.isNullOrBlank()) {
+                  Text(
+                    text = member.character,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
           }
         }
       }
@@ -881,18 +981,26 @@ private fun StreamDetails(
       }
     }
 
-    if (seasons.size > 1) {
+    if (seasons.isNotEmpty()) {
       item(key = "seasons") {
-        LazyRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        ) {
-          items(seasons, key = { it }) { season ->
-            FilterChip(
-              selected = selectedSeason == season,
-              onClick = { selectedSeason = season },
-              label = { Text(if (season == 0) "Specials" else "Season $season") },
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+          StreamSectionHeader(title = "Seasons")
+          LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          ) {
+            items(seasons, key = { it }) { season ->
+              val count = videos.count { it.season == season }
+              FilterChip(
+                selected = selectedSeason == season,
+                onClick = { selectedSeason = season },
+                label = {
+                  Text(
+                    if (season == 0) "Specials ($count)" else "Season $season ($count)"
+                  )
+                },
+              )
+            }
           }
         }
       }
@@ -902,10 +1010,19 @@ private fun StreamDetails(
       videos
     } else {
       videos.filter { it.season == selectedSeason }
+        .sortedWith(compareBy({ it.episode ?: Int.MAX_VALUE }, { it.title }))
     }
     if (shownVideos.isNotEmpty()) {
       item(key = "episodes-header") {
-        StreamSectionHeader(title = "Episodes")
+        val groupTitle = when {
+          seasons.isEmpty() -> "Episodes"
+          selectedSeason == 0 -> "Specials"
+          else -> "Season $selectedSeason"
+        }
+        StreamSectionHeader(
+          title = "$groupTitle  •  ${shownVideos.size} " +
+            if (shownVideos.size == 1) "episode" else "episodes"
+        )
       }
       items(shownVideos, key = { it.id }) { video ->
         Surface(
@@ -940,7 +1057,11 @@ private fun StreamDetails(
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = buildString {
-                  if (video.episode != null) append("${video.episode}. ")
+                  if (video.season != null && video.episode != null) {
+                    append("S${video.season}E${video.episode}  ")
+                  } else if (video.episode != null) {
+                    append("${video.episode}. ")
+                  }
                   append(video.title)
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -949,7 +1070,8 @@ private fun StreamDetails(
                 overflow = TextOverflow.Ellipsis,
               )
               val subLine = listOfNotNull(
-                video.released?.take(10),
+                video.released?.take(10)?.takeIf { it.isNotBlank() },
+                video.runtime?.takeIf { it.isNotBlank() },
               ).joinToString("  •  ")
               if (subLine.isNotBlank()) {
                 Text(

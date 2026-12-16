@@ -111,14 +111,27 @@ data class StremioVideo(
   val released: String?,
   val thumbnail: String?,
   val overview: String?,
+  val runtime: String? = null,
+)
+
+data class StremioCastMember(
+  val name: String,
+  val character: String? = null,
+  val photo: String? = null,
 )
 
 data class StremioMeta(
   val preview: StremioMetaPreview,
   val runtime: String?,
-  val cast: List<String>,
+  val cast: List<StremioCastMember>,
   val director: List<String>,
   val videos: List<StremioVideo>,
+  val writer: List<String> = emptyList(),
+  val country: String? = null,
+  val language: String? = null,
+  val released: String? = null,
+  val awards: String? = null,
+  val trailerYtId: String? = null,
 )
 
 data class StremioStream(
@@ -327,16 +340,96 @@ object StremioClient {
           released = obj.str("released"),
           thumbnail = obj.str("thumbnail"),
           overview = obj.str("overview") ?: obj.str("description"),
+          runtime = obj.str("runtime") ?: obj.int("runtime")?.let { "$it min" },
         )
       )
     }
     return StremioMeta(
       preview = preview,
-      runtime = metaObj.str("runtime"),
-      cast = metaObj.strList("cast"),
-      director = metaObj.strList("director"),
+      runtime = metaObj.str("runtime") ?: metaObj.int("runtime")?.let { "$it min" },
+      cast = parseCast(metaObj),
+      director = parseNames(metaObj, "director"),
       videos = videos,
+      writer = parseNames(metaObj, "writer"),
+      country = metaObj.str("country")
+        ?: metaObj.strList("productionCountries").joinToString(", ").takeIf { it.isNotBlank() },
+      language = metaObj.str("language")
+        ?: metaObj.strList("languages").joinToString(", ").takeIf { it.isNotBlank() }
+        ?: metaObj.str("originalLanguage"),
+      released = metaObj.str("released") ?: metaObj.str("releaseDate"),
+      awards = metaObj.str("awards"),
+      trailerYtId = parseTrailerYtId(metaObj),
     )
+  }
+
+  /**
+   * Cast arrives in several shapes depending on the addon: plain names, names with a parallel
+   * castPhotos array, objects with name/character/photo, or a credits object. Parse all of them;
+   * a member without a photo still shows with an initial-letter fallback in the UI.
+   */
+  private fun parseCast(metaObj: JsonObject): List<StremioCastMember> {
+    val photos = metaObj.strList("castPhotos")
+    val members = mutableListOf<StremioCastMember>()
+    (metaObj["cast"] as? JsonArray)?.forEachIndexed { index, element ->
+      when (element) {
+        is JsonPrimitive -> element.contentOrNull?.takeIf { it.isNotBlank() }?.let { name ->
+          members.add(StremioCastMember(name = name, photo = photos.getOrNull(index)))
+        }
+        is JsonObject -> {
+          val name = element.str("name") ?: element.str("actor") ?: return@forEachIndexed
+          members.add(
+            StremioCastMember(
+              name = name,
+              character = element.str("character") ?: element.str("role"),
+              photo = element.str("photo") ?: element.str("profilePath")
+                ?: element.str("profile_path") ?: element.str("img") ?: element.str("image")
+                ?: photos.getOrNull(index),
+            )
+          )
+        }
+        else -> Unit
+      }
+    }
+    if (members.isEmpty()) {
+      val credits = metaObj["credits"] as? JsonObject
+      (credits?.get("cast") as? JsonArray)?.forEach { element ->
+        val obj = element as? JsonObject ?: return@forEach
+        val name = obj.str("name") ?: return@forEach
+        members.add(
+          StremioCastMember(
+            name = name,
+            character = obj.str("character") ?: obj.str("role"),
+            photo = obj.str("photo") ?: obj.str("profilePath") ?: obj.str("profile_path")
+              ?: obj.str("img") ?: obj.str("image"),
+          )
+        )
+      }
+    }
+    return members.distinctBy { it.name.lowercase() }
+  }
+
+  /** Director/writer: plain names or objects with a name field. */
+  private fun parseNames(metaObj: JsonObject, key: String): List<String> {
+    val names = mutableListOf<String>()
+    (metaObj[key] as? JsonArray)?.forEach { element ->
+      when (element) {
+        is JsonPrimitive -> element.contentOrNull?.takeIf { it.isNotBlank() }?.let { names.add(it) }
+        is JsonObject -> element.str("name")?.let { names.add(it) }
+        else -> Unit
+      }
+    }
+    metaObj.str(key)?.let { if (names.isEmpty()) names.add(it) }
+    return names.distinct()
+  }
+
+  private fun parseTrailerYtId(metaObj: JsonObject): String? {
+    (metaObj["trailerStreams"] as? JsonArray)?.forEach { element ->
+      val obj = element as? JsonObject ?: return@forEach
+      obj.str("ytId")?.let { return it }
+    }
+    val trailer = metaObj["trailer"]
+    if (trailer is JsonObject) trailer.str("ytId")?.let { return it }
+    return metaObj.str("trailerYtId")
   }
 
   suspend fun fetchStreams(addon: StremioAddon, type: String, id: String): List<StremioStream> {

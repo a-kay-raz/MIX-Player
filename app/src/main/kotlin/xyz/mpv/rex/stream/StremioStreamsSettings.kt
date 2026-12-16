@@ -219,7 +219,7 @@ private fun StreamRow(stream: StremioStream, onClick: () -> Unit) {
   }
 }
 
-private fun openExternal(context: Context, url: String) {
+internal fun openExternal(context: Context, url: String) {
   try {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
     if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
