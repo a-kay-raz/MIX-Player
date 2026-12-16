@@ -222,8 +222,11 @@ object StremioClient {
     return normalizeBaseUrl(https.substringBefore('?').substringBefore('#'))
   }
 
+  // Colons stay literal: episode ids are "tt1234567:1:2" and some addons
+  // do not decode %3A, so they ignore the season/episode and return links
+  // for every episode. Official Stremio clients send the colon as-is.
   private fun encodeSegment(value: String): String =
-    URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    URLEncoder.encode(value, "UTF-8").replace("+", "%20").replace("%3A", ":")
 
   private suspend fun getJson(url: String): JsonObject = withContext(Dispatchers.IO) {
     val request = Request.Builder()
@@ -904,6 +907,76 @@ object StremioStore {
 /** Streams stay in addon order; playable HTTP streams always first. */
 fun sortStreams(streams: List<StremioStream>): List<StremioStream> =
   streams.sortedByDescending { it.isPlayable }
+
+/** How a stream relates to the episode that was asked for. */
+internal enum class EpisodeMatch { MATCH, PACK, UNKNOWN, OTHER }
+
+/** Season/episode from a stream id like "tt1234567:1:2", or null. */
+internal fun requestedEpisode(id: String): Pair<Int, Int>? {
+  val parts = id.split(":")
+  if (parts.size < 3) return null
+  val season = parts[parts.size - 2].toIntOrNull() ?: return null
+  val episode = parts[parts.size - 1].toIntOrNull() ?: return null
+  return season to episode
+}
+
+/**
+ * Classifies a stream against the requested episode by the S01E02-style
+ * markers in its filename/title. Some addons ignore the episode in the
+ * request and return links for every episode; those land in OTHER so the
+ * UI can push them last and mark them. Season packs (whole season in one
+ * file, or an episode range covering the request) stay visible as PACK.
+ * Returns the match plus a short badge label when there is one.
+ */
+internal fun episodeMatch(
+  stream: StremioStream,
+  season: Int,
+  episode: Int,
+): Pair<EpisodeMatch, String?> {
+  val text = listOf(stream.filename, stream.description, stream.title, stream.name)
+    .filterNotNull().joinToString(" ")
+  val rangeRegex = Regex("""(?i)\bS(\d{1,2})[\s._-]?E(\d{1,3})\s*[-~]\s*E?(\d{1,3})\b""")
+  val singleRegex = Regex("""(?i)\bS(\d{1,2})[\s._-]?E(\d{1,3})\b""")
+  val crossRegex = Regex("""(?i)\b(\d{1,2})x(\d{1,3})\b""")
+  val ranges = rangeRegex.findAll(text).map {
+    Triple(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt())
+  }.toList()
+  val singles = (singleRegex.findAll(text) + crossRegex.findAll(text)).map {
+    it.groupValues[1].toInt() to it.groupValues[2].toInt()
+  }.toList()
+  if (singles.any { it.first == season && it.second == episode }) {
+    return EpisodeMatch.MATCH to "S${season}E$episode"
+  }
+  if (ranges.any { it.first == season && episode in it.second..it.third }) {
+    return EpisodeMatch.PACK to "Season pack"
+  }
+  if (singles.isNotEmpty() || ranges.isNotEmpty()) {
+    val other = singles.firstOrNull() ?: ranges.first().let { it.first to it.second }
+    return EpisodeMatch.OTHER to "Other episode S${other.first}E${other.second}"
+  }
+  // Season-only marker (S01, Season 1, Complete Season) = season pack.
+  val seasonRegex = Regex("""(?i)(?:\bS(\d{1,2})\b|\bseason[\s._-]?(\d{1,2})\b)""")
+  seasonRegex.find(text)?.let { match ->
+    val found = match.groupValues[1].toIntOrNull() ?: match.groupValues[2].toIntOrNull()
+    if (found != null) {
+      return if (found == season) {
+        EpisodeMatch.PACK to "Season pack"
+      } else {
+        EpisodeMatch.OTHER to "Other season S$found"
+      }
+    }
+  }
+  // Episode-only marker (Episode 2) with no season anywhere.
+  Regex("""(?i)\bepisode[\s._-]?(\d{1,3})\b""").find(text)?.let { match ->
+    val found = match.groupValues[1].toInt()
+    return if (found == episode) {
+      EpisodeMatch.MATCH to "S${season}E$episode"
+    } else {
+      EpisodeMatch.OTHER to "Other episode E$found"
+    }
+  }
+  return EpisodeMatch.UNKNOWN to null
+}
 
 /**
  * Real resolution of a stream. Explicit "1080p"-style tokens win, searched

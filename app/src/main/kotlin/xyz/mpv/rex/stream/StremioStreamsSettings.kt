@@ -89,6 +89,15 @@ internal fun StreamStreams(
     addons.filter { it.manifest.hasResource("stream", type, id) }
   }
 
+  // For an episode request, classify every stream against that episode so
+  // links for other episodes (some addons return them all) go last, marked.
+  val episode = remember(type, id) {
+    if (type == "series") requestedEpisode(id) else null
+  }
+  fun matchOf(stream: StremioStream): Pair<EpisodeMatch, String?> =
+    episode?.let { episodeMatch(stream, it.first, it.second) }
+      ?: (EpisodeMatch.UNKNOWN to null)
+
   // Progressive: each addon's streams appear as soon as it answers, so a
   // slow addon neither blocks the list nor loses its streams to a timeout
   // of the whole batch. Failures are named, with a retry.
@@ -164,15 +173,32 @@ internal fun StreamStreams(
         }
       }
       // All view groups by addon, streams in addon order inside each group.
-      val groups = remember(filtered, addonCounts) {
+      val groups = remember(filtered, addonCounts, episode) {
         val byAddon = filtered.groupBy { it.addonName }
         addonCounts.map { it.first }
           .filter { byAddon.containsKey(it) }
-          .map { name -> name to sortStreams(byAddon.getValue(name)) }
+          .map { name ->
+            name to sortStreams(byAddon.getValue(name))
+              .sortedBy { matchOf(it).first.ordinal }
+          }
+      }
+      val otherEpisodeCount = remember(current, episode) {
+        if (episode == null) 0
+        else current.count { matchOf(it).first == EpisodeMatch.OTHER }
       }
 
       Column(modifier = Modifier.fillMaxSize()) {
         StreamSectionHeader(title = title)
+        if (otherEpisodeCount > 0) {
+          Text(
+            text = "$otherEpisodeCount link" +
+              (if (otherEpisodeCount == 1) "" else "s") +
+              " look like other episodes - shown last",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+          )
+        }
         if (pendingAddons > 0) {
           Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -274,6 +300,8 @@ internal fun StreamStreams(
               }) { _, stream ->
                 StreamRow(
                   stream = stream,
+                  episodeBadge = matchOf(stream).second,
+                  episodeBadgeWarning = matchOf(stream).first == EpisodeMatch.OTHER,
                   onClick = {
                     when {
                       stream.isPlayable -> {
@@ -321,7 +349,12 @@ private fun qualityLabel(quality: Int): String = when (quality) {
 }
 
 @Composable
-private fun StreamRow(stream: StremioStream, onClick: () -> Unit) {
+private fun StreamRow(
+  stream: StremioStream,
+  episodeBadge: String? = null,
+  episodeBadgeWarning: Boolean = false,
+  onClick: () -> Unit,
+) {
   Surface(
     shape = RoundedCornerShape(2.dp),
     color = MaterialTheme.colorScheme.surface,
@@ -352,6 +385,7 @@ private fun StreamRow(stream: StremioStream, onClick: () -> Unit) {
           )
         }
         val badges = buildList {
+          episodeBadge?.let { add(it) }
           add(stream.addonName)
           stream.videoSizeBytes?.let { if (it > 0) add(formatBytes(it)) }
           if (stream.isTorrent) add("Torrent - not supported")
@@ -361,7 +395,7 @@ private fun StreamRow(stream: StremioStream, onClick: () -> Unit) {
         Text(
           text = badges.joinToString("  •  "),
           style = MaterialTheme.typography.bodySmall,
-          color = if (stream.isTorrent) {
+          color = if (stream.isTorrent || episodeBadgeWarning) {
             MaterialTheme.colorScheme.error
           } else {
             MaterialTheme.colorScheme.primary
