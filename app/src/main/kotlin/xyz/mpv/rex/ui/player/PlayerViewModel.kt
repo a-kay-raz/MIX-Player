@@ -18,7 +18,6 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import xyz.mpv.rex.R
 import xyz.mpv.rex.database.entities.BookmarkEntity
 import xyz.mpv.rex.preferences.AudioPreferences
-import xyz.mpv.rex.preferences.DecoderPreferences
 import xyz.mpv.rex.preferences.GesturePreferences
 import xyz.mpv.rex.preferences.PlayerPreferences
 import xyz.mpv.rex.preferences.SubtitlesPreferences
@@ -104,7 +103,6 @@ class PlayerViewModel(
 ) : ViewModel(),
   KoinComponent {
   private val playerPreferences: PlayerPreferences by inject()
-  private val decoderPreferences: DecoderPreferences by inject()
   private val gesturePreferences: GesturePreferences by inject()
   private val audioPreferences: AudioPreferences by inject()
   private val subtitlesPreferences: SubtitlesPreferences by inject()
@@ -1025,14 +1023,6 @@ class PlayerViewModel(
     }
     if (!_isMirrored.value && !_isVerticalFlipped.value) {
       videoFlipFilterManager.reset()
-    }
-    // Every new file starts from the saved decoder choice. Without this the
-    // hwdec property kept whatever the previous file ended on: one file whose
-    // codec mediacodec rejected (or a manual SW tap) left the whole session
-    // on software decoding. Same-file reloads (quality switch, stream retry)
-    // do not come through here, so they keep their current decoder.
-    runCatching {
-      MPVLib.setPropertyString("hwdec", decoderPreferences.effectiveHwdec())
     }
   }
 

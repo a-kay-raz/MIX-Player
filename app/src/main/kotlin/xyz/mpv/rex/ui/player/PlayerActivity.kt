@@ -48,7 +48,6 @@ import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import xyz.mpv.rex.ui.browser.networkstreaming.proxy.NetworkStreamingProxy
 import xyz.mpv.rex.preferences.AdvancedPreferences
-import xyz.mpv.rex.preferences.DecoderPreferences
 import xyz.mpv.rex.domain.hdr.HdrToysManager
 import xyz.mpv.rex.preferences.AppearancePreferences
 import xyz.mpv.rex.preferences.AudioPreferences
@@ -488,7 +487,6 @@ class PlayerActivity :
   /**
    * Preferences for decoder settings (hardware dec, gpu-next, shaders).
    */
-  private val decoderPreferences: DecoderPreferences by inject()
 
   /**
    * Manager for hdr-toys shaders.
@@ -1072,7 +1070,7 @@ class PlayerActivity :
       // natively during decoder init (black screen, no Java stack), this
       // breadcrumb is the only evidence of which decoder path was active.
       recordStreamEvent(
-        "Stream started, hwdec=" + runCatching { decoderPreferences.effectiveHwdec() }
+        "Stream started, hwdec=" + runCatching { MPVLib.getPropertyString("hwdec") }
           .getOrDefault("unknown"),
       )
     }

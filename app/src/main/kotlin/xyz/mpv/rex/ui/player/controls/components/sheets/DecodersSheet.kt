@@ -29,7 +29,7 @@ fun DecodersSheet(
   onDismissRequest: () -> Unit,
 ) {
   GenericTracksSheet(
-    listOf(Decoder.SW, Decoder.HWPlus).toImmutableList(),
+    Decoder.entries.minusElement(Decoder.Auto).toImmutableList(),
     title = stringResource(R.string.pref_decoder),
     track = {
       DecoderCard(
@@ -97,6 +97,7 @@ fun DecoderCard(
         Text(
           text = when (decoder) {
             Decoder.HWPlus -> "HW+"
+            Decoder.HW -> "HW"
             Decoder.SW -> "SW"
             else -> decoder.name
           },

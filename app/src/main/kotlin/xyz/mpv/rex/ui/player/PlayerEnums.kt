@@ -99,29 +99,21 @@ enum class CustomKeyCodes(
   MediaNext("NEXT", R.string.pref_gesture_media_next),
 }
 
-/**
- * Decoders the sheet may offer. Copy modes (mediacodec-copy / auto-copy)
- * are deliberately absent: the copy path crashes natively on some
- * devices instead of falling back (see DecoderPreferences.effectiveHwdec),
- * so it must never run and the sheet must not pretend it can. "auto" is
- * absent too — mpv would pick the decoder itself and could pick copy.
- */
 enum class Decoder(
   val title: String,
   val value: String,
 ) {
+  AutoCopy("Auto", "auto-copy"),
+  Auto("Auto", "auto"),
   SW("SW", "no"),
+  HW("HW", "mediacodec-copy"),
   HWPlus("HW+", "mediacodec"),
   ;
 
   companion object {
-    // Maps hwdec-current (the decoder actually in use) to a sheet entry.
-    // Anything unexpected (empty before load, a copy value from an old
-    // build) shows as HW+, the head of the safe chain, never crashes.
-    fun getDecoderFromValue(value: String): Decoder = if (value == SW.value) SW else HWPlus
+    fun getDecoderFromValue(value: String): Decoder = Decoder.entries.firstOrNull { it.value == value } ?: Auto
   }
 }
-
 enum class Debanding(
   @StringRes val titleRes: Int,
 ) {

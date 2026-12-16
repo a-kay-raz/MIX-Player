@@ -28,7 +28,7 @@ class VideoFlipFilterManager(
           ?: getPropertyString("hwdec").orEmpty()
         if (isMediacodecDirect(activeHwDec)) {
           preFlipHwDec = getPropertyString("hwdec")?.takeIf { it.isNotEmpty() } ?: activeHwDec
-          setPropertyString("hwdec", "no")
+          setPropertyString("hwdec", "mediacodec-copy")
         }
       }
 
@@ -50,7 +50,7 @@ class VideoFlipFilterManager(
       val savedHwDec = preFlipHwDec
       if (savedHwDec != null) {
         val currentHwDec = getPropertyString("hwdec")?.trim()
-        if (currentHwDec == "no") {
+        if (currentHwDec == "mediacodec-copy") {
           setPropertyString("hwdec", savedHwDec)
         }
       }
