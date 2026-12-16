@@ -65,6 +65,13 @@ object TelegramManager {
   // while 8 MiB of cushion is still buffered, not 4 MiB (~1-2 s at high
   // bitrate), so a slow restart does not stall playback. Span cap unchanged.
   private const val STREAM_EXTEND_THRESHOLD_BYTES = 8L * 1024L * 1024L
+  // Deferred-shift guard (heavy files): while the download frontier is
+  // still this far behind the window end, a shift would only restart
+  // the TDLib stretch; shift once the frontier is within this margin
+  // of the end, or when room ahead drops to the minimum below (the
+  // download is stalled and a re-issue is the escape).
+  private const val STREAM_SHIFT_FRONTIER_MARGIN_BYTES = 2L * 1024L * 1024L
+  private const val STREAM_SHIFT_MIN_ROOM_BYTES = 2L * 1024L * 1024L
   // Kept behind the playhead on a window shift so demuxer back-reads work.
   private const val STREAM_BACK_BUFFER_BYTES = 4L * 1024L * 1024L
   // Bounded far-away ranges up to this size are metadata probes; larger
@@ -1979,6 +1986,21 @@ object TelegramManager {
         }
         return@withLock file
       }
+      if (inWindow && active && local?.downloadOffset == windowStart &&
+        roomAhead > STREAM_SHIFT_MIN_ROOM_BYTES &&
+        availableEnd(file, size) < windowEnd - STREAM_SHIFT_FRONTIER_MARGIN_BYTES
+      ) {
+        // Heavy/slow download: the frontier is still well behind the
+        // window end, so shifting now only re-issues DownloadFile at a
+        // new offset and restarts the TDLib stretch that is already
+        // struggling to keep up -- the shift itself becomes the stall,
+        // once per 8 MiB consumed. The current stretch already reaches
+        // roomAhead past the playhead; defer the shift until the
+        // frontier nears the window end (or room gets critical, the
+        // stalled-download escape). Extension kicks re-check as reads
+        // advance, so the shift still lands before the end.
+        return@withLock file
+      }
 
       // Extend in place only while the total span stays within
       // back-buffer + window (20 MiB); otherwise shift so old bytes
@@ -2080,7 +2102,20 @@ object TelegramManager {
         val session = streamSessions[fileId]
         val needsExtend = session != null && synchronized(session) {
           session.windowEnd in 1..(offset + STREAM_EXTEND_THRESHOLD_BYTES) &&
-            (fileSize <= 0L || session.windowEnd < fileSize)
+            (fileSize <= 0L || session.windowEnd < fileSize) &&
+            // Mirror ensureMainWindow's deferred shift: while the
+            // frontier lags well behind the window end on a heavy
+            // file, kicking an ensure per read chunk would only spam
+            // GetFile behind the file mutex for a shift that is
+            // deliberately deferred. Kick again once the frontier
+            // nears the end or room ahead gets critical.
+            run {
+              val local = cached?.local
+              val frontier = if (cached != null) availableEnd(cached, fileSize) else 0L
+              local?.isDownloadingActive != true ||
+                frontier >= session.windowEnd - STREAM_SHIFT_FRONTIER_MARGIN_BYTES ||
+                session.windowEnd - offset <= STREAM_SHIFT_MIN_ROOM_BYTES
+            }
         }
         if (needsExtend) {
           // Async: bytes for THIS read are already here, and the extension
@@ -2200,9 +2235,21 @@ object TelegramManager {
               ensureProbeWindow(handle, fileSize)
             } ?: latest
           } else {
+            // This read has already waited ~2 s for bytes that are not
+            // here. If a metadata probe borrowed the single download
+            // window (heavy files: big moov/cues tail reads), the main
+            // frontier is frozen until the probe closes or the 4 s
+            // probe hold expires -- force the window back now instead
+            // of stalling playback for the rest of the hold. The probe
+            // read itself fails/retries as its own range request.
+            val probeBorrowed = session != null && synchronized(session) {
+              session.probeActive
+            }
             withTimeoutOrNull(ensureRemaining) {
               ensureMainWindow(
-                fileId, offset, force = seekOutsideWindow, fileSize = fileSize,
+                fileId, offset,
+                force = seekOutsideWindow || probeBorrowed,
+                fileSize = fileSize,
               )
             } ?: latest
           }
