@@ -866,13 +866,16 @@ class PlayerViewModel(
                 if (time >= primaryDur - 0.25) {
                   _precisePosition.value = primaryDur.toFloat()
                   _externalAudioEofEvent.tryEmit(Unit)
-                  delay(16)
+                  delay(100)
                   continue
                 }
               }
               _precisePosition.value = time.toFloat()
             }
-            delay(16) // ~60fps updates
+            // 10fps is plenty for the seekbar/timer while controls are
+            // up; 60fps JNI polling + recomposition was pure CPU heat.
+            // Gesture scrubbing keeps the fast rate for live preview.
+            delay(if (isGestureSeeking.value) 16 else 100)
           }
         }
       }

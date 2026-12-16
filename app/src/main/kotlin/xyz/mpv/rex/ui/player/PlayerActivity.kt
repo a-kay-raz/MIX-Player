@@ -367,6 +367,20 @@ class PlayerActivity :
         }
         handleFileLoaded(preparedState, wasAutoAdvancing)
         isReady = true
+        // Silent software-decode fallback is the biggest heat source
+        // there is (full CPU decode). It used to be invisible; leave a
+        // breadcrumb so Diagnostics shows it. Behaviour unchanged.
+        runCatching {
+          val hwdec = MPVLib.getPropertyString("hwdec-current")
+          val loadedPath = MPVLib.getPropertyString("path")
+          if (hwdec == "no" &&
+            (loadedPath?.startsWith("http://") == true ||
+              loadedPath?.startsWith("https://") == true)
+          ) {
+            Log.w(TAG, "Software decoding active for stream (heat/battery)")
+            recordStreamEvent("Software decoding active")
+          }
+        }
 
         val subs = pendingWebSubtitles
         pendingWebSubtitles = null
@@ -2180,23 +2194,34 @@ class PlayerActivity :
       // Re-aim the bounded Telegram download window at the drop position.
       xyz.mpv.rex.telegram.TelegramPlayback.prefetchForResume(Uri.parse(path), currentPos.toDouble())
     }
-    runCatching {
-      MPVLib.command(
-        "loadfile", path, "replace", "-1",
-        if (isTelegramStream) {
-          // Same per-file options as the original Telegram load; the remote
-          // options would lose cache-pause-wait=0 and the 30 s readahead.
-          "start=$currentPos,pause=no,cache=yes,cache-pause-wait=0," +
-            "demuxer-readahead-secs=30,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
-        } else {
-          "start=$currentPos,pause=no,cache=yes," +
-            "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
-        },
-      )
-    }.onFailure {
-      Log.e(TAG, "Stream drop retry load failed", it)
-      recordDiagnostic("Stream reconnect load failed")
-      finishStreamRetryFailure()
+    // Small backoff between attempts: instant reloads against a host
+    // that just dropped us only spin reconnect+rebuffer (heat) and
+    // rarely succeed faster. Loading look is unchanged.
+    lifecycleScope.launch {
+      delay(attempt * 1_500L)
+      if (isFinishing || !streamRetryInProgress ||
+        streamDropRetryCount != attempt
+      ) {
+        return@launch
+      }
+      runCatching {
+        MPVLib.command(
+          "loadfile", path, "replace", "-1",
+          if (isTelegramStream) {
+            // Same per-file options as the original Telegram load; the remote
+            // options would lose cache-pause-wait=0 and the 30 s readahead.
+            "start=$currentPos,pause=no,cache=yes,cache-pause-wait=0," +
+              "demuxer-readahead-secs=30,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
+          } else {
+            "start=$currentPos,pause=no,cache=yes," +
+              "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
+          },
+        )
+      }.onFailure {
+        Log.e(TAG, "Stream drop retry load failed", it)
+        recordDiagnostic("Stream reconnect load failed")
+        finishStreamRetryFailure()
+      }
     }
     // If the reload never loads (host rejects the new connection), do not
     // sit on a black player forever and do not finish to home either:
