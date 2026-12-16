@@ -43,20 +43,38 @@ class TelegramCredentialsStore(context: Context) {
     }
   }
 
-  fun save(credentials: Credentials) {
-    val plain = "${credentials.apiId}\n${credentials.apiHash}".toByteArray(Charsets.UTF_8)
-    val cipher = Cipher.getInstance(TRANSFORMATION)
-    cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-    val iv = cipher.iv
-    val data = cipher.doFinal(plain)
-    prefs.edit()
-      .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-      .putString(KEY_DATA, Base64.encodeToString(data, Base64.NO_WRAP))
-      .apply()
+  /** Cheap presence check (no keystore decrypt) for UI state decisions. */
+  fun hasSaved(): Boolean = prefs.contains(KEY_IV) && prefs.contains(KEY_DATA)
+
+  /**
+   * Encrypts and stores the credentials. Returns false on any keystore /
+   * cipher / disk failure so the caller can show an error instead of
+   * silently starting TDLib with credentials that were never saved.
+   * commit() (not apply()) so a disk failure is reported, not hidden.
+   */
+  fun save(credentials: Credentials): Boolean {
+    return try {
+      val plain = "${credentials.apiId}\n${credentials.apiHash}".toByteArray(Charsets.UTF_8)
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+      val iv = cipher.iv
+      val data = cipher.doFinal(plain)
+      prefs.edit()
+        .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+        .putString(KEY_DATA, Base64.encodeToString(data, Base64.NO_WRAP))
+        .commit()
+    } catch (e: Exception) {
+      false
+    }
   }
 
-  fun clear() {
-    prefs.edit().remove(KEY_IV).remove(KEY_DATA).apply()
+  /** Returns false when the stored credentials could not be removed. */
+  fun clear(): Boolean {
+    return try {
+      prefs.edit().remove(KEY_IV).remove(KEY_DATA).commit()
+    } catch (e: Exception) {
+      false
+    }
   }
 
   private fun getOrCreateKey(): SecretKey {

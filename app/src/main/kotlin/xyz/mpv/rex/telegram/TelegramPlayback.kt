@@ -4,8 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import xyz.mpv.rex.ui.player.PlayerActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,7 +28,19 @@ import kotlinx.coroutines.withContext
  */
 object TelegramPlayback {
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val scope = CoroutineScope(
+    SupervisorJob() + Dispatchers.Main +
+      CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+          Log.e("TelegramPlayback", "Uncaught playback coroutine failure", throwable)
+        }
+      },
+  )
+
+  // Playlist extras ride in the launch Intent; an unbounded list (a whole
+  // channel loaded via Load more) can exceed the Binder transaction limit
+  // and crash the launch with TransactionTooLargeException.
+  private const val MAX_PLAYLIST_ITEMS = 200
 
   fun stablePath(item: TelegramVideoItem): String {
     return "tg://video/${item.chatId}/${item.messageId}/${item.fileId}/${Uri.encode(item.fileName)}"
@@ -93,8 +108,20 @@ object TelegramPlayback {
       Toast.makeText(context, "Could not start the stream server: ${e.message}", Toast.LENGTH_LONG).show()
       return
     }
+    // Cap the playlist to a window around the tapped item so the launch
+    // Intent stays well under the Binder transaction limit.
+    val windowStart = if (items.size <= MAX_PLAYLIST_ITEMS) {
+      0
+    } else {
+      (index - MAX_PLAYLIST_ITEMS / 2).coerceIn(0, items.size - MAX_PLAYLIST_ITEMS)
+    }
+    val windowItems = items.subList(
+      windowStart,
+      minOf(items.size, windowStart + MAX_PLAYLIST_ITEMS),
+    )
+    val windowIndex = index - windowStart
     val uris = ArrayList<Uri>()
-    for (item in items) {
+    for (item in windowItems) {
       uris.add(Uri.parse(server.register(item)))
     }
     val current = items[index]
@@ -102,12 +129,12 @@ object TelegramPlayback {
     // probes, so first bytes arrive sooner. Only the tapped item, not the
     // whole playlist.
     TelegramManager.prefetchStream(current)
-    val intent = Intent(Intent.ACTION_VIEW, uris[index])
+    val intent = Intent(Intent.ACTION_VIEW, uris[windowIndex])
     intent.setClass(context, PlayerActivity::class.java)
     intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
     intent.putParcelableArrayListExtra("playlist", uris)
-    intent.putStringArrayListExtra("playlist_titles", ArrayList(items.map { it.title }))
-    intent.putExtra("playlist_index", index)
+    intent.putStringArrayListExtra("playlist_titles", ArrayList(windowItems.map { it.title }))
+    intent.putExtra("playlist_index", windowIndex)
     intent.putExtra("internal_launch", true)
     intent.putExtra("launch_source", "telegram")
     intent.putExtra("title", current.title)
@@ -117,11 +144,16 @@ object TelegramPlayback {
     // probes, instead of jumping after load.
     if (current.width > 0) intent.putExtra("width", current.width)
     if (current.height > 0) intent.putExtra("height", current.height)
-    intent.setDataAndType(uris[index], current.mimeType)
+    intent.setDataAndType(uris[windowIndex], current.mimeType)
     if (context !is Activity) {
       intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(intent)
+    try {
+      context.startActivity(intent)
+    } catch (e: Exception) {
+      Log.e("TelegramPlayback", "Player launch failed", e)
+      Toast.makeText(context, "Could not open the player: ${e.message}", Toast.LENGTH_LONG).show()
+    }
   }
 
   /**
@@ -131,18 +163,25 @@ object TelegramPlayback {
    * re-aims the window exactly either way.
    */
   fun prefetchForResume(uri: Uri, startPositionSeconds: Double) {
-    if (startPositionSeconds <= 0.0) return
-    val segments = uri.pathSegments ?: return
-    val tgIndex = segments.indexOf("tg")
-    if (tgIndex < 0 || tgIndex + 3 >= segments.size) return
-    val chatId = segments[tgIndex + 1].toLongOrNull() ?: return
-    val messageId = segments[tgIndex + 2].toLongOrNull() ?: return
-    val fileId = segments[tgIndex + 3].toIntOrNull() ?: return
-    val item = TelegramStreamServer.getInstance().itemFor(chatId, messageId, fileId) ?: return
-    if (item.durationSec <= 0 || item.sizeBytes <= 0L) return
-    val fraction = (startPositionSeconds / item.durationSec).coerceIn(0.0, 1.0)
-    val offset = (item.sizeBytes * fraction).toLong()
-    TelegramManager.prefetchStreamAt(item, offset)
+    // Called from the player path: a failure here (e.g. the stream server
+    // cannot start) must never crash playback; the first range request
+    // re-aims the window anyway.
+    try {
+      if (startPositionSeconds <= 0.0) return
+      val segments = uri.pathSegments ?: return
+      val tgIndex = segments.indexOf("tg")
+      if (tgIndex < 0 || tgIndex + 3 >= segments.size) return
+      val chatId = segments[tgIndex + 1].toLongOrNull() ?: return
+      val messageId = segments[tgIndex + 2].toLongOrNull() ?: return
+      val fileId = segments[tgIndex + 3].toIntOrNull() ?: return
+      val item = TelegramStreamServer.getInstance().itemFor(chatId, messageId, fileId) ?: return
+      if (item.durationSec <= 0 || item.sizeBytes <= 0L) return
+      val fraction = (startPositionSeconds / item.durationSec).coerceIn(0.0, 1.0)
+      val offset = (item.sizeBytes * fraction).toLong()
+      TelegramManager.prefetchStreamAt(item, offset)
+    } catch (e: Throwable) {
+      Log.w("TelegramPlayback", "prefetchForResume failed", e)
+    }
   }
 
   /** Resolves a stored tg:// path (from Recents) and plays it. */
@@ -180,33 +219,53 @@ object TelegramPlayback {
       else -> Unit
     }
     scope.launch {
-      val ready = withContext(Dispatchers.IO) {
-        TelegramManager.awaitReady(20_000L)
-      }
-      if (!ready) {
-        Toast.makeText(
-          context,
-          "Telegram login is not ready. Check login in the Telegram tab.",
-          Toast.LENGTH_LONG,
-        ).show()
-        return@launch
-      }
-      val item = try {
-        withContext(Dispatchers.IO) {
-          TelegramManager.getVideoItem(parsed.chatId, parsed.messageId)
-        }
+      try {
+        playStoredReady(context, parsed)
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
-        null
-      }
-      if (item == null) {
+        Log.e("TelegramPlayback", "playStored failed", e)
         Toast.makeText(
           context,
-          "Telegram video not found (it may have been deleted)",
+          "Could not play the Telegram video: ${e.message}",
           Toast.LENGTH_LONG,
         ).show()
-        return@launch
       }
-      playItems(context, listOf(item), 0)
     }
+  }
+
+  private suspend fun playStoredReady(
+    context: Context,
+    parsed: ParsedStablePath,
+  ) {
+    val ready = withContext(Dispatchers.IO) {
+      TelegramManager.awaitReady(20_000L)
+    }
+    if (!ready) {
+      Toast.makeText(
+        context,
+        "Telegram login is not ready. Check login in the Telegram tab.",
+        Toast.LENGTH_LONG,
+      ).show()
+      return
+    }
+    val item = try {
+      withContext(Dispatchers.IO) {
+        TelegramManager.getVideoItem(parsed.chatId, parsed.messageId)
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      null
+    }
+    if (item == null) {
+      Toast.makeText(
+        context,
+        "Telegram video not found (it may have been deleted)",
+        Toast.LENGTH_LONG,
+      ).show()
+      return
+    }
+    playItems(context, listOf(item), 0)
   }
 }

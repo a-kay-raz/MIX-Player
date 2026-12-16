@@ -1,5 +1,6 @@
 package xyz.mpv.rex.telegram
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.Image
@@ -741,9 +742,10 @@ private fun TelegramSetupForm() {
           val apiId = apiIdText.toIntOrNull()
           if (apiId == null || apiId <= 0 || apiHashText.isBlank()) {
             localError = "Enter a valid api_id (number) and api_hash."
+          } else if (!TelegramManager.saveCredentials(context, apiId, apiHashText)) {
+            localError = "Could not save the credentials securely. Try again."
           } else {
             localError = null
-            TelegramManager.saveCredentials(context, apiId, apiHashText)
           }
         },
         modifier = Modifier.fillMaxWidth().height(56.dp),
@@ -1470,12 +1472,22 @@ private fun TelegramLibraryContent(query: String) {
 
   val shownError = loadError
   if (shownError != null) {
-    Text(
-      text = shownError,
-      color = MaterialTheme.colorScheme.error,
-      style = MaterialTheme.typography.bodyMedium,
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = shownError,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.weight(1f),
+      )
+      TextButton(onClick = { loadPage(reset = true) }) {
+        Text("Retry")
+      }
+    }
   }
 
   TelegramVideoList(
@@ -1500,14 +1512,15 @@ private fun TelegramVideoList(
   onLoadMore: () -> Unit,
 ) {
   val context = LocalContext.current
-  val scope = rememberCoroutineScope()
   val preferences = koinInject<BrowserPreferences>()
   val fileStates by TelegramManager.fileStates.collectAsState()
   val explicitDownloadIds by TelegramManager.explicitDownloadIds.collectAsState()
+  // Manager-owned: the download survives leaving this screen, and its
+  // state comes back from the manager flow when the screen returns.
+  val downloadingIds by TelegramManager.downloadingIds.collectAsState()
   val layoutMode by preferences.telegramLayoutMode.collectAsState()
   val videoColumnsPortrait by preferences.telegramVideoGridColumnsPortrait.collectAsState()
   val videoColumnsLandscape by preferences.telegramVideoGridColumnsLandscape.collectAsState()
-  var downloadingIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
   val isLandscape = LocalConfiguration.current.orientation ==
     android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -1532,20 +1545,18 @@ private fun TelegramVideoList(
 
   fun startDownload(item: TelegramVideoItem) {
     if (downloadingIds.contains(item.fileId)) return
-    downloadingIds = downloadingIds + item.fileId
-    scope.launch {
-      try {
-        val location = withContext(Dispatchers.IO) {
-          TelegramManager.downloadVideoToDownloads(context, item)
+    TelegramManager.startExplicitDownload(context, item) { result ->
+      result
+        .onSuccess { location ->
+          Toast.makeText(context, "Downloaded: $location", Toast.LENGTH_LONG).show()
         }
-        Toast.makeText(context, "Downloaded: $location", Toast.LENGTH_LONG).show()
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
-      } finally {
-        downloadingIds = downloadingIds - item.fileId
-      }
+        .onFailure { error ->
+          Toast.makeText(
+            context,
+            "Download failed: ${error.message}",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
     }
   }
 
@@ -1929,6 +1940,16 @@ data class TelegramFolderScreen(
       loadPage(reset = true)
     }
 
+    // Login finished (in the Telegram tab) after this screen already
+    // failed to load: reload instead of leaving the error up forever.
+    val authState by TelegramManager.authState.collectAsState()
+    LaunchedEffect(authState) {
+      if (authState == TelegramAuthState.Ready && loadError != null && !loading) {
+        loadError = null
+        loadPage(reset = true)
+      }
+    }
+
     val displayed = remember(items, sortType, sortOrder) {
       sortedTelegramItems(items, sortType, sortOrder.isAscending)
     }
@@ -2059,10 +2080,15 @@ private fun TelegramThumbnail(
 
   // Re-runs when a download ends: success (completed) stops here, failure
   // (not completed, no longer downloading) retries - bounded, so a
-  // permanently failing thumbnail cannot loop re-requests.
-  LaunchedEffect(fileId, completed, downloading) {
+  // permanently failing thumbnail cannot loop re-requests. thumbAttempts
+  // is an effect key: a request that fails without ever flipping
+  // `downloading` still re-runs this effect for the next attempt instead
+  // of stopping after one try. The delay gives a slow download start
+  // time to flip `downloading` before another attempt is spent; the
+  // manager also dedupes requests for an already-downloading file.
+  LaunchedEffect(fileId, completed, downloading, thumbAttempts) {
     if (fileId != null && !completed && !downloading && thumbAttempts < 3) {
-      if (thumbAttempts > 0) delay(1_500L)
+      if (thumbAttempts > 0) delay(3_000L)
       thumbAttempts++
       TelegramManager.requestThumbnail(fileId)
     }
@@ -2077,20 +2103,12 @@ private fun TelegramThumbnail(
     fileId, localPath, prefix > 0L, completed, minithumbnail,
   ) {
     value = withContext(Dispatchers.IO) {
-      var decoded: android.graphics.Bitmap? = null
+      var decoded: Bitmap? = null
       if (!localPath.isNullOrBlank() && (completed || prefix > 0L)) {
-        decoded = try {
-          BitmapFactory.decodeFile(localPath)
-        } catch (e: Exception) {
-          null
-        }
+        decoded = decodeSampledThumbnailFile(localPath)
       }
       if (decoded == null && minithumbnail != null && minithumbnail.isNotEmpty()) {
-        decoded = try {
-          BitmapFactory.decodeByteArray(minithumbnail, 0, minithumbnail.size)
-        } catch (e: Exception) {
-          null
-        }
+        decoded = decodeSampledThumbnailBytes(minithumbnail)
       }
       decoded
     }
@@ -2117,6 +2135,59 @@ private fun TelegramThumbnail(
     }
   }
 }
+
+/**
+ * Decodes a thumbnail file downsampled towards ~256 px instead of at
+ * full size: a large/corrupt thumbnail file must not OOM the list.
+ * Returns null on any failure, including OutOfMemoryError.
+ */
+private fun decodeSampledThumbnailFile(path: String): Bitmap? {
+  return try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+      null
+    } else {
+      val options = BitmapFactory.Options().apply {
+        inSampleSize = thumbnailSampleSize(bounds.outWidth, bounds.outHeight)
+      }
+      BitmapFactory.decodeFile(path, options)
+    }
+  } catch (e: Throwable) {
+    null
+  }
+}
+
+private fun decodeSampledThumbnailBytes(bytes: ByteArray): Bitmap? {
+  return try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+      null
+    } else {
+      val options = BitmapFactory.Options().apply {
+        inSampleSize = thumbnailSampleSize(bounds.outWidth, bounds.outHeight)
+      }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+  } catch (e: Throwable) {
+    null
+  }
+}
+
+/** Power-of-two sample size bringing both dimensions under ~512 px. */
+private fun thumbnailSampleSize(width: Int, height: Int): Int {
+  var sampleSize = 1
+  while (
+    width / (sampleSize * 2) >= THUMBNAIL_TARGET_PX ||
+    height / (sampleSize * 2) >= THUMBNAIL_TARGET_PX
+  ) {
+    sampleSize *= 2
+  }
+  return sampleSize
+}
+
+private const val THUMBNAIL_TARGET_PX = 256
 
 private fun buildVideoMeta(item: TelegramVideoItem, showChatTitle: Boolean = false): String {
   val parts = ArrayList<String>()

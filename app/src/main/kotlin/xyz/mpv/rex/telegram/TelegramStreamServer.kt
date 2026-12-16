@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -213,7 +214,8 @@ private class TelegramRangeInputStream(
   private var lastNotedPosition: Long = start
   private var randomAccessFile: RandomAccessFile? = null
   private var currentPath: String? = null
-  private var closed: Boolean = false
+  private val closedFlag = AtomicBoolean(false)
+  private val closed: Boolean get() = closedFlag.get()
 
   override fun read(): Int {
     val single = ByteArray(1)
@@ -270,8 +272,7 @@ private class TelegramRangeInputStream(
   }
 
   override fun close() {
-    if (closed) return
-    closed = true
+    if (!closedFlag.compareAndSet(false, true)) return
     try {
       randomAccessFile?.close()
     } catch (e: Exception) {
