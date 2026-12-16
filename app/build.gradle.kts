@@ -236,7 +236,6 @@ dependencies {
   implementation(libs.tdlib.core)
   implementation(libs.tdlib.ktx)
   implementation(libs.kotlinx.coroutines.android)
-  implementation(libs.androidx.security.crypto)
 
   // Network protocol libraries
   implementation(libs.smbj)

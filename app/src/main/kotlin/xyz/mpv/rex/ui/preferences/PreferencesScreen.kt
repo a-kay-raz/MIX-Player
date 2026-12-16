@@ -253,14 +253,6 @@ object PreferencesScreen : Screen {
               badgeShape = badgeShape,
               items = listOf(
                 RexSettingsItem(
-                  icon = RexIcons.VideoLibrary,
-                  palette = SettingsPalettes.Indigo,
-                  title = { Text("Jellyfin") },
-                  description = { Text("External player sync") },
-                  showChevron = true,
-                  onClick = { backstack.add(xyz.mpv.rex.jellyfin.ui.JellyfinSettingsScreen) }
-                ),
-                RexSettingsItem(
                   icon = Icons.Outlined.CloudDownload,
                   palette = SettingsPalettes.Amber,
                   title = { Text("yt-dlp") },

@@ -205,17 +205,6 @@ class SearchablePreferenceTest {
     }
 
     @Test
-    fun `searching Jellyfin finds jellyfin integration preference`() {
-        val results = SearchablePreferences.search("Jellyfin", stringResolver)
-        assertFalse(results.isEmpty())
-
-        val first = results.first()
-        assertEquals("Jellyfin", first.title)
-        assertEquals(xyz.mpv.rex.jellyfin.ui.JellyfinSettingsScreen, first.screen)
-        assertEquals(0, first.targetIndex)
-    }
-
-    @Test
     fun `searching auto playlists finds Auto Playlists preference`() {
         val results = SearchablePreferences.search("Auto Playlists", stringResolver)
         assertFalse(results.isEmpty())

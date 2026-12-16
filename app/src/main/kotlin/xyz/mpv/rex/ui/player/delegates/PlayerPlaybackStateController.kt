@@ -33,7 +33,6 @@ class PlayerPlaybackStateController(
     val startPositionSeconds: String?,
     val resumePosition: Int?,
     val explicitPositionMs: Long?,
-    val jellyfinPositionMs: Int?,
     val resumeMode: ResumePlaybackMode,
     val autoResumeOnAsk: Boolean,
   )
@@ -159,7 +158,6 @@ class PlayerPlaybackStateController(
     mediaIdentifier: String,
     generation: Long,
     explicitPositionMs: Long?,
-    jellyfinPositionMs: Int?,
   ): PreparedPlaybackState {
     val resumeMode = activity.playerPreferences.resumePlaybackMode.get()
     val autoResumeOnAsk = activity.playerPreferences.autoResumeOnAsk.get()
@@ -205,7 +203,6 @@ class PlayerPlaybackStateController(
       startPositionSeconds = startPositionSeconds,
       resumePosition = resumePosition,
       explicitPositionMs = explicitPositionMs,
-      jellyfinPositionMs = jellyfinPositionMs,
       resumeMode = resumeMode,
       autoResumeOnAsk = autoResumeOnAsk,
     )
@@ -378,9 +375,6 @@ class PlayerPlaybackStateController(
   ) {
     if (preparedState != null) {
       if (preparedState.explicitPositionMs != null) {
-        preparedState.jellyfinPositionMs?.let {
-          xyz.mpv.rex.jellyfin.JellyfinExternalHelper.logSeekApplied(it)
-        }
         withContext(Dispatchers.Main) {
           activity.viewModel.clearResumePrompt()
         }

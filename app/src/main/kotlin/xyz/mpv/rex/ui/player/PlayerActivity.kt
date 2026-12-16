@@ -475,10 +475,8 @@ class PlayerActivity :
   internal val miniPlayerStateManager: MiniPlayerStateManager by inject()
   private val headlessPlaybackController: HeadlessPlaybackController by inject()
   private val thumbnailRepository: ThumbnailRepository by inject()
-  private val remoteClient: xyz.mpv.rex.jellyfin.remote.JellyfinRemoteClient by inject()
   internal val ytDlClient: xyz.mpv.rex.domain.ytdl.YtDlClient by inject()
   private val ytdlPreferences: xyz.mpv.rex.preferences.YtdlPreferences by inject()
-  internal var jellyfinExternalInfo: xyz.mpv.rex.jellyfin.JellyfinExternalHelper.ExternalInfo? = null
   private val uriThumbnailCache = android.util.LruCache<String, android.graphics.Bitmap>(32)
 
   /**
@@ -781,8 +779,6 @@ class PlayerActivity :
     viewModel.setMediaTitle(fileName)
     viewModel.setMediaIdentifier(mediaIdentifier)
 
-    jellyfinExternalInfo = xyz.mpv.rex.jellyfin.JellyfinExternalHelper.detect(intent)
-
     // Set HTTP headers (including referer) BEFORE playing the file
     setHttpHeadersFromExtras(intent.extras)
 
@@ -913,17 +909,11 @@ class PlayerActivity :
   internal fun isPlaybackLoadRequestCurrent(generation: Long): Boolean =
     playbackLoadGeneration.get() == generation
 
-  private fun getInitialIntentPosition(): Pair<Long?, Int?> {
-    if (!pendingIntentExtras) return null to null
-
-    val externalPositionMs = jellyfinExternalInfo?.positionMs
-    if (externalPositionMs != null) {
-      val positionMs = externalPositionMs.coerceAtLeast(0)
-      return positionMs.toLong() to positionMs
-    }
+  private fun getInitialIntentPosition(): Long? {
+    if (!pendingIntentExtras) return null
 
     val positionMs = intent.getIntExtra("position", POSITION_NOT_SET)
-    return positionMs.takeIf { it > POSITION_NOT_SET }?.toLong() to null
+    return positionMs.takeIf { it > POSITION_NOT_SET }?.toLong()
   }
 
   internal suspend fun loadMediaWithPlaybackState(
@@ -937,12 +927,11 @@ class PlayerActivity :
       .onFailure { Log.w(TAG, "Could not pause before preparing playback load", it) }
 
     val loadIdentifier = mediaIdentifier
-    val (explicitPositionMs, jellyfinPositionMs) = getInitialIntentPosition()
+    val explicitPositionMs = getInitialIntentPosition()
     val preparedState = playbackStateController.preparePlaybackState(
       mediaIdentifier = loadIdentifier,
       generation = generation,
       explicitPositionMs = explicitPositionMs,
-      jellyfinPositionMs = jellyfinPositionMs,
     )
 
     if (!isPlaybackLoadRequestCurrent(generation)) return
@@ -1368,8 +1357,6 @@ class PlayerActivity :
     Log.d(TAG, "PlayerActivity onDestroy")
     player.isExiting = true
     viewModel.playbackManager.cancelPendingJobs()
-    runCatching { remoteClient.onPlayerFinished() }
-
     runCatching {
       // Only stop the service if we're not doing manual background playback
       if ((isUserFinishing || isFinishing) && !isManualBackgroundPlayback) {
@@ -2438,7 +2425,7 @@ class PlayerActivity :
           return@launch
         }
 
-        // Skip fetching if title was provided in intent extras (e.g. from Jellyfin or other external launchers)
+        // Skip fetching if title was provided in intent extras (e.g. from external launchers)
         // This prevents overwriting the correct title with a generic filename from the URL (like "stream")
         if (intent.hasExtra("title") || intent.hasExtra("filename")) {
           Log.d(TAG, "Skipping title fetch because title was explicitly provided in intent: $fileName")

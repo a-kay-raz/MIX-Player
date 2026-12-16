@@ -2,7 +2,6 @@ package xyz.mpv.rex.ui.preferences
 
 import androidx.annotation.StringRes
 import xyz.mpv.rex.R
-import xyz.mpv.rex.jellyfin.ui.JellyfinSettingsScreen
 import xyz.mpv.rex.presentation.Screen
 
 /**
@@ -1409,14 +1408,6 @@ object SearchablePreferences {
             ))
 
             // Integrations preferences
-            add(SearchablePreference(
-                title = "Jellyfin",
-                summary = "External player sync",
-                keywords = listOf("jellyfin", "server", "sync", "stream", "media", "integration"),
-                category = "Integrations",
-                screen = JellyfinSettingsScreen,
-                targetIndex = 0,
-            ))
             add(SearchablePreference(
                 title = "yt-dlp",
                 summary = "Manage REX Ytdlp & extractor preferences",

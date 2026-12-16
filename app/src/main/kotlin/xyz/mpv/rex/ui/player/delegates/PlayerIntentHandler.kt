@@ -545,8 +545,6 @@ class PlayerIntentHandler(
     activity.mediaIdentifier = activity.getMediaIdentifier(intent, fileName)
     activity.viewModel.setMediaTitle(fileName)
     activity.viewModel.setMediaIdentifier(activity.mediaIdentifier)
-    activity.jellyfinExternalInfo = xyz.mpv.rex.jellyfin.JellyfinExternalHelper.detect(intent)
-
     // Synchronously set orientation for the new file before displaying activity
     applyInitialOrientationFromIntent(intent)
 
