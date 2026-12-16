@@ -6,11 +6,11 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import java.io.IOException
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -177,7 +177,14 @@ data class StremioStream(
   val isMagnet: Boolean
     get() = url?.trim()?.startsWith("magnet:", ignoreCase = true) == true
   val isTorrent: Boolean get() = isMagnet || (url.isNullOrBlank() && infoHash != null)
-  val isPlayable: Boolean get() = !url.isNullOrBlank() && !isMagnet
+  // Only http(s) may reach the player: file://, intent://, magnet: and
+  // other addon-supplied schemes are never playable streams.
+  val isPlayable: Boolean
+    get() {
+      val trimmed = url?.trim() ?: return false
+      return trimmed.startsWith("http://", true) ||
+        trimmed.startsWith("https://", true)
+    }
   val displayName: String
     get() = name?.takeIf { it.isNotBlank() } ?: addonName
   val displayTitle: String?
@@ -464,8 +471,14 @@ object StremioClient {
     // recomposes home and used to refetch every catalog over the network
     // (radio wakeup per catalog per back-press). Fresh-enough rows are
     // served locally; the manual Refresh button forces a refetch.
+    // Search URLs are unbounded keys, so they get their own small cache:
+    // typing must never evict the home catalogs from the main one.
+    val isSearch = "search" in extras
+    val cache = if (isSearch) searchCatalogCache else catalogCache
+    val cacheCap =
+      if (isSearch) MAX_SEARCH_CACHE_ENTRIES else MAX_CATALOG_CACHE_ENTRIES
     if (!forceRefresh) {
-      catalogCache[url]?.let { (items, fetchedAt) ->
+      synchronized(cache) { cache[url] }?.let { (items, fetchedAt) ->
         if (System.currentTimeMillis() - fetchedAt < CATALOG_CACHE_TTL_MS) {
           return items
         }
@@ -477,7 +490,7 @@ object StremioClient {
       throw e
     } catch (e: Exception) {
       // Transient addon failure: last good catalog beats an empty screen.
-      catalogCache[url]?.let { return it.first }
+      synchronized(cache) { cache[url] }?.let { return it.first }
       throw e
     }
     val metas = (root["metas"] as? JsonArray) ?: return emptyList()
@@ -487,25 +500,30 @@ object StremioClient {
     val items = metas.mapNotNull { element ->
       (element as? JsonObject)?.let { parseMetaPreview(it, addon) }
     }.distinctBy { "${it.type}|${it.id}" }
-    // Bounded: search/skip/genre URLs are unbounded keys. Evict a few
-    // old entries at the cap instead of clearing everything - clearing
-    // also threw away the home catalogs, so the next back-press
-    // refetched every row over the network.
-    if (!catalogCache.containsKey(url)) {
-      while (catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
-        val evict = catalogCache.keys.firstOrNull() ?: break
-        catalogCache.remove(evict)
+    // Bounded LRU (access-ordered): evict the least recently used entry
+    // at the cap instead of clearing everything - clearing also threw
+    // away the home catalogs, so the next back-press refetched every
+    // row over the network.
+    synchronized(cache) {
+      cache[url] = items to System.currentTimeMillis()
+      while (cache.size > cacheCap) {
+        val evict = cache.keys.firstOrNull() ?: break
+        cache.remove(evict)
       }
     }
-    catalogCache[url] = items to System.currentTimeMillis()
     return items
   }
 
   private const val MAX_CATALOG_CACHE_ENTRIES = 64
+  private const val MAX_SEARCH_CACHE_ENTRIES = 16
   private const val CATALOG_CACHE_TTL_MS = 10 * 60 * 1000L
 
+  // Access-ordered LinkedHashMaps guarded by synchronized(cache): the
+  // eldest key is the least recently used one.
   private val catalogCache =
-    ConcurrentHashMap<String, Pair<List<StremioMetaPreview>, Long>>()
+    LinkedHashMap<String, Pair<List<StremioMetaPreview>, Long>>(16, 0.75f, true)
+  private val searchCatalogCache =
+    LinkedHashMap<String, Pair<List<StremioMetaPreview>, Long>>(16, 0.75f, true)
 
   private fun parseMetaPreview(obj: JsonObject, addon: StremioAddon): StremioMetaPreview? {
     val id = obj.str("id") ?: return null
@@ -841,7 +859,17 @@ object StremioClient {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
   }
 
-  private val posterInFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+  // One in-flight load per URL, run in its own scope: a waiter being
+  // cancelled (card scrolled away) must not kill the load for the other
+  // waiters, and the load is cancelled only when its last waiter leaves.
+  private class PosterLoad {
+    val deferred = CompletableDeferred<Bitmap?>()
+    var job: Job? = null
+    var waiters = 0
+  }
+
+  private val posterInFlight = HashMap<String, PosterLoad>()
+  private val posterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   // Cap parallel poster download+decode: a home screen can ask for
   // dozens at once, and uncapped parallel decode is a CPU heat spike.
@@ -851,21 +879,45 @@ object StremioClient {
     posterCache.get(url)?.let { return it }
     // The same poster is often on screen in CW, Library, and a catalog row
     // at once; without dedupe each card downloaded and decoded it in
-    // parallel. First caller loads, the rest await the same result.
-    val mine = CompletableDeferred<Bitmap?>()
-    val existing = posterInFlight.putIfAbsent(url, mine)
-    if (existing != null) return existing.await()
-    try {
-      val bitmap = withContext(NonCancellable) {
-        posterSemaphore.withPermit { loadPosterUncached(url) }
+    // parallel. First caller starts the load, the rest await it.
+    val load = synchronized(posterInFlight) {
+      val existing = posterInFlight[url]
+      if (existing != null) {
+        existing.waiters++
+        existing
+      } else {
+        val created = PosterLoad()
+        created.waiters = 1
+        posterInFlight[url] = created
+        created.job = posterScope.launch {
+          try {
+            val bitmap = posterSemaphore.withPermit { loadPosterUncached(url) }
+            created.deferred.complete(bitmap)
+          } catch (e: CancellationException) {
+            // Last waiter left and cancelled the load: nobody is
+            // waiting on the result any more.
+            created.deferred.complete(null)
+          } catch (e: Exception) {
+            created.deferred.completeExceptionally(e)
+          } finally {
+            synchronized(posterInFlight) {
+              if (posterInFlight[url] === created) posterInFlight.remove(url)
+            }
+          }
+        }
+        created
       }
-      mine.complete(bitmap)
-      return bitmap
-    } catch (e: Exception) {
-      mine.completeExceptionally(e)
-      throw e
+    }
+    try {
+      return load.deferred.await()
     } finally {
-      posterInFlight.remove(url, mine)
+      synchronized(posterInFlight) {
+        load.waiters--
+        if (load.waiters <= 0 && !load.deferred.isCompleted) {
+          if (posterInFlight[url] === load) posterInFlight.remove(url)
+          load.job?.cancel()
+        }
+      }
     }
   }
 
@@ -874,31 +926,40 @@ object StremioClient {
     return withContext(Dispatchers.IO) {
       try {
         val request = Request.Builder().url(url).build()
-        http.newCall(request).execute().use { response ->
-          if (!response.isSuccessful) return@use null
-          val body = response.body ?: return@use null
-          // Streamed with a hard cap: one huge "poster" must not OOM.
-          if (body.contentLength() > MAX_POSTER_BYTES) return@use null
-          val bytes = readBytesCapped(body.byteStream(), MAX_POSTER_BYTES)
-            ?: return@use null
-          val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-          BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-          if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
-          var sample = 1
-          while (bounds.outWidth / (sample * 2) >= 360 && bounds.outHeight / (sample * 2) >= 360) {
-            sample *= 2
+        val call = http.newCall(request)
+        // Last waiter gone cancels the load job; that must reach the
+        // socket instead of downloading a poster nobody will show.
+        val cancellation = currentCoroutineContext()[Job]
+          ?.invokeOnCancellation { call.cancel() }
+        try {
+          call.execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body ?: return@use null
+            // Streamed with a hard cap: one huge "poster" must not OOM.
+            if (body.contentLength() > MAX_POSTER_BYTES) return@use null
+            val bytes = readBytesCapped(body.byteStream(), MAX_POSTER_BYTES)
+              ?: return@use null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 360 && bounds.outHeight / (sample * 2) >= 360) {
+              sample *= 2
+            }
+            // Extreme aspect ratios (wide banners) keep sample=1 above;
+            // cap the longest decoded side as well.
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample >
+              MAX_POSTER_DIMENSION
+            ) {
+              sample *= 2
+            }
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (bitmap != null) posterCache.put(url, bitmap)
+            bitmap
           }
-          // Extreme aspect ratios (wide banners) keep sample=1 above;
-          // cap the longest decoded side as well.
-          while (maxOf(bounds.outWidth, bounds.outHeight) / sample >
-            MAX_POSTER_DIMENSION
-          ) {
-            sample *= 2
-          }
-          val options = BitmapFactory.Options().apply { inSampleSize = sample }
-          val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-          if (bitmap != null) posterCache.put(url, bitmap)
-          bitmap
+        } finally {
+          cancellation?.dispose()
         }
       } catch (e: CancellationException) {
         throw e
@@ -959,22 +1020,36 @@ object StremioStore {
   @Volatile
   private var loaded = false
 
+  // A key stored with the wrong type (corrupt or from another build)
+  // makes getString/getBoolean throw ClassCastException; clear that one
+  // key and start it empty instead of crashing on every open.
+  private fun prefsString(
+    prefs: android.content.SharedPreferences,
+    key: String,
+  ): String? = try {
+    prefs.getString(key, null)
+  } catch (e: ClassCastException) {
+    prefs.edit().remove(key).apply()
+    null
+  }
+
   fun ensureLoaded(context: Context) {
     if (loaded) return
     synchronized(this) {
       if (loaded) return
+      try {
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      _recentSearches.value = prefs.getString(KEY_RECENT_SEARCHES, null)
+      _recentSearches.value = prefsString(prefs, KEY_RECENT_SEARCHES)
         ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
         ?.distinctBy { it.lowercase() }
         ?: emptyList()
-      _addonStatus.value = prefs.getString(KEY_ADDON_STATUS, null)
+      _addonStatus.value = prefsString(prefs, KEY_ADDON_STATUS)
         ?.lines()?.mapNotNull { line ->
           val parts = line.split("\t")
           if (parts.size != 3) null
           else parts[0] to ((parts[1] == "1") to (parts[2].toLongOrNull() ?: 0L))
         }?.toMap() ?: emptyMap()
-      val raw = prefs.getString(KEY_ADDONS, null)
+      val raw = prefsString(prefs, KEY_ADDONS)
       if (!raw.isNullOrBlank()) {
         try {
           val array = Json.parseToJsonElement(raw).jsonArray
@@ -999,7 +1074,12 @@ object StremioStore {
         }
       }
       seedCinemetaOnce(context.applicationContext, prefs)
-      loaded = true
+      } catch (e: Exception) {
+        // Corrupt prefs must never crash the tab on every open; what
+        // loaded so far stays, the rest starts empty.
+      } finally {
+        loaded = true
+      }
     }
   }
 
@@ -1014,7 +1094,13 @@ object StremioStore {
     context: Context,
     prefs: android.content.SharedPreferences,
   ) {
-    if (prefs.getBoolean(KEY_CINEMETA_SEEDED, false)) return
+    val seeded = try {
+      prefs.getBoolean(KEY_CINEMETA_SEEDED, false)
+    } catch (e: ClassCastException) {
+      prefs.edit().remove(KEY_CINEMETA_SEEDED).apply()
+      false
+    }
+    if (seeded) return
     prefs.edit().putBoolean(KEY_CINEMETA_SEEDED, true).apply()
     if (_addons.value.any { isBuiltIn(it) }) return
     val manifest = try {
@@ -1032,7 +1118,7 @@ object StremioStore {
         enabled = true,
       )
     ) + _addons.value
-    persist(context)
+    persist(context, _addons.value)
     CoroutineScope(Dispatchers.IO).launch {
       try {
         val (liveManifest, liveJson) = StremioClient.fetchManifest(CINEMETA_BASE_URL)
@@ -1045,7 +1131,7 @@ object StremioStore {
               manifestJson = liveJson,
             )
             _addons.value = current
-            persist(context)
+            persist(context, current)
           }
         }
       } catch (e: Exception) {
@@ -1073,9 +1159,9 @@ object StremioStore {
           {"name":"search"},{"name":"skip"}]}]}
     """
 
-  private fun persist(context: Context) {
+  private fun persist(context: Context, snapshot: List<StremioAddon>) {
     val array = buildJsonArray {
-      _addons.value.forEach { addon ->
+      snapshot.forEach { addon ->
         add(
           buildJsonObject {
             put("baseUrl", addon.baseUrl)
@@ -1101,7 +1187,7 @@ object StremioStore {
         current.add(addon)
       }
       _addons.value = current
-      persist(context)
+      persist(context, current)
     }
   }
 
@@ -1119,7 +1205,7 @@ object StremioStore {
       } else {
         current[index] = addon.copy(enabled = current[index].enabled)
         _addons.value = current
-        persist(context)
+        persist(context, current)
         true
       }
     }
@@ -1145,62 +1231,78 @@ object StremioStore {
           current[oldIndex] = addon.copy(enabled = current[oldIndex].enabled)
         }
         _addons.value = current
-        persist(context)
+        persist(context, current)
         true
       }
     }
 
   fun recordStatus(context: Context, baseUrl: String, ok: Boolean) {
-    _addonStatus.value = _addonStatus.value +
-      (baseUrl to (ok to System.currentTimeMillis()))
-    val raw = _addonStatus.value.entries.joinToString("\n") { (url, status) ->
-      "$url\t${if (status.first) 1 else 0}\t${status.second}"
+    synchronized(this) {
+      val updated = _addonStatus.value +
+        (baseUrl to (ok to System.currentTimeMillis()))
+      _addonStatus.value = updated
+      val raw = updated.entries.joinToString("\n") { (url, status) ->
+        "$url\t${if (status.first) 1 else 0}\t${status.second}"
+      }
+      context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit().putString(KEY_ADDON_STATUS, raw).apply()
     }
-    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .edit().putString(KEY_ADDON_STATUS, raw).apply()
   }
 
   fun setEnabled(context: Context, baseUrl: String, enabled: Boolean) {
-    _addons.value = _addons.value.map {
-      if (it.baseUrl == baseUrl) it.copy(enabled = enabled) else it
+    synchronized(this) {
+      val updated = _addons.value.map {
+        if (it.baseUrl == baseUrl) it.copy(enabled = enabled) else it
+      }
+      _addons.value = updated
+      persist(context, updated)
     }
-    persist(context)
   }
 
   fun remove(context: Context, baseUrl: String) {
-    _addons.value = _addons.value.filterNot { it.baseUrl == baseUrl }
-    persist(context)
+    synchronized(this) {
+      val updated = _addons.value.filterNot { it.baseUrl == baseUrl }
+      _addons.value = updated
+      persist(context, updated)
+    }
   }
 
   fun move(context: Context, baseUrl: String, direction: Int) {
-    val current = _addons.value.toMutableList()
-    val index = current.indexOfFirst { it.baseUrl == baseUrl }
-    val target = index + direction
-    if (index < 0 || target !in current.indices) return
-    val item = current.removeAt(index)
-    current.add(target, item)
-    _addons.value = current
-    persist(context)
+    synchronized(this) {
+      val current = _addons.value.toMutableList()
+      val index = current.indexOfFirst { it.baseUrl == baseUrl }
+      val target = index + direction
+      if (index < 0 || target !in current.indices) return
+      val item = current.removeAt(index)
+      current.add(target, item)
+      _addons.value = current
+      persist(context, current)
+    }
   }
 
   fun addRecentSearch(context: Context, query: String) {
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return
-    _recentSearches.value = (listOf(trimmed) +
-      _recentSearches.value.filterNot { it.equals(trimmed, ignoreCase = true) })
-      .take(MAX_RECENT_SEARCHES)
-    persistRecentSearches(context)
+    synchronized(this) {
+      val updated = (listOf(trimmed) +
+        _recentSearches.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+        .take(MAX_RECENT_SEARCHES)
+      _recentSearches.value = updated
+      persistRecentSearches(context, updated)
+    }
   }
 
   fun clearRecentSearches(context: Context) {
-    _recentSearches.value = emptyList()
-    persistRecentSearches(context)
+    synchronized(this) {
+      _recentSearches.value = emptyList()
+      persistRecentSearches(context, emptyList())
+    }
   }
 
-  private fun persistRecentSearches(context: Context) {
+  private fun persistRecentSearches(context: Context, snapshot: List<String>) {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit()
-      .putString(KEY_RECENT_SEARCHES, _recentSearches.value.joinToString("\n"))
+      .putString(KEY_RECENT_SEARCHES, snapshot.joinToString("\n"))
       .apply()
   }
 }
@@ -1208,6 +1310,26 @@ object StremioStore {
 /** Streams stay in addon order; playable HTTP streams always first. */
 fun sortStreams(streams: List<StremioStream>): List<StremioStream> =
   streams.sortedByDescending { it.isPlayable }
+
+// Compiled once: episodeMatch/qualityScore run per stream and the
+// search regexes per result, recompiling them each call was main-thread
+// work for no reason.
+private val EPISODE_RANGE_REGEX =
+  Regex("""(?i)\bS(\d{1,2})[\s._-]?E(\d{1,3})\s*[-~]\s*E?(\d{1,3})\b""")
+private val EPISODE_SINGLE_REGEX = Regex("""(?i)\bS(\d{1,2})[\s._-]?E(\d{1,3})\b""")
+private val EPISODE_CROSS_REGEX = Regex("""(?i)\b(\d{1,2})x(\d{1,3})\b""")
+private val SEASON_ONLY_REGEX =
+  Regex("""(?i)(?:\bS(\d{1,2})\b|\bseason[\s._-]?(\d{1,2})\b)""")
+private val EPISODE_ONLY_REGEX = Regex("""(?i)\bepisode[\s._-]?(\d{1,3})\b""")
+private val QUALITY_EXPLICIT_REGEX =
+  Regex("""(?i)\b(2160|1440|1080|720|576|480|360)\s?p\b""")
+private val QUALITY_BARE_REGEX = Regex("""(?i)\b(2160|1440|1080|720|576|480|360)\b""")
+private val QUALITY_4K_REGEX = Regex("""(?i)\b(4k|uhd)\b""")
+private val QUALITY_FHD_REGEX = Regex("""(?i)\bfhd\b""")
+private val QUALITY_HD_REGEX = Regex("""(?i)\bhd\b""")
+private val SEARCH_NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}\\p{M}\\u200C\\u200D]+")
+private val SEARCH_SPACES_REGEX = Regex("\\s+")
+private val SEARCH_YEAR_REGEX = Regex("\\d{4}")
 
 /** How a stream relates to the episode that was asked for. */
 internal enum class EpisodeMatch { MATCH, PACK, UNKNOWN, OTHER }
@@ -1236,13 +1358,11 @@ internal fun episodeMatch(
 ): Pair<EpisodeMatch, String?> {
   val text = listOf(stream.filename, stream.description, stream.title, stream.name)
     .filterNotNull().joinToString(" ")
-  val rangeRegex = Regex("""(?i)\bS(\d{1,2})[\s._-]?E(\d{1,3})\s*[-~]\s*E?(\d{1,3})\b""")
-  val singleRegex = Regex("""(?i)\bS(\d{1,2})[\s._-]?E(\d{1,3})\b""")
-  val crossRegex = Regex("""(?i)\b(\d{1,2})x(\d{1,3})\b""")
-  val ranges = rangeRegex.findAll(text).map {
+  val ranges = EPISODE_RANGE_REGEX.findAll(text).map {
     Triple(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt())
   }.toList()
-  val singles = (singleRegex.findAll(text) + crossRegex.findAll(text)).map {
+  val singles = (EPISODE_SINGLE_REGEX.findAll(text) +
+    EPISODE_CROSS_REGEX.findAll(text)).map {
     it.groupValues[1].toInt() to it.groupValues[2].toInt()
   }.toList()
   if (singles.any { it.first == season && it.second == episode }) {
@@ -1255,8 +1375,7 @@ internal fun episodeMatch(
     return EpisodeMatch.OTHER to null
   }
   // Season-only marker (S01, Season 1, Complete Season) = season pack.
-  val seasonRegex = Regex("""(?i)(?:\bS(\d{1,2})\b|\bseason[\s._-]?(\d{1,2})\b)""")
-  seasonRegex.find(text)?.let { match ->
+  SEASON_ONLY_REGEX.find(text)?.let { match ->
     val found = match.groupValues[1].toIntOrNull() ?: match.groupValues[2].toIntOrNull()
     if (found != null) {
       return if (found == season) {
@@ -1267,7 +1386,7 @@ internal fun episodeMatch(
     }
   }
   // Episode-only marker (Episode 2) with no season anywhere.
-  Regex("""(?i)\bepisode[\s._-]?(\d{1,3})\b""").find(text)?.let { match ->
+  EPISODE_ONLY_REGEX.find(text)?.let { match ->
     val found = match.groupValues[1].toInt()
     return if (found == episode) {
       EpisodeMatch.MATCH to "S${season}E$episode"
@@ -1287,19 +1406,17 @@ internal fun episodeMatch(
 internal fun qualityScore(stream: StremioStream): Int {
   val fields = listOf(stream.filename, stream.description, stream.title, stream.name)
     .filterNotNull()
-  val explicit = Regex("""(?i)\b(2160|1440|1080|720|576|480|360)\s?p\b""")
   for (field in fields) {
-    explicit.find(field)?.let { return it.groupValues[1].toInt() }
+    QUALITY_EXPLICIT_REGEX.find(field)?.let { return it.groupValues[1].toInt() }
   }
-  val bare = Regex("""(?i)\b(2160|1440|1080|720|576|480|360)\b""")
   for (field in fields) {
-    bare.find(field)?.let { return it.groupValues[1].toInt() }
+    QUALITY_BARE_REGEX.find(field)?.let { return it.groupValues[1].toInt() }
   }
   val text = fields.joinToString(" ")
   return when {
-    Regex("""(?i)\b(4k|uhd)\b""").containsMatchIn(text) -> 2160
-    Regex("""(?i)\bfhd\b""").containsMatchIn(text) -> 1080
-    Regex("""(?i)\bhd\b""").containsMatchIn(text) -> 720
+    QUALITY_4K_REGEX.containsMatchIn(text) -> 2160
+    QUALITY_FHD_REGEX.containsMatchIn(text) -> 1080
+    QUALITY_HD_REGEX.containsMatchIn(text) -> 720
     else -> 0
   }
 }
@@ -1336,9 +1453,9 @@ private fun normalizeSearchText(text: String): String {
     // other non-Latin titles/queries must survive normalization.
     // Marks (\p{M}) stay because Indic vowel signs are marks; dropping
     // them would split every word. ZWJ/ZWNJ keep conjuncts intact.
-    .replace(Regex("[^\\p{L}\\p{N}\\p{M}\\u200C\\u200D]+"), " ")
+    .replace(SEARCH_NON_WORD_REGEX, " ")
     .trim()
-    .replace(Regex("\\s+"), " ")
+    .replace(SEARCH_SPACES_REGEX, " ")
 }
 
 private fun searchTokens(text: String): List<String> =
@@ -1393,7 +1510,7 @@ fun searchRelevance(preview: StremioMetaPreview, query: String): Int {
   if (title.contains(" $normalizedQuery ") || title.endsWith(" $normalizedQuery")) return 80
   val queryTokens = searchTokens(query)
   val titleTokens = searchTokens(preview.name)
-  val year = preview.releaseInfo?.let { Regex("\\d{4}").find(it)?.value }
+  val year = preview.releaseInfo?.let { SEARCH_YEAR_REGEX.find(it)?.value }
   val matched = queryTokens.count { queryToken ->
     titleTokens.any { tokenMatches(queryToken, it) } ||
       (year != null && queryToken == year)
@@ -1411,7 +1528,7 @@ fun searchRelevance(preview: StremioMetaPreview, query: String): Int {
 }
 
 private fun previewYear(preview: StremioMetaPreview): String? =
-  preview.releaseInfo?.let { Regex("\\d{4}").find(it)?.value }
+  preview.releaseInfo?.let { SEARCH_YEAR_REGEX.find(it)?.value }
 
 private fun previewQuality(preview: StremioMetaPreview): Int =
   (if (!preview.poster.isNullOrBlank()) 2 else 0) +

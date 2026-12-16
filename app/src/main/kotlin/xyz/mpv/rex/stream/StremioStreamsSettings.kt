@@ -188,11 +188,24 @@ internal fun StreamStreams(
     else -> {
       var addonFilter by remember(type, id) { mutableStateOf<String?>(null) }
       var qualityFilter by remember(type, id) { mutableStateOf<Int?>(null) }
+      // Match/quality/last-used computed once per stream list, not again
+      // in every filter, sort comparison and row recomposition.
+      val matchByStream = remember(current, episode) {
+        current.associateWith { matchOf(it) }
+      }
+      val qualityByStream = remember(current) {
+        current.associateWith { qualityScore(it) }
+      }
+      val lastUsedByStream = remember(current, lastUsed) {
+        current.associateWith { isLastUsedStream(it, lastUsed) }
+      }
       // Mismatch links never show: only this episode's links, season
       // packs and unmarked links stay.
-      val visible = remember(current, episode) {
+      val visible = remember(current, episode, matchByStream) {
         if (episode == null) current
-        else current.filter { matchOf(it).first != EpisodeMatch.OTHER }
+        else current.filter {
+          (matchByStream[it]?.first ?: EpisodeMatch.UNKNOWN) != EpisodeMatch.OTHER
+        }
       }
 
       // Addons that actually returned visible streams, in the user's
@@ -224,25 +237,28 @@ internal fun StreamStreams(
         } else {
           name
         }
-      val qualities = remember(visible) {
-        visible.map { qualityScore(it) }.distinct().sortedDescending()
+      val qualities = remember(visible, qualityByStream) {
+        visible.map { qualityByStream[it] ?: 0 }.distinct().sortedDescending()
       }
-      val filtered = remember(visible, addonFilter, qualityFilter) {
+      val filtered = remember(visible, addonFilter, qualityFilter, qualityByStream) {
         visible.filter { stream ->
           (addonFilter == null || stream.addonBaseUrl == addonFilter) &&
-            (qualityFilter == null || qualityScore(stream) == qualityFilter)
+            (qualityFilter == null || (qualityByStream[stream] ?: 0) == qualityFilter)
         }
       }
       // All view groups by addon, streams in addon order inside each group.
-      val groups = remember(filtered, addonCounts, episode, lastUsed) {
+      val groups = remember(
+        filtered, addonCounts, matchByStream, lastUsedByStream,
+      ) {
         val byAddon = filtered.groupBy { it.addonBaseUrl }
         addonCounts
           .filter { byAddon.containsKey(it.first) }
           .map { (baseUrl, name, _) ->
             Triple(baseUrl, name, sortStreams(byAddon.getValue(baseUrl))
               .sortedWith(
-                compareBy<StremioStream> { matchOf(it).first.ordinal }
-                  .thenBy { if (isLastUsedStream(it, lastUsed)) 0 else 1 }
+                compareBy<StremioStream> {
+                  (matchByStream[it]?.first ?: EpisodeMatch.UNKNOWN).ordinal
+                }.thenBy { if (lastUsedByStream[it] == true) 0 else 1 }
               ))
           }
       }
@@ -389,8 +405,8 @@ internal fun StreamStreams(
               }) { _, stream ->
                 StreamRow(
                   stream = stream,
-                  episodeBadge = matchOf(stream).second,
-                  isLastUsed = isLastUsedStream(stream, lastUsed),
+                  episodeBadge = matchByStream[stream]?.second,
+                  isLastUsed = lastUsedByStream[stream] == true,
                   onClick = {
                     when {
                       stream.isPlayable -> {
@@ -538,7 +554,15 @@ internal suspend fun playStream(
   preview: StremioMetaPreview? = null,
   episodeLabel: String? = null,
 ) {
-  val url = stream.url ?: return
+  // Only http(s) reaches the player, whatever the addon (or an old
+  // remembered link) carries: file://, intent://, magnet: never launch.
+  val url = stream.url?.trim()?.takeIf {
+    it.startsWith("http://", true) || it.startsWith("https://", true)
+  }
+  if (url == null) {
+    Toast.makeText(context, "This stream cannot be played", Toast.LENGTH_LONG).show()
+    return
+  }
   val subtitleAddons = addons.filter { it.manifest.hasResource("subtitles", type, id) }
   val subtitles = if (subtitleAddons.isEmpty()) {
     emptyList()
@@ -551,23 +575,30 @@ internal suspend fun playStream(
   }
 
   StreamLibraryStore.ensureLoaded(context)
-  // Remember this exact link for the title/episode so reopening it
-  // resumes the same link at the saved position.
-  StreamLibraryStore.recordLastUsed(context, type, id, stream)
-  val orderedSubtitles = orderSubtitles(subtitles, StreamLibraryStore.subtitleLanguage.value)
-  if (preview != null) {
-    StreamLibraryStore.recordPlayed(
-      context,
-      preview.toContinueItem(
-        videoId = id,
-        title = title,
-        episodeLabel = episodeLabel,
-        streamUrl = url,
-        streamName = stream.displayName,
-        requestHeaders = stream.requestHeaders,
-      ),
-    )
-  }
+  // Preferred language first, then capped: a hostile or broken addon
+  // returning thousands of subtitles must not bloat the intent.
+  val orderedSubtitles = orderSubtitles(
+    subtitles.filter {
+      it.url.startsWith("http://", true) || it.url.startsWith("https://", true)
+    },
+    StreamLibraryStore.subtitleLanguage.value,
+  ).distinctBy { it.url }.take(50)
+  // Headers capped the same way: at most 20 entries, trimmed, no
+  // control characters, overlong keys/values cut.
+  val cappedHeaders = stream.requestHeaders.entries
+    .mapNotNull { (key, value) ->
+      val cleanKey = key.trim().take(256)
+      val cleanValue = value.trim()
+        .replace("\r", "").replace("\n", "").take(4096)
+      if (cleanKey.isEmpty() || cleanKey.any { it.isWhitespace() || it == ':' }) {
+        null
+      } else {
+        cleanKey to cleanValue
+      }
+    }
+    .distinctBy { it.first.lowercase() }
+    .take(20)
+    .toMap()
 
   val uri = Uri.parse(url)
   val intent = Intent(Intent.ACTION_VIEW, uri)
@@ -578,14 +609,14 @@ internal suspend fun playStream(
   intent.putExtra("stream_identity", streamIdentity(type, id))
   intent.putExtra("title", title)
   (preview?.background ?: preview?.poster)?.let { intent.putExtra("poster_url", it) }
-  if (stream.requestHeaders.isNotEmpty()) {
-    val flattened = stream.requestHeaders.entries
+  if (cappedHeaders.isNotEmpty()) {
+    val flattened = cappedHeaders.entries
       .flatMap { listOf(it.key, it.value) }
       .toTypedArray()
     intent.putExtra("headers", flattened)
   }
   if (orderedSubtitles.isNotEmpty()) {
-    val subUris = orderedSubtitles.map { Uri.parse(it.url) }.distinct().toTypedArray()
+    val subUris = orderedSubtitles.map { Uri.parse(it.url) }.toTypedArray()
     intent.putExtra("subs", subUris)
     // When the user picked a subtitle language and a matching sub
     // actually exists, enable it explicitly: "auto" subs race the
@@ -603,7 +634,41 @@ internal suspend fun playStream(
   if (context !is Activity) {
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
   }
-  context.startActivity(intent)
+  try {
+    context.startActivity(intent)
+  } catch (e: Exception) {
+    // Nothing was recorded yet, so a failed launch leaves no phantom
+    // Continue Watching / last-used entry behind.
+    Toast.makeText(
+      context,
+      "Could not start playback: ${e.message ?: "unknown error"}",
+      Toast.LENGTH_LONG,
+    ).show()
+    return
+  }
+  // Launch succeeded: now remember this exact link for the
+  // title/episode so reopening it resumes the same link at the saved
+  // position, and put the title in Continue Watching.
+  try {
+    StreamLibraryStore.recordLastUsed(
+      context, type, id, stream.copy(url = url, requestHeaders = cappedHeaders),
+    )
+    if (preview != null) {
+      StreamLibraryStore.recordPlayed(
+        context,
+        preview.toContinueItem(
+          videoId = id,
+          title = title,
+          episodeLabel = episodeLabel,
+          streamUrl = url,
+          streamName = stream.displayName,
+          requestHeaders = cappedHeaders,
+        ),
+      )
+    }
+  } catch (e: Exception) {
+    // Playback already started; a store failure must not crash it.
+  }
 }
 
 // ------------------------------------------------------------------ settings
@@ -619,12 +684,20 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var refreshing by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
   val lastStreamError = remember {
-    context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
-      .getString("last_stream_error", null)
+    try {
+      context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
+        .getString("last_stream_error", null)
+    } catch (e: ClassCastException) {
+      null
+    }
   }
   val lastStreamEvent = remember {
-    context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
-      .getString("last_stream_event", null)
+    try {
+      context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
+        .getString("last_stream_event", null)
+    } catch (e: ClassCastException) {
+      null
+    }
   }
 
   fun addAddon() {

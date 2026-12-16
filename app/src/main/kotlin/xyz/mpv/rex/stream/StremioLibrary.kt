@@ -149,7 +149,7 @@ fun formatResumePosition(seconds: Int): String {
 fun ContinueWatchingItem.toPreview(): StremioMetaPreview = StremioMetaPreview(
   id = metaId,
   type = type,
-  name = title.replace(Regex(" S\\d+E\\d+.*$"), "").ifBlank { title },
+  name = title.replace(EPISODE_SUFFIX_REGEX, "").ifBlank { title },
   poster = poster,
   background = background,
   logo = null,
@@ -160,6 +160,9 @@ fun ContinueWatchingItem.toPreview(): StremioMetaPreview = StremioMetaPreview(
   addonBaseUrl = addonBaseUrl,
   addonName = addonName,
 )
+
+private val EPISODE_SUFFIX_REGEX = Regex(" S\\d+E\\d+.*$")
+private val LANGUAGE_TOKEN_REGEX = Regex("[^\\p{L}]+")
 
 /** Subtitle languages offered in StreaM settings (code to display name). */
 val SUBTITLE_LANGUAGES: List<Pair<String, String>> = listOf(
@@ -215,7 +218,7 @@ fun subtitleMatchesLanguage(lang: String?, preferredCode: String): Boolean {
   if (preferredCode.isBlank() || lang.isNullOrBlank()) return false
   val aliases = LANGUAGE_ALIASES[preferredCode] ?: setOf(preferredCode)
   val tokens = lang.lowercase(java.util.Locale.ROOT)
-    .split(Regex("[^\\p{L}]+"))
+    .split(LANGUAGE_TOKEN_REGEX)
     .filter { it.isNotEmpty() }
   return tokens.any { it in aliases }
 }
@@ -284,19 +287,41 @@ object StreamLibraryStore {
 
   fun watchedKey(type: String, id: String): String = "$type|$id"
 
+  // A key stored with the wrong type makes getString/getStringSet throw
+  // ClassCastException; clear that one key and start it empty instead
+  // of crashing on every open.
+  private fun prefsString(
+    prefs: android.content.SharedPreferences,
+    key: String,
+  ): String? = try {
+    prefs.getString(key, null)
+  } catch (e: ClassCastException) {
+    prefs.edit().remove(key).apply()
+    null
+  }
+
+  private fun prefsStringSet(
+    prefs: android.content.SharedPreferences,
+    key: String,
+  ): Set<String> = try {
+    prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+  } catch (e: ClassCastException) {
+    prefs.edit().remove(key).apply()
+    emptySet()
+  }
+
   fun ensureLoaded(context: Context) {
     if (loaded) return
     synchronized(this) {
       if (loaded) return
+      try {
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      _subtitleLanguage.value = prefs.getString(KEY_SUBTITLE_LANG, "") ?: ""
-      _watched.value = prefs.getStringSet(KEY_WATCHED, emptySet())?.toSet() ?: emptySet()
-      manualUnwatched =
-        prefs.getStringSet(KEY_MANUAL_UNWATCHED, emptySet())?.toSet() ?: emptySet()
-      _hiddenCatalogs.value =
-        prefs.getStringSet(KEY_HIDDEN_CATALOGS, emptySet())?.toSet() ?: emptySet()
-      _continueWatching.value = parseContinue(prefs.getString(KEY_CONTINUE, null))
-      _lastUsedStreams.value = parseLastUsed(prefs.getString(KEY_LAST_USED, null))
+      _subtitleLanguage.value = prefsString(prefs, KEY_SUBTITLE_LANG) ?: ""
+      _watched.value = prefsStringSet(prefs, KEY_WATCHED)
+      manualUnwatched = prefsStringSet(prefs, KEY_MANUAL_UNWATCHED)
+      _hiddenCatalogs.value = prefsStringSet(prefs, KEY_HIDDEN_CATALOGS)
+      _continueWatching.value = parseContinue(prefsString(prefs, KEY_CONTINUE))
+      _lastUsedStreams.value = parseLastUsed(prefsString(prefs, KEY_LAST_USED))
       // Titles played before last-used links were stored separately only
       // have their link on the Continue Watching entry; adopt those so
       // resume works immediately after updating.
@@ -311,13 +336,18 @@ object StreamLibraryStore {
         )
       }
       if (adopted.isNotEmpty()) {
-        _lastUsedStreams.value = _lastUsedStreams.value + adopted
-        persistLastUsed(context)
+        val updated = _lastUsedStreams.value + adopted
+        _lastUsedStreams.value = updated
+        persistLastUsed(context, updated)
       }
-      removedContinueKeys =
-        prefs.getStringSet(KEY_REMOVED_CONTINUE, emptySet())?.toSet() ?: emptySet()
-      _library.value = parseLibrary(prefs.getString(KEY_LIBRARY, null))
-      loaded = true
+      removedContinueKeys = prefsStringSet(prefs, KEY_REMOVED_CONTINUE)
+      _library.value = parseLibrary(prefsString(prefs, KEY_LIBRARY))
+      } catch (e: Exception) {
+        // Corrupt prefs must never crash the tab on every open; what
+        // loaded so far stays, the rest starts empty.
+      } finally {
+        loaded = true
+      }
     }
   }
 
@@ -328,23 +358,31 @@ object StreamLibraryStore {
 
   fun recordPlayed(context: Context, item: ContinueWatchingItem) {
     ensureLoaded(context)
-    if (item.key in removedContinueKeys) {
-      removedContinueKeys = removedContinueKeys - item.key
-      prefs(context).edit().putStringSet(KEY_REMOVED_CONTINUE, removedContinueKeys).apply()
+    synchronized(this) {
+      if (item.key in removedContinueKeys) {
+        removedContinueKeys = removedContinueKeys - item.key
+        prefs(context).edit()
+          .putStringSet(KEY_REMOVED_CONTINUE, removedContinueKeys).apply()
+      }
+      val updated = (listOf(item) +
+        _continueWatching.value.filterNot { it.key == item.key })
+        .sortedByDescending { it.updatedAt }
+        .take(MAX_CONTINUE)
+      _continueWatching.value = updated
+      persistContinue(context, updated)
     }
-    _continueWatching.value = (listOf(item) +
-      _continueWatching.value.filterNot { it.key == item.key })
-      .sortedByDescending { it.updatedAt }
-      .take(MAX_CONTINUE)
-    persistContinue(context)
   }
 
   fun removeContinue(context: Context, item: ContinueWatchingItem) {
     ensureLoaded(context)
-    _continueWatching.value = _continueWatching.value.filterNot { it.key == item.key }
-    removedContinueKeys = removedContinueKeys + item.key
-    prefs(context).edit().putStringSet(KEY_REMOVED_CONTINUE, removedContinueKeys).apply()
-    persistContinue(context)
+    synchronized(this) {
+      val updated = _continueWatching.value.filterNot { it.key == item.key }
+      _continueWatching.value = updated
+      removedContinueKeys = removedContinueKeys + item.key
+      prefs(context).edit()
+        .putStringSet(KEY_REMOVED_CONTINUE, removedContinueKeys).apply()
+      persistContinue(context, updated)
+    }
   }
 
   /**
@@ -354,20 +392,26 @@ object StreamLibraryStore {
    */
   fun backfillContinue(context: Context, items: List<ContinueWatchingItem>) {
     ensureLoaded(context)
-    val existing = _continueWatching.value.map { it.key }.toSet()
-    val fresh = items
-      .filterNot { it.key in existing || it.key in removedContinueKeys }
-      .distinctBy { it.key }
-    if (fresh.isEmpty()) return
-    _continueWatching.value = (_continueWatching.value + fresh)
-      .sortedByDescending { it.updatedAt }
-      .take(MAX_CONTINUE)
-    persistContinue(context)
+    synchronized(this) {
+      val existing = _continueWatching.value.map { it.key }.toSet()
+      val fresh = items
+        .filterNot { it.key in existing || it.key in removedContinueKeys }
+        .distinctBy { it.key }
+      if (fresh.isEmpty()) return
+      val updated = (_continueWatching.value + fresh)
+        .sortedByDescending { it.updatedAt }
+        .take(MAX_CONTINUE)
+      _continueWatching.value = updated
+      persistContinue(context, updated)
+    }
   }
 
-  private fun persistContinue(context: Context) {
+  private fun persistContinue(
+    context: Context,
+    snapshot: List<ContinueWatchingItem>,
+  ) {
     val array = buildJsonArray {
-      _continueWatching.value.forEach { item ->
+      snapshot.forEach { item ->
         add(
           buildJsonObject {
             put("metaId", item.metaId)
@@ -444,17 +488,22 @@ object StreamLibraryStore {
       videoSizeBytes = stream.videoSizeBytes,
       updatedAt = System.currentTimeMillis(),
     )
-    val updated = (_lastUsedStreams.value + (lastUsedKey(type, videoId) to entry))
-      .entries.sortedByDescending { it.value.updatedAt }
-      .take(MAX_LAST_USED)
-      .associate { it.key to it.value }
-    _lastUsedStreams.value = updated
-    persistLastUsed(context)
+    synchronized(this) {
+      val updated = (_lastUsedStreams.value + (lastUsedKey(type, videoId) to entry))
+        .entries.sortedByDescending { it.value.updatedAt }
+        .take(MAX_LAST_USED)
+        .associate { it.key to it.value }
+      _lastUsedStreams.value = updated
+      persistLastUsed(context, updated)
+    }
   }
 
-  private fun persistLastUsed(context: Context) {
+  private fun persistLastUsed(
+    context: Context,
+    snapshot: Map<String, LastUsedStream>,
+  ) {
     val array = buildJsonArray {
-      _lastUsedStreams.value.forEach { (key, last) ->
+      snapshot.forEach { (key, last) ->
         add(
           buildJsonObject {
             put("key", key)
@@ -515,25 +564,35 @@ object StreamLibraryStore {
 
   fun toggleLibrary(context: Context, preview: StremioMetaPreview): Boolean {
     ensureLoaded(context)
-    val exists = isInLibrary(preview)
-    _library.value = if (exists) {
-      _library.value.filterNot { it.type == preview.type && it.id == preview.id }
-    } else {
-      listOf(preview) + _library.value
+    synchronized(this) {
+      val exists = isInLibrary(preview)
+      val updated = if (exists) {
+        _library.value.filterNot { it.type == preview.type && it.id == preview.id }
+      } else {
+        listOf(preview) + _library.value
+      }
+      _library.value = updated
+      persistLibrary(context, updated)
+      return !exists
     }
-    persistLibrary(context)
-    return !exists
   }
 
   fun removeFromLibrary(context: Context, preview: StremioMetaPreview) {
-    _library.value =
-      _library.value.filterNot { it.type == preview.type && it.id == preview.id }
-    persistLibrary(context)
+    ensureLoaded(context)
+    synchronized(this) {
+      val updated =
+        _library.value.filterNot { it.type == preview.type && it.id == preview.id }
+      _library.value = updated
+      persistLibrary(context, updated)
+    }
   }
 
-  private fun persistLibrary(context: Context) {
+  private fun persistLibrary(
+    context: Context,
+    snapshot: List<StremioMetaPreview>,
+  ) {
     val array = buildJsonArray {
-      _library.value.forEach { preview ->
+      snapshot.forEach { preview ->
         add(
           buildJsonObject {
             put("id", preview.id)
@@ -600,18 +659,22 @@ object StreamLibraryStore {
     manual: Boolean = true,
   ) {
     ensureLoaded(context)
-    val key = watchedKey(type, id)
-    if (!manual && watched && key in manualUnwatched) return
-    if (manual) {
-      val updated = if (watched) manualUnwatched - key else manualUnwatched + key
-      if (updated != manualUnwatched) {
-        manualUnwatched = updated
-        prefs(context).edit()
-          .putStringSet(KEY_MANUAL_UNWATCHED, manualUnwatched).apply()
+    synchronized(this) {
+      val key = watchedKey(type, id)
+      if (!manual && watched && key in manualUnwatched) return
+      if (manual) {
+        val updated = if (watched) manualUnwatched - key else manualUnwatched + key
+        if (updated != manualUnwatched) {
+          manualUnwatched = updated
+          prefs(context).edit()
+            .putStringSet(KEY_MANUAL_UNWATCHED, updated).apply()
+        }
       }
+      val updatedWatched =
+        if (watched) _watched.value + key else _watched.value - key
+      _watched.value = updatedWatched
+      prefs(context).edit().putStringSet(KEY_WATCHED, updatedWatched).apply()
     }
-    _watched.value = if (watched) _watched.value + key else _watched.value - key
-    prefs(context).edit().putStringSet(KEY_WATCHED, _watched.value).apply()
   }
 
   // ---------------------------------------------------------- catalogs + subtitles
@@ -626,16 +689,21 @@ object StreamLibraryStore {
     hidden: Boolean,
   ) {
     ensureLoaded(context)
-    val key = catalogKey(addonBaseUrl, catalog)
-    _hiddenCatalogs.value =
-      if (hidden) _hiddenCatalogs.value + key else _hiddenCatalogs.value - key
-    prefs(context).edit().putStringSet(KEY_HIDDEN_CATALOGS, _hiddenCatalogs.value).apply()
+    synchronized(this) {
+      val key = catalogKey(addonBaseUrl, catalog)
+      val updated =
+        if (hidden) _hiddenCatalogs.value + key else _hiddenCatalogs.value - key
+      _hiddenCatalogs.value = updated
+      prefs(context).edit().putStringSet(KEY_HIDDEN_CATALOGS, updated).apply()
+    }
   }
 
   fun setSubtitleLanguage(context: Context, code: String) {
     ensureLoaded(context)
-    _subtitleLanguage.value = code
-    prefs(context).edit().putString(KEY_SUBTITLE_LANG, code).apply()
+    synchronized(this) {
+      _subtitleLanguage.value = code
+      prefs(context).edit().putString(KEY_SUBTITLE_LANG, code).apply()
+    }
   }
 }
 

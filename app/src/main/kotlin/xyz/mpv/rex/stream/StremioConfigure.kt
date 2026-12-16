@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -151,8 +152,10 @@ internal fun StreamConfigure(addon: StremioAddon, onDone: () -> Unit) {
                   ) {
                     return false
                   }
-                  // Other schemes (market://, intent://, ...) leave the app.
-                  openExternal(context, link)
+                  // Allowlist only: stremio:// install links were
+                  // handled above; every other scheme (market://,
+                  // intent://, file://, ...) from the page is blocked
+                  // instead of being handed to the system.
                   return true
                 }
 
@@ -175,6 +178,19 @@ internal fun StreamConfigure(addon: StremioAddon, onDone: () -> Unit) {
                     loadError = "Could not load $configureUrl " +
                       "(${error.description}). Check your connection, retry, " +
                       "or open the page in your browser."
+                  }
+                }
+
+                override fun onReceivedHttpError(
+                  view: WebView,
+                  request: WebResourceRequest,
+                  errorResponse: WebResourceResponse,
+                ) {
+                  if (request.isForMainFrame && errorResponse.statusCode >= 400) {
+                    loading = false
+                    loadError = "Could not load $configureUrl " +
+                      "(HTTP ${errorResponse.statusCode}). Check your " +
+                      "connection, retry, or open the page in your browser."
                   }
                 }
               }
@@ -209,9 +225,11 @@ internal fun StreamConfigure(addon: StremioAddon, onDone: () -> Unit) {
         if (loadError != null) {
           Button(
             onClick = {
+              webView?.stopLoading()
+              webView?.destroy()
+              webView = null
               loadError = null
               loading = true
-              webView?.loadUrl(configureUrl)
             },
             modifier = Modifier.weight(1f).height(52.dp),
             shape = MaterialTheme.shapes.large,

@@ -88,12 +88,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
@@ -337,6 +341,11 @@ fun StreamTabContent() {
 
   val stack = remember { mutableStateListOf<StreamRoute>(StreamRoute.Home) }
   val route = stack.last()
+  // Double-tap guard: pushing the route already on top is a no-op, so a
+  // fast double tap never stacks the same page twice.
+  fun push(next: StreamRoute) {
+    if (stack.lastOrNull() != next) stack.add(next)
+  }
   var refreshTick by remember { mutableIntStateOf(0) }
 
   BackHandler(enabled = stack.size > 1) { stack.removeAt(stack.lastIndex) }
@@ -381,7 +390,7 @@ fun StreamTabContent() {
         onCancelSelection = { },
         onSortClick = null,
         onSearchClick = if (route is StreamRoute.Home && addons.any { it.enabled }) {
-          { stack.add(StreamRoute.Search) }
+          { push(StreamRoute.Search) }
         } else {
           null
         },
@@ -407,7 +416,7 @@ fun StreamTabContent() {
             }
           }
           if (route !is StreamRoute.Settings && route !is StreamRoute.Configure) {
-            IconButton(onClick = { stack.add(StreamRoute.Settings) }) {
+            IconButton(onClick = { push(StreamRoute.Settings) }) {
               // Profile-style avatar instead of a gear: red circle, white S.
               Box(
                 modifier = Modifier
@@ -451,12 +460,12 @@ fun StreamTabContent() {
             addons = addons,
             refreshTick = refreshTick,
             onOpenCatalog = { addon, catalog ->
-              stack.add(StreamRoute.CatalogAll(addon.baseUrl, catalog.type, catalog.id))
+              push(StreamRoute.CatalogAll(addon.baseUrl, catalog.type, catalog.id))
             },
-            onOpenDetails = { stack.add(StreamRoute.Details(it)) },
-            onOpenSettings = { stack.add(StreamRoute.Settings) },
+            onOpenDetails = { push(StreamRoute.Details(it)) },
+            onOpenSettings = { push(StreamRoute.Settings) },
             onOpenStreams = { item ->
-              stack.add(
+              push(
                 StreamRoute.Streams(
                   item.type, item.videoId, item.title, item.toPreview(), item.episodeLabel,
                 ),
@@ -465,11 +474,11 @@ fun StreamTabContent() {
           )
           is StreamRoute.Search -> StreamSearch(
             addons = addons.filter { it.enabled },
-            onOpenDetails = { stack.add(StreamRoute.Details(it)) },
+            onOpenDetails = { push(StreamRoute.Details(it)) },
           )
           is StreamRoute.Settings -> StreamSettings(
             addons = addons,
-            onConfigure = { stack.add(StreamRoute.Configure(it.baseUrl)) },
+            onConfigure = { push(StreamRoute.Configure(it.baseUrl)) },
           )
           is StreamRoute.Configure -> {
             val addon = addons.firstOrNull { it.baseUrl == route.addonBaseUrl }
@@ -500,7 +509,7 @@ fun StreamTabContent() {
               StreamCatalogAll(
                 addon = addon,
                 catalog = catalog,
-                onOpenDetails = { stack.add(StreamRoute.Details(it)) },
+                onOpenDetails = { push(StreamRoute.Details(it)) },
               )
             }
           }
@@ -508,7 +517,7 @@ fun StreamTabContent() {
             preview = route.preview,
             addons = addons.filter { it.enabled },
             onOpenStreams = { type, id, streamTitle, preview, episodeLabel ->
-              stack.add(StreamRoute.Streams(type, id, streamTitle, preview, episodeLabel))
+              push(StreamRoute.Streams(type, id, streamTitle, preview, episodeLabel))
             },
           )
           is StreamRoute.Streams -> StreamStreams(
@@ -557,6 +566,7 @@ private fun StreamHome(
     playbackStates.associateBy { it.mediaTitle }
   }
   val watchedKeys by StreamLibraryStore.watched.collectAsState()
+  var starting by remember { mutableStateOf(false) }
   // Everything played in StreaM belongs in Continue Watching: recover
   // titles that only exist in history (played before this row existed,
   // or auto-removed when finished by older builds) from their saved
@@ -784,21 +794,28 @@ private fun StreamHome(
                   val url = lastUsed?.url ?: item.streamUrl
                   if (url.isNullOrBlank()) {
                     onOpenStreams(item)
-                  } else {
+                  } else if (!starting) {
+                    // Double-tap guard: subtitle fetch can take seconds,
+                    // a second tap must not launch the player twice.
+                    starting = true
                     scope.launch {
-                      playStream(
-                        context,
-                        lastUsed?.toStream() ?: StremioStream(
-                          url = url, ytId = null, externalUrl = null, infoHash = null,
-                          name = item.streamName, title = null, description = null,
-                          addonName = item.addonName,
-                          addonBaseUrl = item.addonBaseUrl,
-                          videoSizeBytes = null,
-                          requestHeaders = item.requestHeaders,
-                        ),
-                        item.type, item.videoId, item.title,
-                        enabledAddons, item.toPreview(), item.episodeLabel,
-                      )
+                      try {
+                        playStream(
+                          context,
+                          lastUsed?.toStream() ?: StremioStream(
+                            url = url, ytId = null, externalUrl = null, infoHash = null,
+                            name = item.streamName, title = null, description = null,
+                            addonName = item.addonName,
+                            addonBaseUrl = item.addonBaseUrl,
+                            videoSizeBytes = null,
+                            requestHeaders = item.requestHeaders,
+                          ),
+                          item.type, item.videoId, item.title,
+                          enabledAddons, item.toPreview(), item.episodeLabel,
+                        )
+                      } finally {
+                        starting = false
+                      }
                     }
                   }
                 },
@@ -1015,9 +1032,18 @@ private fun StreamCatalogAll(
   var items by remember(addon.baseUrl, catalog.type, catalog.id) {
     mutableStateOf<List<StremioMetaPreview>?>(null)
   }
-  var error by remember { mutableStateOf<String?>(null) }
-  var loadingMore by remember { mutableStateOf(false) }
-  var canLoadMore by remember { mutableStateOf(false) }
+  var error by remember(addon.baseUrl, catalog.type, catalog.id) {
+    mutableStateOf<String?>(null)
+  }
+  var loadingMore by remember(addon.baseUrl, catalog.type, catalog.id) {
+    mutableStateOf(false)
+  }
+  var canLoadMore by remember(addon.baseUrl, catalog.type, catalog.id) {
+    mutableStateOf(false)
+  }
+  var reloadKey by remember(addon.baseUrl, catalog.type, catalog.id) {
+    mutableIntStateOf(0)
+  }
   var selectedGenre by remember(addon.baseUrl, catalog.type, catalog.id) {
     mutableStateOf(
       if ("genre" in catalog.requiredExtraNames) catalog.genreOptions.firstOrNull() else null
@@ -1030,7 +1056,7 @@ private fun StreamCatalogAll(
     if (skip > 0) put("skip", skip.toString())
   }
 
-  LaunchedEffect(addon.baseUrl, catalog.type, catalog.id, selectedGenre) {
+  LaunchedEffect(addon.baseUrl, catalog.type, catalog.id, selectedGenre, reloadKey) {
     items = null
     error = null
     try {
@@ -1078,11 +1104,27 @@ private fun StreamCatalogAll(
         title = "Loading",
         message = "Please wait",
       )
-      current.isEmpty() -> EmptyState(
-        icon = Icons.Filled.Movie,
-        title = "Nothing here",
-        message = "This catalog returned no items.",
-      )
+      current.isEmpty() -> Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        EmptyState(
+          icon = Icons.Filled.Movie,
+          title = "Nothing here",
+          message = if (error != null) {
+            "This catalog could not be loaded."
+          } else {
+            "This catalog returned no items."
+          },
+        )
+        if (error != null) {
+          OutlinedButton(onClick = { reloadKey++ }) {
+            Icon(Icons.Filled.Refresh, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Retry")
+          }
+        }
+      }
       else -> {
         LazyVerticalGrid(
           columns = GridCells.Fixed(3),
@@ -1182,10 +1224,20 @@ private fun StreamSearch(
       searchCatalogs.map { (addon, catalog) ->
         async {
           try {
-            StremioClient.fetchCatalog(
-              addon, catalog, mapOf("search" to searchQuery),
-            ) to true
-          } catch (e: kotlinx.coroutines.CancellationException) {
+            // One dead addon must not hold the whole search for its
+            // full retry budget; 10s per catalog, then it counts as
+            // failed and the rest still show.
+            val found = withTimeoutOrNull(10_000L) {
+              StremioClient.fetchCatalog(
+                addon, catalog, mapOf("search" to searchQuery),
+              )
+            }
+            if (found == null) {
+              emptyList<StremioMetaPreview>() to false
+            } else {
+              found to true
+            }
+          } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
             emptyList<StremioMetaPreview>() to false
@@ -1194,7 +1246,11 @@ private fun StreamSearch(
       }.awaitAll()
     }
     val allFailed = outcomes.isNotEmpty() && outcomes.none { it.second }
-    return rankSearchResults(outcomes.flatMap { it.first }, searchQuery) to allFailed
+    // Ranking normalizes every title; keep it off the main thread.
+    val ranked = withContext(Dispatchers.Default) {
+      rankSearchResults(outcomes.flatMap { it.first }, searchQuery)
+    }
+    return ranked to allFailed
   }
 
   // Generation + job guards: a slow earlier search/suggestion must
@@ -1605,12 +1661,14 @@ private fun StreamDetails(
   var meta by remember(preview.type, preview.id) { mutableStateOf<StremioMeta?>(null) }
   var loading by remember(preview.type, preview.id) { mutableStateOf(true) }
   var selectedSeason by remember { mutableStateOf<Int?>(null) }
+  var metaReloadKey by remember(preview.type, preview.id) { mutableIntStateOf(0) }
+  var starting by remember(preview.type, preview.id) { mutableStateOf(false) }
 
   // Key on the addon base URLs, not the addon objects: a background
   // manifest refresh replacing an addon object must not restart the
   // fetch and put the page back on the loading spinner.
   val addonKey = addons.joinToString(",") { it.baseUrl }
-  LaunchedEffect(preview.type, preview.id, addonKey) {
+  LaunchedEffect(preview.type, preview.id, addonKey, metaReloadKey) {
     if (meta != null) {
       loading = false
       return@LaunchedEffect
@@ -1648,6 +1706,26 @@ private fun StreamDetails(
       genres = metaPreview.genres.ifEmpty { preview.genres },
     )
   } ?: preview
+  // Double-tap guard for every resume entry point on this page:
+  // subtitle fetch can take seconds before the player opens.
+  fun resumeLastUsed(
+    stream: StremioStream,
+    videoId: String,
+    label: String,
+    episodeLabel: String?,
+    shownPreview: StremioMetaPreview,
+  ) {
+    if (starting) return
+    starting = true
+    scope.launch {
+      try {
+        playStream(context, stream, shownPreview.type, videoId, label, addons,
+          shownPreview, episodeLabel)
+      } finally {
+        starting = false
+      }
+    }
+  }
   val videos = meta?.videos ?: emptyList()
   val seasons = videos.mapNotNull { it.season }.distinct().sorted()
   LaunchedEffect(seasons) {
@@ -1937,6 +2015,19 @@ private fun StreamDetails(
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.outline,
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+              onClick = {
+                // Force a fresh meta fetch (the effect skips when meta
+                // is already set, so clear it first).
+                meta = null
+                metaReloadKey++
+              },
+            ) {
+              Icon(Icons.Filled.Refresh, contentDescription = null)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Retry")
+            }
           }
         }
       }
@@ -1958,12 +2049,7 @@ private fun StreamDetails(
             ),
             streamsLabel = "Streams",
             onResume = {
-              scope.launch {
-                playStream(
-                  context, lastUsed.toStream(), shown.type, shown.id,
-                  shown.name, addons, shown, null,
-                )
-              }
+              resumeLastUsed(lastUsed.toStream(), shown.id, shown.name, null, shown)
             },
             onStreams = { onOpenStreams(shown.type, shown.id, shown.name, shown, null) },
           )
@@ -2026,12 +2112,7 @@ private fun StreamDetails(
             ),
             streamsLabel = "Streams ${episodeCode(nextEpisode)}",
             onResume = {
-              scope.launch {
-                playStream(
-                  context, lastUsed.toStream(), shown.type, nextEpisode.id,
-                  label, addons, shown, label,
-                )
-              }
+              resumeLastUsed(lastUsed.toStream(), nextEpisode.id, label, label, shown)
             },
             onStreams = {
               onOpenStreams(shown.type, nextEpisode.id, label, shown, label)
@@ -2232,12 +2313,10 @@ private fun StreamDetails(
                   TextButton(
                     onClick = {
                       showEpisodeMenu = false
-                      scope.launch {
-                        playStream(
-                          context, epLastUsed.toStream(), shown.type, video.id,
-                          episodeLabel, addons, shown, episodeLabel,
-                        )
-                      }
+                      resumeLastUsed(
+                        epLastUsed.toStream(), video.id, episodeLabel,
+                        episodeLabel, shown,
+                      )
                     },
                   ) { Text("Resume") }
                 }
