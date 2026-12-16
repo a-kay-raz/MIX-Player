@@ -287,7 +287,13 @@ fun StreamTabContent() {
         } else {
           null
         },
-        onSettingsClick = { backStack.add(PreferencesScreen) },
+        // Only one settings entry per page: the red S avatar opens StreaM
+        // settings; the app Preferences gear shows only on that page.
+        onSettingsClick = if (route is StreamRoute.Settings) {
+          { backStack.add(PreferencesScreen) }
+        } else {
+          null
+        },
         onDeleteClick = null,
         onRenameClick = null,
         isSingleSelection = false,

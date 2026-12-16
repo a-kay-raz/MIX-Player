@@ -709,7 +709,7 @@ fun sortStreams(streams: List<StremioStream>, order: StreamSortOrder): List<Stre
   }
 }
 
-private fun qualityScore(stream: StremioStream): Int {
+internal fun qualityScore(stream: StremioStream): Int {
   val text = "${stream.name ?: ""} ${stream.title ?: ""} ${stream.description ?: ""}"
   return when {
     text.contains("2160") || text.contains("4k", true) -> 2160

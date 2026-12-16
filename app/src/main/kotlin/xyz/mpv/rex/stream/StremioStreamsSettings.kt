@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -107,55 +109,148 @@ internal fun StreamStreams(
       message = "Your addons returned no streams for this title.",
     )
     else -> {
-      val sorted = remember(current, sortOrder) { sortStreams(current, sortOrder) }
-      LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        item(key = "header") {
-          StreamSectionHeader(title = title)
+      var addonFilter by remember(type, id) { mutableStateOf<String?>(null) }
+      var qualityFilter by remember(type, id) { mutableStateOf<Int?>(null) }
+
+      // Addons that actually returned streams, in the user's addon order.
+      val addonCounts = remember(current, streamAddons) {
+        val counts = current.groupingBy { it.addonName }.eachCount()
+        val ordered = streamAddons.map { it.manifest.name }.distinct()
+          .filter { counts.containsKey(it) }
+        (ordered + counts.keys.filterNot { it in ordered })
+          .map { it to (counts[it] ?: 0) }
+      }
+      val qualities = remember(current) {
+        current.map { qualityScore(it) }.distinct().sortedDescending()
+      }
+      val filtered = remember(current, addonFilter, qualityFilter) {
+        current.filter { stream ->
+          (addonFilter == null || stream.addonName == addonFilter) &&
+            (qualityFilter == null || qualityScore(stream) == qualityFilter)
         }
-        itemsIndexed(sorted, key = { index, stream ->
-          "$index-${stream.addonName}-${stream.url ?: stream.infoHash ?: stream.ytId ?: ""}"
-        }) { _, stream ->
-          StreamRow(
-            stream = stream,
-            onClick = {
-              when {
-                stream.isPlayable -> {
-                  if (starting) return@StreamRow
-                  starting = true
-                  scope.launch {
-                    try {
-                      playStream(context, stream, type, id, title, addons)
-                    } finally {
-                      starting = false
-                    }
-                  }
-                }
-                stream.ytId != null -> openExternal(
-                  context,
-                  "https://www.youtube.com/watch?v=${stream.ytId}",
-                )
-                stream.externalUrl != null -> openExternal(context, stream.externalUrl)
-                stream.isTorrent -> Toast.makeText(
-                  context,
-                  "Torrent streams are not supported",
-                  Toast.LENGTH_LONG,
-                ).show()
-                else -> Toast.makeText(
-                  context,
-                  "This stream cannot be played",
-                  Toast.LENGTH_LONG,
-                ).show()
-              }
-            },
+      }
+      // All view groups by addon; the stream order setting applies inside
+      // each group (and to the whole list when one addon is selected).
+      val groups = remember(filtered, sortOrder, addonCounts) {
+        val byAddon = filtered.groupBy { it.addonName }
+        addonCounts.map { it.first }
+          .filter { byAddon.containsKey(it) }
+          .map { name -> name to sortStreams(byAddon.getValue(name), sortOrder) }
+      }
+
+      Column(modifier = Modifier.fillMaxSize()) {
+        StreamSectionHeader(title = title)
+        if (addonCounts.size > 1) {
+          LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            item(key = "addon-all") {
+              FilterChip(
+                selected = addonFilter == null,
+                onClick = { addonFilter = null },
+                label = { Text("All (${current.size})") },
+              )
+            }
+            items(addonCounts, key = { it.first }) { (name, count) ->
+              FilterChip(
+                selected = addonFilter == name,
+                onClick = { addonFilter = if (addonFilter == name) null else name },
+                label = { Text("$name ($count)") },
+              )
+            }
+          }
+        }
+        if (qualities.size > 1) {
+          LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            item(key = "quality-all") {
+              FilterChip(
+                selected = qualityFilter == null,
+                onClick = { qualityFilter = null },
+                label = { Text("All quality") },
+              )
+            }
+            items(qualities, key = { it }) { quality ->
+              FilterChip(
+                selected = qualityFilter == quality,
+                onClick = { qualityFilter = if (qualityFilter == quality) null else quality },
+                label = { Text(qualityLabel(quality)) },
+              )
+            }
+          }
+        }
+        if (filtered.isEmpty()) {
+          EmptyState(
+            icon = Icons.Filled.Movie,
+            title = "No streams match",
+            message = "No streams for this filter. Tap All to see every stream.",
           )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            groups.forEach { (addonName, groupStreams) ->
+              if (addonFilter == null && groups.size > 1) {
+                item(key = "group-$addonName") {
+                  StreamSectionHeader(title = "$addonName (${groupStreams.size})")
+                }
+              }
+              itemsIndexed(groupStreams, key = { index, stream ->
+                "$addonName-$index-${stream.url ?: stream.infoHash ?: stream.ytId ?: ""}"
+              }) { _, stream ->
+                StreamRow(
+                  stream = stream,
+                  onClick = {
+                    when {
+                      stream.isPlayable -> {
+                        if (starting) return@StreamRow
+                        starting = true
+                        scope.launch {
+                          try {
+                            playStream(context, stream, type, id, title, addons)
+                          } finally {
+                            starting = false
+                          }
+                        }
+                      }
+                      stream.ytId != null -> openExternal(
+                        context,
+                        "https://www.youtube.com/watch?v=${stream.ytId}",
+                      )
+                      stream.externalUrl != null -> openExternal(context, stream.externalUrl)
+                      stream.isTorrent -> Toast.makeText(
+                        context,
+                        "Torrent streams are not supported",
+                        Toast.LENGTH_LONG,
+                      ).show()
+                      else -> Toast.makeText(
+                        context,
+                        "This stream cannot be played",
+                        Toast.LENGTH_LONG,
+                      ).show()
+                    }
+                  },
+                )
+              }
+            }
+          }
         }
       }
     }
   }
+}
+
+private fun qualityLabel(quality: Int): String = when (quality) {
+  2160 -> "4K"
+  0 -> "Other"
+  else -> "${quality}p"
 }
 
 @Composable
