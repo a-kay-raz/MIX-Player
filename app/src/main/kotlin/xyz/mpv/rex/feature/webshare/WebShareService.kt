@@ -153,7 +153,7 @@ class WebShareService : Service() {
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.baseline_share_24)
-      .setContentTitle("MX Player Web Share")
+      .setContentTitle("MIX Player Web Share")
       .setContentText(contentText)
       .setSubText(subText)
       .setOngoing(true)
