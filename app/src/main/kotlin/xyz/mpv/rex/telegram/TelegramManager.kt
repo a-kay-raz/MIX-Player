@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +151,12 @@ object TelegramManager {
   // on the same database directory. Blocks running under this mutex must
   // never join a job that needs it (collectJob is cancelled, not joined).
   private val lifecycleMutex = Mutex()
+  // Per-client AuthorizationStateClosed signal. TdClient.close() is
+  // fire-and-forget: it only queues TdApi.Close, the native client is
+  // destroyed later on the TDLib thread. Creating a new client on the
+  // same database (or deleting it) before Closed arrives overlaps two
+  // native clients on one DB — the destroyed-mutex SIGSEGV shape.
+  private val closedSignals = ConcurrentHashMap<TdClient, CompletableDeferred<Unit>>()
   private val ensureQueued = AtomicBoolean(false)
   private val chatCache = ConcurrentHashMap<Long, TdApi.Chat>()
   private val thumbnailRequests = ConcurrentHashMap.newKeySet<Int>()
@@ -304,13 +311,19 @@ object TelegramManager {
         // no new client can start before they finish.
         generation.incrementAndGet()
         client = null
-        collectJob?.cancel()
-        collectJob = null
         clearSessionState()
         clearExplicitDownloads(context)
         TelegramStreamServer.clearRegistered()
-        closeAndDeleteDatabase(old, context)
-        startClientLocked(creds)
+        // Collector stays alive until Closed arrives: it is the only
+        // place the close-completion signal can be observed.
+        if (closeAndDeleteDatabase(old, context)) {
+          collectJob?.cancel()
+          collectJob = null
+          startClientLocked(creds)
+        } else {
+          _authState.value = TelegramAuthState.Closed
+          _error.value = "Telegram is still closing. Tap Reconnect in a moment."
+        }
       }
     }
     return true
@@ -325,8 +338,6 @@ object TelegramManager {
     _authState.value = TelegramAuthState.NoCredentials
     launchLifecycle {
       generation.incrementAndGet()
-      collectJob?.cancel()
-      collectJob = null
       val old = client
       client = null
       clearSessionState()
@@ -338,6 +349,8 @@ object TelegramManager {
       _authState.value = TelegramAuthState.NoCredentials
       TelegramStreamServer.clearRegistered()
       closeAndDeleteDatabase(old, context)
+      collectJob?.cancel()
+      collectJob = null
     }
   }
 
@@ -359,22 +372,44 @@ object TelegramManager {
     meUserId = 0L
   }
 
-  /** Closes [old] and deletes the TDLib database; both best-effort. */
-  private suspend fun closeAndDeleteDatabase(old: TdClient?, context: Context) {
+  /**
+   * Closes [old] and waits for its AuthorizationStateClosed (native
+   * teardown complete), up to 10 s. Returns false on timeout: the
+   * caller must then neither delete the database nor start a new
+   * client on it.
+   */
+  private suspend fun closeAndWait(old: TdClient?): Boolean {
+    if (old == null) return true
+    val signal = closedSignals[old]
+    if (signal?.isCompleted == true) return true
     try {
-      old?.close()
+      old.close()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       Log.w(TAG, "close failed", e)
     }
-    // TDLib releases the database files asynchronously after close.
-    delay(1500)
+    if (signal == null) {
+      // Client created before signals existed / already handled: give
+      // native teardown a bounded grace period.
+      delay(1500)
+      return true
+    }
+    val closed = withTimeoutOrNull(10_000) { signal.await() } != null
+    if (closed) closedSignals.remove(old)
+    if (!closed) Log.w(TAG, "TDLib close timed out; database left untouched")
+    return closed
+  }
+
+  /** Closes [old] and deletes the TDLib database. False = close timed out, nothing deleted. */
+  private suspend fun closeAndDeleteDatabase(old: TdClient?, context: Context): Boolean {
+    if (!closeAndWait(old)) return false
     try {
       tdlibDir(context).deleteRecursively()
     } catch (e: Exception) {
       Log.w(TAG, "tdlib dir delete failed", e)
     }
+    return true
   }
 
   fun dismissError() {
@@ -540,6 +575,7 @@ object TelegramManager {
       )
       newClient = created
       client = created
+      closedSignals[created] = CompletableDeferred()
       // Collect BEFORE init(): the wrapper's updates flow has replay 0.
       collectJob?.cancel()
       collectJob = scope.launch {
@@ -562,6 +598,11 @@ object TelegramManager {
           }
           try {
             created.updates.collect { update ->
+              if (update is TdApi.UpdateAuthorizationState &&
+                update.authorizationState is TdApi.AuthorizationStateClosed
+              ) {
+                closedSignals[created]?.complete(Unit)
+              }
               if (myGeneration == generation.get()) {
                 try {
                   handleUpdate(update, myGeneration)
@@ -617,13 +658,7 @@ object TelegramManager {
       if (failed != null) {
         // Queued behind the current lifecycle transition so a following
         // start cannot overlap this close on the same database.
-        launchLifecycle {
-          try {
-            failed.close()
-          } catch (closeError: Exception) {
-            Log.w(TAG, "close of failed client failed", closeError)
-          }
-        }
+        launchLifecycle { closeAndWait(failed) }
       }
     }
   }
@@ -632,16 +667,12 @@ object TelegramManager {
   private suspend fun teardownFailedClient(failed: TdClient, failedGeneration: Int) {
     if (failedGeneration != generation.get() || client !== failed) return
     generation.incrementAndGet()
-    collectJob?.cancel()
-    collectJob = null
     client = null
     clearSessionState()
     _authState.value = TelegramAuthState.Closed
-    try {
-      failed.close()
-    } catch (e: Exception) {
-      Log.w(TAG, "close of failed client failed", e)
-    }
+    closeAndWait(failed)
+    collectJob?.cancel()
+    collectJob = null
   }
 
   private suspend fun refreshAuthState() {
@@ -741,7 +772,6 @@ object TelegramManager {
         generation.incrementAndGet()
         val shouldRecreate = recreateAfterClose
         recreateAfterClose = false
-        val old = client
         client = null
         collectJob?.cancel()
         collectJob = null
@@ -762,14 +792,10 @@ object TelegramManager {
         if (shouldRecreate && creds != null) {
           _authState.value = TelegramAuthState.Connecting
           launchLifecycle {
-            // The new client starts only after the old one is fully
-            // closed; a reset/save queued meanwhile still wins because
-            // it runs after this and re-checks credentials/client.
-            try {
-              old?.close()
-            } catch (e: Exception) {
-              Log.w(TAG, "close after Closed failed", e)
-            }
+            // Closed already arrived: native teardown is complete, no
+            // second close() on the destroyed client. A reset/save
+            // queued meanwhile still wins because it runs after this
+            // and re-checks credentials/client.
             val currentCreds = credentials
             if (client == null && currentCreds != null) {
               startClientLocked(currentCreds)
@@ -777,18 +803,7 @@ object TelegramManager {
           }
         } else {
           _authState.value = TelegramAuthState.Closed
-          if (old != null) {
-            // Serialize the close too: a Reconnect or credential save
-            // queued after this must not create a client while the old
-            // one is still closing on the same database directory.
-            launchLifecycle {
-              try {
-                old.close()
-              } catch (e: Exception) {
-                Log.w(TAG, "close after Closed failed", e)
-              }
-            }
-          }
+          // Closed already arrived; nothing left to close.
         }
       }
       is TdApi.AuthorizationStateWaitRegistration -> {
