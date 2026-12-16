@@ -924,7 +924,7 @@ internal fun requestedEpisode(id: String): Pair<Int, Int>? {
  * Classifies a stream against the requested episode by the S01E02-style
  * markers in its filename/title. Some addons ignore the episode in the
  * request and return links for every episode; those land in OTHER so the
- * UI can push them last and mark them. Season packs (whole season in one
+ * UI can hide them by default. Season packs (whole season in one
  * file, or an episode range covering the request) stay visible as PACK.
  * Returns the match plus a short badge label when there is one.
  */

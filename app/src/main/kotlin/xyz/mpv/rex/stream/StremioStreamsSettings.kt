@@ -89,8 +89,9 @@ internal fun StreamStreams(
     addons.filter { it.manifest.hasResource("stream", type, id) }
   }
 
-  // For an episode request, classify every stream against that episode so
-  // links for other episodes (some addons return them all) go last, marked.
+  // For an episode request, classify every stream against that episode.
+  // Links for other episodes (some addons return them all) are hidden by
+  // default; the user can reveal them from the note under the header.
   val episode = remember(type, id) {
     if (type == "series") requestedEpisode(id) else null
   }
@@ -154,20 +155,32 @@ internal fun StreamStreams(
     else -> {
       var addonFilter by remember(type, id) { mutableStateOf<String?>(null) }
       var qualityFilter by remember(type, id) { mutableStateOf<Int?>(null) }
+      var showHidden by remember(type, id) { mutableStateOf(false) }
 
-      // Addons that actually returned streams, in the user's addon order.
-      val addonCounts = remember(current, streamAddons) {
-        val counts = current.groupingBy { it.addonName }.eachCount()
+      // Other-episode links never show by default. Season packs and
+      // unmarked links are not "other" and stay visible.
+      val hiddenCount = remember(current, episode) {
+        if (episode == null) 0
+        else current.count { matchOf(it).first == EpisodeMatch.OTHER }
+      }
+      val visible = remember(current, episode, showHidden) {
+        if (episode == null || showHidden) current
+        else current.filter { matchOf(it).first != EpisodeMatch.OTHER }
+      }
+
+      // Addons that actually returned visible streams, in the user's order.
+      val addonCounts = remember(visible, streamAddons) {
+        val counts = visible.groupingBy { it.addonName }.eachCount()
         val ordered = streamAddons.map { it.manifest.name }.distinct()
           .filter { counts.containsKey(it) }
         (ordered + counts.keys.filterNot { it in ordered })
           .map { it to (counts[it] ?: 0) }
       }
-      val qualities = remember(current) {
-        current.map { qualityScore(it) }.distinct().sortedDescending()
+      val qualities = remember(visible) {
+        visible.map { qualityScore(it) }.distinct().sortedDescending()
       }
-      val filtered = remember(current, addonFilter, qualityFilter) {
-        current.filter { stream ->
+      val filtered = remember(visible, addonFilter, qualityFilter) {
+        visible.filter { stream ->
           (addonFilter == null || stream.addonName == addonFilter) &&
             (qualityFilter == null || qualityScore(stream) == qualityFilter)
         }
@@ -182,22 +195,29 @@ internal fun StreamStreams(
               .sortedBy { matchOf(it).first.ordinal }
           }
       }
-      val otherEpisodeCount = remember(current, episode) {
-        if (episode == null) 0
-        else current.count { matchOf(it).first == EpisodeMatch.OTHER }
-      }
-
       Column(modifier = Modifier.fillMaxSize()) {
         StreamSectionHeader(title = title)
-        if (otherEpisodeCount > 0) {
-          Text(
-            text = "$otherEpisodeCount link" +
-              (if (otherEpisodeCount == 1) "" else "s") +
-              " look like other episodes - shown last",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-          )
+        if (hiddenCount > 0) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "$hiddenCount other-episode link" +
+                (if (hiddenCount == 1) "" else "s") +
+                if (showHidden) " shown" else " hidden",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+              modifier = Modifier.weight(1f),
+            )
+            Text(
+              text = if (showHidden) "Hide" else "Show",
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.clickable { showHidden = !showHidden }.padding(4.dp),
+            )
+          }
         }
         if (pendingAddons > 0) {
           Row(
@@ -233,7 +253,7 @@ internal fun StreamStreams(
             )
           }
         }
-        if (addonCounts.size > 1) {
+        if (visible.isNotEmpty() && addonCounts.size > 1) {
           LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -243,7 +263,7 @@ internal fun StreamStreams(
               FilterChip(
                 selected = addonFilter == null,
                 onClick = { addonFilter = null },
-                label = { Text("All (${current.size})") },
+                label = { Text("All (${visible.size})") },
               )
             }
             items(addonCounts, key = { it.first }) { (name, count) ->
@@ -255,7 +275,7 @@ internal fun StreamStreams(
             }
           }
         }
-        if (qualities.size > 1) {
+        if (visible.isNotEmpty() && qualities.size > 1) {
           LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -277,7 +297,34 @@ internal fun StreamStreams(
             }
           }
         }
-        if (filtered.isEmpty()) {
+        if (visible.isEmpty()) {
+          // Every returned link was for another episode (or none for this
+          // one yet). Say so plainly instead of showing wrong episodes.
+          Column(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            EmptyState(
+              modifier = Modifier.weight(1f),
+              icon = Icons.Filled.Movie,
+              title = if (pendingAddons > 0) {
+                "Loading streams"
+              } else {
+                "No links for this episode"
+              },
+              message = if (pendingAddons > 0) {
+                "Asking your addons, please wait"
+              } else {
+                "No links for this episode from your addons."
+              },
+            )
+            if (hiddenCount > 0 && !showHidden) {
+              OutlinedButton(onClick = { showHidden = true }) {
+                Text("Show hidden links")
+              }
+            }
+          }
+        } else if (filtered.isEmpty()) {
           EmptyState(
             icon = Icons.Filled.Movie,
             title = "No streams match",
