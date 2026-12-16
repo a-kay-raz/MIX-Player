@@ -213,14 +213,22 @@ class BrowserPreferences(
   val enableTabPlaylists = preferenceStore.getBoolean("enable_tab_playlists", true)
   val enableTabNetwork = preferenceStore.getBoolean("enable_tab_network", true)
   val enableTabTelegram = preferenceStore.getBoolean("enable_tab_telegram", true)
-  val bottomNavOrder = preferenceStore.getString("bottom_nav_order", "home,shorts,recents,playlists,network,telegram,you")
+  val enableTabStream = preferenceStore.getBoolean("enable_tab_stream", true)
+  val bottomNavOrder = preferenceStore.getString("bottom_nav_order", "home,shorts,recents,playlists,network,telegram,stream,you")
   val playedNetworkLinks = preferenceStore.getString("played_network_links", "")
 
   fun getBottomNavOrder(): List<String> {
-    val defaultOrder = listOf("home", "shorts", "recents", "playlists", "network", "telegram", "you")
+    val defaultOrder = listOf("home", "shorts", "recents", "playlists", "network", "telegram", "stream", "you")
     val saved = bottomNavOrder.get().split(",").map { it.trim() }.filter { it.isNotEmpty() }
     val missing = defaultOrder.filterNot { it in saved }
-    return saved + missing
+    if (missing.isEmpty()) return saved
+    // New tabs (e.g. StreaM) slot in before "you" instead of after it.
+    val youIndex = saved.indexOf("you")
+    return if (youIndex >= 0) {
+      saved.toMutableList().apply { addAll(youIndex, missing) }
+    } else {
+      saved + missing
+    }
   }
 
   fun setBottomNavOrder(order: List<String>) {

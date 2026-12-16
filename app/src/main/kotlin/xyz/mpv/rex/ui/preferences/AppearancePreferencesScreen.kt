@@ -313,6 +313,7 @@ object AppearancePreferencesScreen : Screen {
                         val enableTabPlaylists by browserPreferences.enableTabPlaylists.collectAsState()
                         val enableTabNetwork by browserPreferences.enableTabNetwork.collectAsState()
                         val enableTabTelegram by browserPreferences.enableTabTelegram.collectAsState()
+                        val enableTabStream by browserPreferences.enableTabStream.collectAsState()
                         val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
 
                         val orderedTabIds = remember(bottomNavOrder) {
@@ -326,7 +327,8 @@ object AppearancePreferencesScreen : Screen {
                             enableTabRecents,
                             enableTabPlaylists,
                             enableTabNetwork,
-                            enableTabTelegram
+                            enableTabTelegram,
+                            enableTabStream
                         ) {
                             val items = mutableListOf<BottomNavTabItem>()
                             for (id in orderedTabIds) {
@@ -393,6 +395,16 @@ object AppearancePreferencesScreen : Screen {
                                             value = enableTabTelegram,
                                             enabled = true,
                                             onValueChange = { browserPreferences.enableTabTelegram.set(it) }
+                                        )
+                                    )
+                                    "stream" -> items.add(
+                                        BottomNavTabItem(
+                                            id = "stream",
+                                            titleRes = R.string.pref_appearance_tab_stream_title,
+                                            summaryRes = R.string.pref_appearance_tab_stream_summary,
+                                            value = enableTabStream,
+                                            enabled = true,
+                                            onValueChange = { browserPreferences.enableTabStream.set(it) }
                                         )
                                     )
                                     "you" -> items.add(

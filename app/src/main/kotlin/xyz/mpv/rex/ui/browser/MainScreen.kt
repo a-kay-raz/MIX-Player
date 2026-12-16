@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ShortNavigationBar
@@ -63,6 +64,7 @@ import xyz.mpv.rex.presentation.Screen
 import xyz.mpv.rex.ui.browser.folderlist.FolderListScreen
 import xyz.mpv.rex.ui.browser.networkstreaming.NetworkStreamingScreen
 import xyz.mpv.rex.ui.browser.playlist.PlaylistScreen
+import xyz.mpv.rex.stream.StreamTabContent
 import xyz.mpv.rex.telegram.TelegramTabContent
 import xyz.mpv.rex.ui.browser.recentlyplayed.RecentlyPlayedScreen
 import xyz.mpv.rex.ui.browser.shorts.ShortsScreen
@@ -197,6 +199,7 @@ object MainScreen : Screen {
     val enableTabPlaylists by browserPreferences.enableTabPlaylists.collectAsState()
     val enableTabNetwork by browserPreferences.enableTabNetwork.collectAsState()
     val enableTabTelegram by browserPreferences.enableTabTelegram.collectAsState()
+    val enableTabStream by browserPreferences.enableTabStream.collectAsState()
     val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
     val motionPreset by appearancePreferences.navigationMotionStyle.collectAsState()
     val customProfileImagePath by appearancePreferences.customProfileImagePath.collectAsState()
@@ -221,12 +224,14 @@ object MainScreen : Screen {
     val playlistsLabel = stringResource(R.string.playlists)
     val networkLabel = stringResource(R.string.network)
     val telegramLabel = stringResource(R.string.telegram)
+    val streamLabel = stringResource(R.string.stream_tab)
 
     val visibleTabs = remember(
       isShortsEnabled, enableTabYou, enableTabRecents, enableTabPlaylists, enableTabNetwork,
-      enableTabTelegram,
+      enableTabTelegram, enableTabStream,
       bottomNavOrder,
-      homeLabel, shortsLabel, youLabel, recentsLabel, playlistsLabel, networkLabel, telegramLabel
+      homeLabel, shortsLabel, youLabel, recentsLabel, playlistsLabel, networkLabel, telegramLabel,
+      streamLabel
     ) {
       val rawTabs = buildList {
         add(
@@ -268,6 +273,13 @@ object MainScreen : Screen {
           add(
             VisibleTab("telegram", telegramLabel, Icons.AutoMirrored.Filled.Send, RexIcons.Telegram) {
               TelegramTabContent()
+            }
+          )
+        }
+        if (enableTabStream) {
+          add(
+            VisibleTab("stream", streamLabel, Icons.Filled.PlayCircle, RexIcons.Stream) {
+              StreamTabContent()
             }
           )
         }

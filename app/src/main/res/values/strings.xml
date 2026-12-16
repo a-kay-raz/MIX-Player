@@ -39,6 +39,9 @@
     <string name="pref_appearance_tab_telegram_title">Telegram</string>
     <string name="pref_appearance_tab_telegram_summary">Show the Telegram tab in the bottom navigation bar</string>
     <string name="telegram">Telegram</string>
+    <string name="pref_appearance_tab_stream_title">StreaM</string>
+    <string name="pref_appearance_tab_stream_summary">Show the StreaM tab in the bottom navigation bar</string>
+    <string name="stream_tab">StreaM</string>
     <string name="pref_appearance_summary">Dark mode, Material You</string>
     <string name="pref_appearance_category_theme">Theme</string>
     <string name="pref_appearance_darkmode_system">System</string>

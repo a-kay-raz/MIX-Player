@@ -1,0 +1,623 @@
+package xyz.mpv.rex.stream
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/**
+ * Stremio addon protocol client + on-device addon store for the StreaM tab.
+ *
+ * Addons are plain HTTP services: the user pastes a manifest URL, the app
+ * fetches {base}/manifest.json and then talks to the catalog/meta/stream/
+ * subtitles resources the manifest declares. No Stremio account, no
+ * preinstalled addons.
+ */
+
+data class StremioCatalogDef(
+  val type: String,
+  val id: String,
+  val name: String,
+  val extraNames: List<String>,
+  val requiredExtraNames: List<String>,
+) {
+  val supportsSearch: Boolean get() = "search" in extraNames
+  val supportsSkip: Boolean get() = "skip" in extraNames
+  /** Catalogs that need a required extra (genre/search/...) cannot be browsed as-is. */
+  val isBrowsable: Boolean get() = requiredExtraNames.isEmpty()
+}
+
+data class StremioResourceDef(
+  val name: String,
+  val types: List<String>,
+  val idPrefixes: List<String>?,
+)
+
+data class StremioManifest(
+  val id: String,
+  val name: String,
+  val version: String,
+  val description: String?,
+  val logo: String?,
+  val types: List<String>,
+  val resources: List<StremioResourceDef>,
+  val catalogs: List<StremioCatalogDef>,
+  val configurationRequired: Boolean,
+) {
+  fun hasResource(name: String, type: String, itemId: String): Boolean {
+    val def = resources.firstOrNull { it.name == name } ?: return false
+    if (def.types.isNotEmpty() && type !in def.types) return false
+    val prefixes = def.idPrefixes
+    if (prefixes != null && prefixes.isNotEmpty() && prefixes.none { itemId.startsWith(it) }) {
+      return false
+    }
+    return true
+  }
+
+  val resourceNames: List<String> get() = resources.map { it.name }.distinct()
+}
+
+data class StremioAddon(
+  /** Base URL without trailing slash and without /manifest.json. */
+  val baseUrl: String,
+  val manifest: StremioManifest,
+  val manifestJson: String,
+  val enabled: Boolean = true,
+)
+
+data class StremioMetaPreview(
+  val id: String,
+  val type: String,
+  val name: String,
+  val poster: String?,
+  val background: String?,
+  val logo: String?,
+  val description: String?,
+  val releaseInfo: String?,
+  val imdbRating: String?,
+  val genres: List<String>,
+  val addonBaseUrl: String,
+  val addonName: String,
+)
+
+data class StremioVideo(
+  val id: String,
+  val title: String,
+  val season: Int?,
+  val episode: Int?,
+  val released: String?,
+  val thumbnail: String?,
+  val overview: String?,
+)
+
+data class StremioMeta(
+  val preview: StremioMetaPreview,
+  val runtime: String?,
+  val cast: List<String>,
+  val director: List<String>,
+  val videos: List<StremioVideo>,
+)
+
+data class StremioStream(
+  val url: String?,
+  val ytId: String?,
+  val externalUrl: String?,
+  val infoHash: String?,
+  val name: String?,
+  val title: String?,
+  val description: String?,
+  val addonName: String,
+  val videoSizeBytes: Long?,
+  val requestHeaders: Map<String, String>,
+) {
+  val isTorrent: Boolean get() = url == null && infoHash != null
+  val isPlayable: Boolean get() = !url.isNullOrBlank()
+  val displayName: String
+    get() = name?.takeIf { it.isNotBlank() } ?: addonName
+  val displayTitle: String?
+    get() = (description ?: title)?.takeIf { it.isNotBlank() }
+}
+
+data class StremioSubtitle(val id: String, val url: String, val lang: String?)
+
+enum class StreamSortOrder { Default, Quality, Size }
+
+object StremioClient {
+  private val http = OkHttpClient.Builder()
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(20, TimeUnit.SECONDS)
+    .callTimeout(30, TimeUnit.SECONDS)
+    .build()
+
+  private val json = Json { ignoreUnknownKeys = true }
+
+  /** Normalizes a pasted manifest URL to the addon base URL, or null if invalid. */
+  fun normalizeBaseUrl(input: String): String? {
+    var url = input.trim()
+    if (url.isEmpty()) return null
+    if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+      url = "https://$url"
+    }
+    url = url.trimEnd('/')
+    if (url.endsWith("/manifest.json", true)) {
+      url = url.dropLast("/manifest.json".length).trimEnd('/')
+    }
+    val parsed = try {
+      java.net.URI(url)
+    } catch (e: Exception) {
+      return null
+    }
+    if (parsed.host.isNullOrBlank()) return null
+    return url
+  }
+
+  private fun encodeSegment(value: String): String =
+    URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+  private suspend fun getJson(url: String): JsonObject = withContext(Dispatchers.IO) {
+    val request = Request.Builder()
+      .url(url)
+      .header("Accept", "application/json")
+      .header("User-Agent", "MIX Player (Stremio addon client)")
+      .build()
+    http.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) {
+        throw IllegalStateException("Server returned HTTP ${response.code}")
+      }
+      val body = response.body?.string()
+        ?: throw IllegalStateException("Empty response from server")
+      val element = json.parseToJsonElement(body)
+      element as? JsonObject
+        ?: throw IllegalStateException("Unexpected response from server")
+    }
+  }
+
+  suspend fun fetchManifest(baseUrl: String): Pair<StremioManifest, String> {
+    val root = getJson("$baseUrl/manifest.json")
+    val manifest = parseManifest(root)
+      ?: throw IllegalStateException("That URL did not return a valid Stremio addon manifest")
+    return manifest to root.toString()
+  }
+
+  fun parseManifest(root: JsonObject): StremioManifest? {
+    val id = root.str("id") ?: return null
+    val name = root.str("name") ?: return null
+    val types = root.strList("types")
+    val resources = mutableListOf<StremioResourceDef>()
+    (root["resources"] as? JsonArray)?.forEach { element ->
+      when (element) {
+        is JsonPrimitive -> element.contentOrNull?.let {
+          resources.add(StremioResourceDef(it, types, null))
+        }
+        is JsonObject -> {
+          val resName = element.str("name") ?: return@forEach
+          val resTypes = element.strList("types").ifEmpty { types }
+          val prefixes = (element["idPrefixes"] as? JsonArray)?.let { arr ->
+            arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+          }
+          resources.add(StremioResourceDef(resName, resTypes, prefixes))
+        }
+        else -> Unit
+      }
+    }
+    val catalogs = mutableListOf<StremioCatalogDef>()
+    (root["catalogs"] as? JsonArray)?.forEach { element ->
+      val obj = element as? JsonObject ?: return@forEach
+      val type = obj.str("type") ?: return@forEach
+      val catalogId = obj.str("id") ?: return@forEach
+      val extraNames = mutableListOf<String>()
+      val required = mutableListOf<String>()
+      (obj["extra"] as? JsonArray)?.forEach { extraEl ->
+        val extraObj = extraEl as? JsonObject ?: return@forEach
+        val extraName = extraObj.str("name") ?: return@forEach
+        extraNames.add(extraName)
+        if (extraObj.bool("isRequired") == true) required.add(extraName)
+      }
+      obj.strList("extraSupported").forEach { if (it !in extraNames) extraNames.add(it) }
+      obj.strList("extraRequired").forEach {
+        if (it !in extraNames) extraNames.add(it)
+        if (it !in required) required.add(it)
+      }
+      catalogs.add(
+        StremioCatalogDef(
+          type = type,
+          id = catalogId,
+          name = obj.str("name") ?: catalogId,
+          extraNames = extraNames,
+          requiredExtraNames = required,
+        )
+      )
+    }
+    if (catalogs.isNotEmpty() && resources.none { it.name == "catalog" }) {
+      resources.add(StremioResourceDef("catalog", types, null))
+    }
+    val behaviorHints = root["behaviorHints"] as? JsonObject
+    return StremioManifest(
+      id = id,
+      name = name,
+      version = root.str("version") ?: "",
+      description = root.str("description"),
+      logo = root.str("logo"),
+      types = types,
+      resources = resources,
+      catalogs = catalogs,
+      configurationRequired = behaviorHints?.bool("configurationRequired") == true,
+    )
+  }
+
+  private fun extraPath(extras: Map<String, String>): String {
+    if (extras.isEmpty()) return ""
+    val joined = extras.entries.joinToString("&") { (key, value) ->
+      "${encodeSegment(key)}=${encodeSegment(value)}"
+    }
+    return "/$joined"
+  }
+
+  suspend fun fetchCatalog(
+    addon: StremioAddon,
+    catalog: StremioCatalogDef,
+    extras: Map<String, String> = emptyMap(),
+  ): List<StremioMetaPreview> {
+    val url = "${addon.baseUrl}/catalog/${encodeSegment(catalog.type)}/" +
+      "${encodeSegment(catalog.id)}${extraPath(extras)}.json"
+    val root = getJson(url)
+    val metas = (root["metas"] as? JsonArray) ?: return emptyList()
+    return metas.mapNotNull { element ->
+      (element as? JsonObject)?.let { parseMetaPreview(it, addon) }
+    }
+  }
+
+  private fun parseMetaPreview(obj: JsonObject, addon: StremioAddon): StremioMetaPreview? {
+    val id = obj.str("id") ?: return null
+    val type = obj.str("type") ?: return null
+    return StremioMetaPreview(
+      id = id,
+      type = type,
+      name = obj.str("name") ?: id,
+      poster = obj.str("poster"),
+      background = obj.str("background"),
+      logo = obj.str("logo"),
+      description = obj.str("description"),
+      releaseInfo = obj.str("releaseInfo") ?: obj.str("year"),
+      imdbRating = obj.str("imdbRating"),
+      genres = obj.strList("genres"),
+      addonBaseUrl = addon.baseUrl,
+      addonName = addon.manifest.name,
+    )
+  }
+
+  suspend fun fetchMeta(addon: StremioAddon, type: String, id: String): StremioMeta? {
+    val url = "${addon.baseUrl}/meta/${encodeSegment(type)}/${encodeSegment(id)}.json"
+    val root = getJson(url)
+    val metaObj = root["meta"] as? JsonObject ?: return null
+    val preview = parseMetaPreview(metaObj, addon) ?: return null
+    val videos = mutableListOf<StremioVideo>()
+    (metaObj["videos"] as? JsonArray)?.forEach { element ->
+      val obj = element as? JsonObject ?: return@forEach
+      val videoId = obj.str("id") ?: return@forEach
+      videos.add(
+        StremioVideo(
+          id = videoId,
+          title = obj.str("title") ?: obj.str("name") ?: videoId,
+          season = obj.int("season"),
+          episode = obj.int("episode") ?: obj.int("number"),
+          released = obj.str("released"),
+          thumbnail = obj.str("thumbnail"),
+          overview = obj.str("overview") ?: obj.str("description"),
+        )
+      )
+    }
+    return StremioMeta(
+      preview = preview,
+      runtime = metaObj.str("runtime"),
+      cast = metaObj.strList("cast"),
+      director = metaObj.strList("director"),
+      videos = videos,
+    )
+  }
+
+  suspend fun fetchStreams(addon: StremioAddon, type: String, id: String): List<StremioStream> {
+    val url = "${addon.baseUrl}/stream/${encodeSegment(type)}/${encodeSegment(id)}.json"
+    val root = getJson(url)
+    val streams = (root["streams"] as? JsonArray) ?: return emptyList()
+    return streams.mapNotNull { element ->
+      val obj = element as? JsonObject ?: return@mapNotNull null
+      val hints = obj["behaviorHints"] as? JsonObject
+      val proxyHeaders = hints?.get("proxyHeaders") as? JsonObject
+      val requestHeaders = (proxyHeaders?.get("request") as? JsonObject)?.let { req ->
+        req.entries.mapNotNull { (key, value) ->
+          (value as? JsonPrimitive)?.contentOrNull?.let { key to it }
+        }.toMap()
+      } ?: emptyMap()
+      StremioStream(
+        url = obj.str("url"),
+        ytId = obj.str("ytId"),
+        externalUrl = obj.str("externalUrl"),
+        infoHash = obj.str("infoHash"),
+        name = obj.str("name"),
+        title = obj.str("title"),
+        description = obj.str("description"),
+        addonName = addon.manifest.name,
+        videoSizeBytes = hints?.long("videoSize"),
+        requestHeaders = requestHeaders,
+      )
+    }
+  }
+
+  suspend fun fetchSubtitles(
+    addon: StremioAddon,
+    type: String,
+    id: String,
+  ): List<StremioSubtitle> {
+    val url = "${addon.baseUrl}/subtitles/${encodeSegment(type)}/${encodeSegment(id)}.json"
+    val root = getJson(url)
+    val subtitles = (root["subtitles"] as? JsonArray) ?: return emptyList()
+    return subtitles.mapNotNull { element ->
+      val obj = element as? JsonObject ?: return@mapNotNull null
+      val subUrl = obj.str("url") ?: return@mapNotNull null
+      StremioSubtitle(
+        id = obj.str("id") ?: subUrl,
+        url = subUrl,
+        lang = obj.str("lang"),
+      )
+    }
+  }
+
+  /** Runs [block] for every addon in parallel; one failing addon never blocks the rest. */
+  suspend fun <T> forAddonsParallel(
+    addons: List<StremioAddon>,
+    block: suspend (StremioAddon) -> List<T>,
+  ): List<T> = coroutineScope {
+    addons.map { addon ->
+      async {
+        try {
+          block(addon)
+        } catch (e: Exception) {
+          emptyList()
+        }
+      }
+    }.awaitAll().flatten()
+  }
+
+  // ---- poster loading (no image library in the app; small memory cache) ----
+
+  private val posterCache = object : LruCache<String, Bitmap>(24 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+  }
+
+  suspend fun loadPoster(url: String): Bitmap? {
+    posterCache.get(url)?.let { return it }
+    return withContext(Dispatchers.IO) {
+      try {
+        val request = Request.Builder().url(url).build()
+        http.newCall(request).execute().use { response ->
+          if (!response.isSuccessful) return@use null
+          val bytes = response.body?.bytes() ?: return@use null
+          val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+          var sample = 1
+          while (bounds.outWidth / (sample * 2) >= 360 && bounds.outHeight / (sample * 2) >= 360) {
+            sample *= 2
+          }
+          val options = BitmapFactory.Options().apply { inSampleSize = sample }
+          val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+          if (bitmap != null) posterCache.put(url, bitmap)
+          bitmap
+        }
+      } catch (e: Exception) {
+        null
+      }
+    }
+  }
+
+  fun clearPosterCache() {
+    posterCache.evictAll()
+  }
+}
+
+private fun JsonObject.str(key: String): String? =
+  (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+private fun JsonObject.bool(key: String): Boolean? =
+  (this[key] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
+
+private fun JsonObject.int(key: String): Int? =
+  (this[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+
+private fun JsonObject.long(key: String): Long? =
+  (this[key] as? JsonPrimitive)?.longOrNull
+    ?: (this[key] as? JsonPrimitive)?.doubleOrNull?.toLong()
+    ?: (this[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+
+private fun JsonObject.strList(key: String): List<String> =
+  (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    ?: emptyList()
+
+/** On-device store: addon list (with cached manifests) + stream sort preference. */
+object StremioStore {
+  private const val PREFS = "stream_stremio"
+  private const val KEY_ADDONS = "addons_json"
+  private const val KEY_SORT = "stream_sort"
+
+  private val _addons = MutableStateFlow<List<StremioAddon>>(emptyList())
+  val addons: StateFlow<List<StremioAddon>> = _addons
+
+  private val _sortOrder = MutableStateFlow(StreamSortOrder.Default)
+  val sortOrder: StateFlow<StreamSortOrder> = _sortOrder
+
+  @Volatile
+  private var loaded = false
+
+  fun ensureLoaded(context: Context) {
+    if (loaded) return
+    synchronized(this) {
+      if (loaded) return
+      val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      _sortOrder.value = try {
+        StreamSortOrder.valueOf(prefs.getString(KEY_SORT, null) ?: StreamSortOrder.Default.name)
+      } catch (e: Exception) {
+        StreamSortOrder.Default
+      }
+      val raw = prefs.getString(KEY_ADDONS, null)
+      if (!raw.isNullOrBlank()) {
+        try {
+          val array = Json.parseToJsonElement(raw).jsonArray
+          _addons.value = array.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val baseUrl = obj.str("baseUrl") ?: return@mapNotNull null
+            val manifestJson = obj.str("manifestJson") ?: return@mapNotNull null
+            val manifest = try {
+              StremioClient.parseManifest(Json.parseToJsonElement(manifestJson).jsonObject)
+            } catch (e: Exception) {
+              null
+            } ?: return@mapNotNull null
+            StremioAddon(
+              baseUrl = baseUrl,
+              manifest = manifest,
+              manifestJson = manifestJson,
+              enabled = obj.bool("enabled") ?: true,
+            )
+          }
+        } catch (e: Exception) {
+          _addons.value = emptyList()
+        }
+      }
+      loaded = true
+    }
+  }
+
+  private fun persist(context: Context) {
+    val array = buildJsonArray {
+      _addons.value.forEach { addon ->
+        add(
+          buildJsonObject {
+            put("baseUrl", addon.baseUrl)
+            put("manifestJson", addon.manifestJson)
+            put("enabled", addon.enabled)
+          }
+        )
+      }
+    }
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_ADDONS, array.toString())
+      .apply()
+  }
+
+  fun addOrReplace(context: Context, addon: StremioAddon) {
+    val current = _addons.value.toMutableList()
+    val index = current.indexOfFirst { it.baseUrl == addon.baseUrl }
+    if (index >= 0) {
+      current[index] = addon.copy(enabled = current[index].enabled)
+    } else {
+      current.add(addon)
+    }
+    _addons.value = current
+    persist(context)
+  }
+
+  fun setEnabled(context: Context, baseUrl: String, enabled: Boolean) {
+    _addons.value = _addons.value.map {
+      if (it.baseUrl == baseUrl) it.copy(enabled = enabled) else it
+    }
+    persist(context)
+  }
+
+  fun remove(context: Context, baseUrl: String) {
+    _addons.value = _addons.value.filterNot { it.baseUrl == baseUrl }
+    persist(context)
+  }
+
+  fun move(context: Context, baseUrl: String, direction: Int) {
+    val current = _addons.value.toMutableList()
+    val index = current.indexOfFirst { it.baseUrl == baseUrl }
+    val target = index + direction
+    if (index < 0 || target !in current.indices) return
+    val item = current.removeAt(index)
+    current.add(target, item)
+    _addons.value = current
+    persist(context)
+  }
+
+  fun setSortOrder(context: Context, order: StreamSortOrder) {
+    _sortOrder.value = order
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_SORT, order.name)
+      .apply()
+  }
+}
+
+/** Sorts streams per the user's preference; playable HTTP streams always first. */
+fun sortStreams(streams: List<StremioStream>, order: StreamSortOrder): List<StremioStream> {
+  val playableFirst = streams.sortedByDescending { it.isPlayable }
+  return when (order) {
+    StreamSortOrder.Default -> playableFirst
+    StreamSortOrder.Quality -> playableFirst.sortedWith(
+      compareByDescending<StremioStream> { it.isPlayable }
+        .thenByDescending { qualityScore(it) }
+    )
+    StreamSortOrder.Size -> playableFirst.sortedWith(
+      compareByDescending<StremioStream> { it.isPlayable }
+        .thenByDescending { sizeBytes(it) }
+    )
+  }
+}
+
+private fun qualityScore(stream: StremioStream): Int {
+  val text = "${stream.name ?: ""} ${stream.title ?: ""} ${stream.description ?: ""}"
+  return when {
+    text.contains("2160") || text.contains("4k", true) -> 2160
+    text.contains("1440") -> 1440
+    text.contains("1080") -> 1080
+    text.contains("720") -> 720
+    text.contains("576") -> 576
+    text.contains("480") -> 480
+    text.contains("360") -> 360
+    else -> 0
+  }
+}
+
+private fun sizeBytes(stream: StremioStream): Long {
+  stream.videoSizeBytes?.let { return it }
+  val text = "${stream.title ?: ""} ${stream.description ?: ""}"
+  val match = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(text)
+    ?: return 0L
+  val value = match.groupValues[1].toDoubleOrNull() ?: return 0L
+  return if (match.groupValues[2].equals("GB", true)) {
+    (value * 1024 * 1024 * 1024).toLong()
+  } else {
+    (value * 1024 * 1024).toLong()
+  }
+}
+
+fun formatBytes(bytes: Long): String {
+  if (bytes <= 0) return ""
+  val gb = bytes / (1024.0 * 1024 * 1024)
+  if (gb >= 1.0) return String.format("%.2f GB", gb)
+  val mb = bytes / (1024.0 * 1024)
+  return String.format("%.0f MB", mb)
+}
