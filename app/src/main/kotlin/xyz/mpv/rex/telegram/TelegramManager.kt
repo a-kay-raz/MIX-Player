@@ -124,6 +124,7 @@ object TelegramManager {
   // run finishing while a newer one is queued must not hide its spinner.
   private val foldersLoadGeneration = AtomicInteger(0)
   private var foldersReloadJob: Job? = null
+  @Volatile private var lastFoldersLoadAtMs: Long = 0L
 
   // Archived chats are only fetched when the Archived Chats filter is on.
   @Volatile
@@ -771,7 +772,12 @@ object TelegramManager {
     if (_authState.value != TelegramAuthState.Ready) return
     foldersReloadJob?.cancel()
     foldersReloadJob = scope.launch {
-      delay(2_000L)
+      // Debounce bursts (2 s quiet) and also enforce a minimum interval
+      // between automatic reloads: busy channels produce position updates
+      // forever, and a full 500-chat reload every few seconds kept CPU
+      // and radio awake in the background. Manual refresh bypasses this.
+      val sinceLast = System.currentTimeMillis() - lastFoldersLoadAtMs
+      delay(maxOf(2_000L, 30_000L - sinceLast))
       loadFolders()
     }
   }
@@ -779,6 +785,7 @@ object TelegramManager {
   private suspend fun loadFolders() {
     val current = client ?: return
     if (_authState.value != TelegramAuthState.Ready) return
+    lastFoldersLoadAtMs = System.currentTimeMillis()
     val myGeneration = foldersLoadGeneration.incrementAndGet()
     foldersMutex.withLock {
       _foldersLoading.value = true

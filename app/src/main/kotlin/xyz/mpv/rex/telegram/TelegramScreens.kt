@@ -132,6 +132,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -2038,8 +2040,15 @@ private fun TelegramThumbnail(
   minithumbnail: ByteArray?,
   modifier: Modifier = Modifier,
 ) {
-  val fileStates by TelegramManager.fileStates.collectAsState()
-  val fileState = if (fileId != null) fileStates[fileId] else null
+  // Collect only this file's state: collecting the whole map recomposed
+  // every visible thumbnail on every file update anywhere (download
+  // progress ticks included), which kept CPU busy while browsing.
+  val fileStateFlow = remember(fileId) {
+    TelegramManager.fileStates
+      .map { states -> if (fileId != null) states[fileId] else null }
+      .distinctUntilChanged()
+  }
+  val fileState by fileStateFlow.collectAsState(initial = null)
   val local = fileState?.local
   val localPath = local?.path
   val prefix = local?.downloadedPrefixSize ?: 0L
@@ -2059,9 +2068,13 @@ private fun TelegramThumbnail(
     }
   }
 
+  // Key on "has any downloaded prefix", not the prefix size itself: the
+  // size changes on every progress update and re-decoded the bitmap each
+  // time. The partial file only needs decoding once, then again when the
+  // download completes.
   val bitmap by produceState<android.graphics.Bitmap?>(
     initialValue = null,
-    fileId, localPath, prefix, completed, minithumbnail,
+    fileId, localPath, prefix > 0L, completed, minithumbnail,
   ) {
     value = withContext(Dispatchers.IO) {
       var decoded: android.graphics.Bitmap? = null
