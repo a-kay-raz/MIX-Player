@@ -194,7 +194,8 @@ class WebShareService : Service() {
 
       val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
       wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "REXPlayer:WebShareWifiLock").apply {
-        acquire(LOCK_TIMEOUT_MS)
+        // WifiLock has no timed acquire; releaseLocks() above bounds it.
+        acquire()
       }
     } catch (e: Exception) {
       // Ignore lock failures
