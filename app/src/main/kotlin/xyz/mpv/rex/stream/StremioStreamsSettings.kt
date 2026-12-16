@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -45,6 +46,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -656,6 +658,105 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
               )
             }
           }
+        }
+      }
+    }
+
+
+    item(key = "subtitle-header") {
+      StreamSectionHeader(title = "Subtitle language")
+    }
+    item(key = "subtitle-language") {
+      val selected by StreamLibraryStore.subtitleLanguage.collectAsState()
+      Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+          text = "Preferred language subtitles are loaded first when you play a stream.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.outline,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        LazyRow(
+          modifier = Modifier.fillMaxWidth(),
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(SUBTITLE_LANGUAGES, key = { it.first }) { (code, name) ->
+            FilterChip(
+              selected = selected == code,
+              onClick = { StreamLibraryStore.setSubtitleLanguage(context, code) },
+              leadingIcon = if (selected == code) {
+                { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+              } else {
+                null
+              },
+              label = { Text(name) },
+            )
+          }
+        }
+      }
+    }
+
+    item(key = "catalogs-header") {
+      StreamSectionHeader(title = "Catalog rows")
+    }
+    item(key = "catalogs-hint") {
+      Text(
+        text = "Choose which catalog rows appear on the StreaM home screen.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+      )
+    }
+    val catalogEntries = addons.filter { it.enabled }.flatMap { addon ->
+      addon.manifest.catalogs.filter { it.isBrowsable }.map { addon to it }
+    }
+    if (catalogEntries.isEmpty()) {
+      item(key = "catalogs-empty") {
+        Text(
+          text = "No catalogs from enabled addons.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.outline,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+        )
+      }
+    }
+    items(
+      catalogEntries,
+      key = { (addon, catalog) -> StreamLibraryStore.catalogKey(addon.baseUrl, catalog) },
+    ) { (addon, catalog) ->
+      val hiddenCatalogs by StreamLibraryStore.hiddenCatalogs.collectAsState()
+      val hidden = StreamLibraryStore.catalogKey(addon.baseUrl, catalog) in hiddenCatalogs
+      Surface(
+        shape = RoundedCornerShape(2.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = catalog.name,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "${addon.manifest.name}  •  ${catalog.type}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Switch(
+            checked = !hidden,
+            onCheckedChange = { show ->
+              StreamLibraryStore.setCatalogHidden(context, addon.baseUrl, catalog, !show)
+            },
+          )
         }
       }
     }
