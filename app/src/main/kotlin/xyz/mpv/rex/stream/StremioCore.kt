@@ -19,7 +19,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -325,9 +324,10 @@ object StremioClient {
           // execute() otherwise keeps the radio busy until the call
           // timeout even after the screen/search that asked is gone.
           val call = http.newCall(request)
-          val cancellation = currentCoroutineContext()
-            .let { ctx -> ctx[kotlinx.coroutines.Job] }
-            ?.invokeOnCancellation { call.cancel() }
+          val cancellation = currentCoroutineContext()[Job]
+            ?.invokeOnCompletion { cause ->
+              if (cause is CancellationException) call.cancel()
+            }
           try {
             call.execute().use { response ->
               if (!response.isSuccessful) throw HttpStatusException(response.code)
@@ -931,7 +931,9 @@ object StremioClient {
         // Last waiter gone cancels the load job; that must reach the
         // socket instead of downloading a poster nobody will show.
         val cancellation = currentCoroutineContext()[Job]
-          ?.invokeOnCancellation { call.cancel() }
+          ?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) call.cancel()
+          }
         try {
           call.execute().use { response ->
             if (!response.isSuccessful) return@use null
