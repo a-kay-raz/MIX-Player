@@ -1805,54 +1805,59 @@ class PlayerActivity :
    * CRITICAL: Must copy config and scripts BEFORE initializing MPV, as MPV loads scripts during init.
    */
   private fun setupMPV() {
-    // Config prepare does SAF/file IO (user mpv dir sync, fonts, scripts);
-    // doing it synchronously in onCreate froze the first frame and could
-    // ANR on slow storage. It now runs on IO behind the loading UI, and
-    // every load path awaits [mpvReady] before touching native MPV, so
-    // ordering (prepare -> initialize -> loadfile) is unchanged.
-    lifecycleScope.launch {
-      if (MPVLifecycleLock.isTearingDown.value) {
+    // Synchronous init in onCreate, exactly like official/build 14.
+    // The async variant (config prepare + initialize on IO) raced
+    // surfaceCreated: the surface was created before native init
+    // finished, its attach was skipped by the lifecycle guard (or hit
+    // an uninitialized libmpv), and nothing re-delivered it — video
+    // then loaded into a VO with no surface: black screen and native
+    // process death on stream playback (builds 17/20), while build 14
+    // played the same stream. Initializing here registers the surface
+    // callback before the SurfaceView creates its surface, so
+    // surfaceCreated always attaches to a ready native session.
+    if (MPVLifecycleLock.isTearingDown.value) {
+      kotlinx.coroutines.runBlocking(Dispatchers.IO) {
         withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }
       }
-      withContext(Dispatchers.IO) {
-        MpvConfigSync.prepare(this@PlayerActivity)
-      }
-      if (isFinishing || isDestroyed) return@launch
-
-      // NOW initialize MPV - it will find and load the scripts we just copied.
-      // On failure still complete mpvReady below so gated loads fail
-      // visibly instead of hanging on the loading UI forever.
-      if (MPVLifecycleLock.isNativeInitialized) {
-        // A live native session exists (previous activity skipped cleanup
-        // or Shorts owns it): a second create() on the global singleton
-        // crashes natively. Attach instead of initializing again.
-        runCatching { player.attachToExistingSession() }
-        inheritedNativeSession = true
-        mpvInitialized = true
-      } else {
-        runCatching {
-          player.initialize(filesDir.path, cacheDir.path)
-          mpvInitialized = true
-        }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
-      }
-      Log.d(TAG, "MPV initialized")
-
-      // Configure initial OSD level based on preference
-      runCatching {
-        MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
-      }.onFailure { e ->
-        Log.e(TAG, "Error setting initial osd-level", e)
-      }
-
-      // Add observer only after successful initialization; on failure
-      // still complete mpvReady so gated loads fail visibly instead of
-      // calling into an uninitialized libmpv.
-      if (mpvInitialized) {
-        runCatching { MPVLib.addObserver(playerObserver) }
-        viewModel.onMpvCoreInitialized()
-      }
-      mpvReady.complete(Unit)
     }
+
+    // Copy essential files FIRST, before MPV initialization
+    // MPV will load scripts during initialize(), so they must exist beforehand
+    MpvConfigSync.prepare(this@PlayerActivity)
+
+    // NOW initialize MPV - it will find and load the scripts we just copied.
+    // On failure still complete mpvReady below so gated loads fail
+    // visibly instead of hanging on the loading UI forever.
+    if (MPVLifecycleLock.isNativeInitialized) {
+      // A live native session exists (previous activity skipped cleanup
+      // or Shorts owns it): a second create() on the global singleton
+      // crashes natively. Attach instead of initializing again.
+      runCatching { player.attachToExistingSession() }
+      inheritedNativeSession = true
+      mpvInitialized = true
+    } else {
+      runCatching {
+        player.initialize(filesDir.path, cacheDir.path)
+        mpvInitialized = true
+      }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
+    }
+    Log.d(TAG, "MPV initialized")
+
+    // Configure initial OSD level based on preference
+    runCatching {
+      MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
+    }.onFailure { e ->
+      Log.e(TAG, "Error setting initial osd-level", e)
+    }
+
+    // Add observer only after successful initialization; on failure
+    // still complete mpvReady so gated loads fail visibly instead of
+    // calling into an uninitialized libmpv.
+    if (mpvInitialized) {
+      runCatching { MPVLib.addObserver(playerObserver) }
+      viewModel.onMpvCoreInitialized()
+    }
+    mpvReady.complete(Unit)
   }
 
   /**
