@@ -402,6 +402,8 @@ fun PlayerControls(
     fun dockVisible(button: PlayerButton): Boolean =
       button != PlayerButton.BACK_ARROW &&
         button != PlayerButton.VIDEO_TITLE &&
+        // Screen rotation lives in the portrait top-right region, not the dock (no duplicate).
+        button != PlayerButton.SCREEN_ROTATION &&
         isPortraitButtonVisible(button, viewModel) &&
         seen.add(button)
     visible.nodes.mapNotNull { node ->
@@ -1589,13 +1591,29 @@ fun PlayerControls(
           if (isPortrait) {
             val regionNodes = playerLayout[LayoutRegion.PORTRAIT_TOP_RIGHT].nodes
             val hasButtons = regionNodes.any { it is LayoutNode.Group && it.buttons.isNotEmpty() || it is LayoutNode.Button }
-            val topRightNodes =
+            val dedupedTopRightNodes =
               if (hasButtons) {
                 withoutButtonsShownElsewhere(regionNodes, portraitShownElsewhere)
               } else {
                 // Users who never saved a layout tree still get the historical More button; it is
                 // not baked into the tree so the editor can remove it.
                 listOf(LayoutNode.Button(button = xyz.mpv.rex.preferences.PlayerButton.MORE_OPTIONS))
+              }
+            // Screen rotation belongs at the top in portrait. The dock copy is filtered out above,
+            // so render it here unless the saved layout already puts it in a portrait top region.
+            // Render-only: the saved layout is untouched.
+            val rotationAlreadyAtTop =
+              (regionNodes + playerLayout[LayoutRegion.PORTRAIT_TOP_LEFT].nodes).any { node ->
+                when (node) {
+                  is LayoutNode.Group -> PlayerButton.SCREEN_ROTATION in node.buttons
+                  is LayoutNode.Button -> node.button == PlayerButton.SCREEN_ROTATION
+                }
+              }
+            val topRightNodes =
+              if (rotationAlreadyAtTop) {
+                dedupedTopRightNodes
+              } else {
+                listOf(LayoutNode.Button(button = PlayerButton.SCREEN_ROTATION)) + dedupedTopRightNodes
               }
             LandscapeControlsRegion(
               region = LayoutRegion.PORTRAIT_TOP_RIGHT,
