@@ -67,6 +67,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
+import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.preferences.SubtitlesPreferences
 import xyz.mpv.rex.ui.browser.states.EmptyState
