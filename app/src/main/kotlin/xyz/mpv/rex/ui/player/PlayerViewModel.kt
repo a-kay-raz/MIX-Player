@@ -1026,6 +1026,14 @@ class PlayerViewModel(
     if (!_isMirrored.value && !_isVerticalFlipped.value) {
       videoFlipFilterManager.reset()
     }
+    // Every new file starts from the saved decoder choice. Without this the
+    // hwdec property kept whatever the previous file ended on: one file whose
+    // codec mediacodec rejected (or a manual SW tap) left the whole session
+    // on software decoding. Same-file reloads (quality switch, stream retry)
+    // do not come through here, so they keep their current decoder.
+    runCatching {
+      MPVLib.setPropertyString("hwdec", decoderPreferences.effectiveHwdec())
+    }
   }
 
   fun onFileStartLoading(isNetwork: Boolean = false) {

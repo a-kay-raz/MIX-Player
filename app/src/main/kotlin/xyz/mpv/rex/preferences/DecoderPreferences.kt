@@ -9,6 +9,30 @@ class DecoderPreferences(
 ) {
   val profile = preferenceStore.getString("mpv_profile", "fast")
   val tryHWDecoding = preferenceStore.getBoolean("try_hw_dec", true)
+
+  /**
+   * Decoder the user picked in the player Decoder sheet ("mediacodec" = HW+ by default).
+   * Only an explicit sheet selection writes this; a per-file hardware fallback to software
+   * (hwdec-current = "no") never does, so one unsupported file cannot pin every later
+   * file to SW.
+   */
+  val decoderMode = preferenceStore.getString("decoder_mode", "mediacodec")
+
+  /**
+   * hwdec value every new file starts from. HW+ falls back through HW (mediacodec-copy)
+   * before SW: direct mediacodec rejects plenty of stream codecs/profiles that the copy
+   * path handles, and the old "mediacodec,no" chain dropped those straight to software
+   * decoding (full CPU, heat/battery) even though hardware could play them.
+   */
+  fun effectiveHwdec(): String {
+    if (!tryHWDecoding.get()) return "no"
+    return when (decoderMode.get()) {
+      "mediacodec" -> "mediacodec,mediacodec-copy,no"
+      "mediacodec-copy" -> "mediacodec-copy,no"
+      "auto", "auto-copy", "no" -> decoderMode.get()
+      else -> "mediacodec,mediacodec-copy,no"
+    }
+  }
   val gpuNext = preferenceStore.getBoolean("gpu_next")
   val useVulkan = preferenceStore.getBoolean("use_vulkan", false)
   val useYUV420P = preferenceStore.getBoolean("use_yuv420p", false)

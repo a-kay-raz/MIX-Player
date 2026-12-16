@@ -174,12 +174,10 @@ class MPVView(
       MPVLib.setOptionString("gpu-context", "androidvk")
     }
 
-    // Set hwdec with fallback order: HW+ (mediacodec) -> SW (no)
-    // mediacodec-copy (HW) is omitted as it often causes Surface-related crashes on certain devices
-    MPVLib.setOptionString(
-      "hwdec",
-      if (decoderPreferences.tryHWDecoding.get()) "mediacodec,no" else "no",
-    )
+    // hwdec from the saved decoder choice, HW+ -> HW -> SW fallback
+    // (see DecoderPreferences.effectiveHwdec). The old "mediacodec,no"
+    // chain sent every file direct mediacodec rejected straight to SW.
+    MPVLib.setOptionString("hwdec", decoderPreferences.effectiveHwdec())
     MPVLib.setOptionString("hwdec-codecs", "all")
 
     if (decoderPreferences.useYUV420P.get()) {
