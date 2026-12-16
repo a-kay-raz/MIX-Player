@@ -24,11 +24,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1403,6 +1405,23 @@ private fun TelegramVideoList(
     android.content.res.Configuration.ORIENTATION_LANDSCAPE
   val videoColumns = if (isLandscape) videoColumnsLandscape else videoColumnsPortrait
 
+  // After Load more, scroll to the first newly loaded item so the new
+  // videos are visible instead of appearing silently below the fold.
+  val listState = rememberLazyListState()
+  val gridState = rememberLazyGridState()
+  var previousCount by remember { mutableStateOf(0) }
+  LaunchedEffect(displayed.size) {
+    val previous = previousCount
+    previousCount = displayed.size
+    if (previous > 0 && displayed.size > previous) {
+      if (layoutMode == MediaLayoutMode.GRID) {
+        gridState.animateScrollToItem(previous)
+      } else {
+        listState.animateScrollToItem(previous)
+      }
+    }
+  }
+
   fun startDownload(item: TelegramVideoItem) {
     if (downloadingIds.contains(item.fileId)) return
     downloadingIds = downloadingIds + item.fileId
@@ -1438,6 +1457,7 @@ private fun TelegramVideoList(
     layoutMode == MediaLayoutMode.GRID -> {
       LazyVerticalGrid(
         columns = GridCells.Fixed(videoColumns.coerceAtLeast(1)),
+        state = gridState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1465,6 +1485,7 @@ private fun TelegramVideoList(
     }
     else -> {
       LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),

@@ -41,6 +41,11 @@ object TelegramManager {
 
   private const val TAG = "TelegramManager"
   private const val PAGE_LIMIT = 50
+  // One Load-more tap keeps fetching raw search pages until this many
+  // playable items are collected (or the streams end). A single raw page
+  // can contain zero playable videos - e.g. a document page full of
+  // non-video files - which made Load more look like it did nothing.
+  private const val MAX_PAGE_ROUNDS = 12
   private const val CHAT_LIST_LIMIT = 500
 
   // Streaming download window: only this much ahead of the playhead is
@@ -715,25 +720,38 @@ object TelegramManager {
       }
     }
 
-    if (!videoDone) {
-      val found = searchChat(TdApi.SearchMessagesFilterVideo(), videoFrom)
-      collect(found)
-      videoFrom = found.nextFromMessageId
-      if (videoFrom == 0L || found.messages.isNullOrEmpty()) videoDone = true
-    }
-
-    if (!documentDone) {
-      val found = searchChat(TdApi.SearchMessagesFilterDocument(), documentFrom)
-      collect(found)
-      documentFrom = found.nextFromMessageId
-      if (documentFrom == 0L || found.messages.isNullOrEmpty()) documentDone = true
-    }
-
-    if (!audioDone) {
-      val found = searchChat(TdApi.SearchMessagesFilterAudio(), audioFrom)
-      collect(found)
-      audioFrom = found.nextFromMessageId
-      if (audioFrom == 0L || found.messages.isNullOrEmpty()) audioDone = true
+    // Fetch raw pages until a full page of playable items is collected or
+    // every stream is exhausted. A stream ends only when TDLib reports no
+    // next message (nextFromMessageId == 0) or the cursor stops advancing;
+    // an empty/short raw page with a live cursor is NOT the end.
+    var rounds = 0
+    while (
+      byMessageId.size < PAGE_LIMIT &&
+      !(videoDone && documentDone && audioDone) &&
+      rounds < MAX_PAGE_ROUNDS
+    ) {
+      rounds++
+      if (!videoDone) {
+        val found = searchChat(TdApi.SearchMessagesFilterVideo(), videoFrom)
+        collect(found)
+        val next = found.nextFromMessageId
+        if (next == 0L || next == videoFrom) videoDone = true
+        videoFrom = next
+      }
+      if (!documentDone) {
+        val found = searchChat(TdApi.SearchMessagesFilterDocument(), documentFrom)
+        collect(found)
+        val next = found.nextFromMessageId
+        if (next == 0L || next == documentFrom) documentDone = true
+        documentFrom = next
+      }
+      if (!audioDone) {
+        val found = searchChat(TdApi.SearchMessagesFilterAudio(), audioFrom)
+        collect(found)
+        val next = found.nextFromMessageId
+        if (next == 0L || next == audioFrom) audioDone = true
+        audioFrom = next
+      }
     }
 
     val items = byMessageId.values.sortedWith(
@@ -802,25 +820,37 @@ object TelegramManager {
       }
     }
 
-    if (!videoDone) {
-      val found = searchAll(TdApi.SearchMessagesFilterVideo(), videoOffset)
-      collect(found)
-      videoOffset = found.nextOffset ?: ""
-      if (videoOffset.isEmpty() || found.messages.isNullOrEmpty()) videoDone = true
-    }
-
-    if (!documentDone) {
-      val found = searchAll(TdApi.SearchMessagesFilterDocument(), documentOffset)
-      collect(found)
-      documentOffset = found.nextOffset ?: ""
-      if (documentOffset.isEmpty() || found.messages.isNullOrEmpty()) documentDone = true
-    }
-
-    if (!audioDone) {
-      val found = searchAll(TdApi.SearchMessagesFilterAudio(), audioOffset)
-      collect(found)
-      audioOffset = found.nextOffset ?: ""
-      if (audioOffset.isEmpty() || found.messages.isNullOrEmpty()) audioDone = true
+    // Same paging loop as the folder page: keep fetching until a full page
+    // of playable items is collected; a stream ends only on an empty
+    // nextOffset or a cursor that stops advancing.
+    var rounds = 0
+    while (
+      byKey.size < PAGE_LIMIT &&
+      !(videoDone && documentDone && audioDone) &&
+      rounds < MAX_PAGE_ROUNDS
+    ) {
+      rounds++
+      if (!videoDone) {
+        val found = searchAll(TdApi.SearchMessagesFilterVideo(), videoOffset)
+        collect(found)
+        val next = found.nextOffset ?: ""
+        if (next.isEmpty() || next == videoOffset) videoDone = true
+        videoOffset = next
+      }
+      if (!documentDone) {
+        val found = searchAll(TdApi.SearchMessagesFilterDocument(), documentOffset)
+        collect(found)
+        val next = found.nextOffset ?: ""
+        if (next.isEmpty() || next == documentOffset) documentDone = true
+        documentOffset = next
+      }
+      if (!audioDone) {
+        val found = searchAll(TdApi.SearchMessagesFilterAudio(), audioOffset)
+        collect(found)
+        val next = found.nextOffset ?: ""
+        if (next.isEmpty() || next == audioOffset) audioDone = true
+        audioOffset = next
+      }
     }
 
     // Fill in owning chat titles for the flat list subtitle.
