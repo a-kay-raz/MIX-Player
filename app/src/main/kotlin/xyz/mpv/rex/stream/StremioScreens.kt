@@ -54,6 +54,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -547,6 +548,7 @@ private fun StreamHome(
   val enabledAddons = addons.filter { it.enabled }
   val hiddenCatalogs by StreamLibraryStore.hiddenCatalogs.collectAsState()
   val continueItems by StreamLibraryStore.continueWatching.collectAsState()
+  val lastUsedLinks by StreamLibraryStore.lastUsedStreams.collectAsState()
   val libraryItems by StreamLibraryStore.library.collectAsState()
   val playbackRepository = koinInject<PlaybackStateRepository>()
   val playbackStates by playbackRepository.observeAllPlaybackStates()
@@ -761,16 +763,24 @@ private fun StreamHome(
                 item = item,
                 progress = if (finished) 1f else progress,
                 remainingSeconds = if (finished) 0 else state?.timeRemaining ?: 0,
+                resumeSeconds = if (finished) {
+                  0
+                } else {
+                  state?.lastPosition?.takeIf { it > 3 } ?: 0
+                },
                 watched = finished,
                 onClick = {
-                  val url = item.streamUrl
+                  // The remembered last-used link wins: it carries the
+                  // real stream addon/headers, the CW entry alone does not.
+                  val lastUsed = lastUsedLinks[lastUsedKey(item.type, item.videoId)]
+                  val url = lastUsed?.url ?: item.streamUrl
                   if (url.isNullOrBlank()) {
                     onOpenStreams(item)
                   } else {
                     scope.launch {
                       playStream(
                         context,
-                        StremioStream(
+                        lastUsed?.toStream() ?: StremioStream(
                           url = url, ytId = null, externalUrl = null, infoHash = null,
                           name = item.streamName, title = null, description = null,
                           addonName = item.addonName, videoSizeBytes = null,
@@ -861,6 +871,7 @@ private fun ContinueCard(
   item: ContinueWatchingItem,
   progress: Float,
   remainingSeconds: Int,
+  resumeSeconds: Int = 0,
   watched: Boolean = false,
   onClick: () -> Unit,
   onRemove: () -> Unit,
@@ -940,9 +951,14 @@ private fun ContinueCard(
         color = MaterialTheme.colorScheme.outline,
         maxLines = 1,
       )
-    } else if (remainingSeconds > 0) {
+    } else if (resumeSeconds > 0 || remainingSeconds > 0) {
       Text(
-        text = "${formatRemaining(remainingSeconds)} left",
+        text = listOfNotNull(
+          resumeSeconds.takeIf { it > 0 }
+            ?.let { "Resume at ${formatResumePosition(it)}" },
+          remainingSeconds.takeIf { it > 0 }
+            ?.let { "${formatRemaining(it)} left" },
+        ).joinToString("  •  "),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.outline,
         maxLines = 1,
@@ -1456,6 +1472,57 @@ private fun SuggestionRow(
 // ------------------------------------------------------------------ details
 
 @Composable
+/**
+ * Primary-button label for a title/episode with a remembered last-used
+ * link. Finished titles (watched, nothing remaining) play again from
+ * the start — the player itself does not seek back into a finished
+ * title — anything partly watched resumes at the saved position.
+ */
+private fun resumeButtonLabel(
+  lastPosition: Int?,
+  timeRemaining: Int?,
+  hasBeenWatched: Boolean,
+  suffix: String,
+): String = when {
+  hasBeenWatched && (timeRemaining ?: 0) <= 0 -> "Play again$suffix"
+  (lastPosition ?: 0) > 3 ->
+    "Resume$suffix at ${formatResumePosition(lastPosition ?: 0)}"
+  else -> "Play$suffix"
+}
+
+/** One-tap resume of the last used link, with Streams kept one tap away. */
+@Composable
+private fun LastUsedResumeButtons(
+  resumeLabel: String,
+  streamsLabel: String,
+  onResume: () -> Unit,
+  onStreams: () -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 8.dp, vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Button(
+      onClick = onResume,
+      modifier = Modifier.fillMaxWidth().height(56.dp),
+      shape = MaterialTheme.shapes.large,
+    ) {
+      Icon(Icons.Filled.PlayArrow, contentDescription = null)
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(resumeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    OutlinedButton(
+      onClick = onStreams,
+      modifier = Modifier.fillMaxWidth().height(48.dp),
+      shape = MaterialTheme.shapes.large,
+    ) {
+      Text(streamsLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+  }
+}
+
 private fun StreamDetails(
   preview: StremioMetaPreview,
   addons: List<StremioAddon>,
@@ -1468,6 +1535,14 @@ private fun StreamDetails(
   val libraryItems by StreamLibraryStore.library.collectAsState()
   val watchedKeys by StreamLibraryStore.watched.collectAsState()
   val continueItems by StreamLibraryStore.continueWatching.collectAsState()
+  val lastUsedLinks by StreamLibraryStore.lastUsedStreams.collectAsState()
+  val playbackRepository = koinInject<PlaybackStateRepository>()
+  val playbackStates by playbackRepository.observeAllPlaybackStates()
+    .collectAsState(initial = emptyList())
+  val progressByIdentity = remember(playbackStates) {
+    playbackStates.associateBy { it.mediaTitle }
+  }
+  val scope = rememberCoroutineScope()
   var meta by remember(preview.type, preview.id) { mutableStateOf<StremioMeta?>(null) }
   var loading by remember { mutableStateOf(true) }
   var selectedSeason by remember { mutableStateOf<Int?>(null) }
@@ -1794,17 +1869,38 @@ private fun StreamDetails(
 
     if (!loading && videos.isEmpty()) {
       item(key = "streams-button") {
-        Button(
-          onClick = { onOpenStreams(shown.type, shown.id, shown.name, shown, null) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 16.dp)
-            .height(56.dp),
-          shape = MaterialTheme.shapes.large,
-        ) {
-          Icon(Icons.Filled.PlayArrow, contentDescription = null)
-          Spacer(modifier = Modifier.width(8.dp))
-          Text("Streams")
+        val lastUsed = lastUsedLinks[lastUsedKey(shown.type, shown.id)]
+        if (lastUsed != null) {
+          val state = progressByIdentity[streamIdentity(shown.type, shown.id)]
+          LastUsedResumeButtons(
+            resumeLabel = resumeButtonLabel(
+              state?.lastPosition, state?.timeRemaining,
+              state?.hasBeenWatched == true, "",
+            ),
+            streamsLabel = "Streams",
+            onResume = {
+              scope.launch {
+                playStream(
+                  context, lastUsed.toStream(), shown.type, shown.id,
+                  shown.name, addons, shown, null,
+                )
+              }
+            },
+            onStreams = { onOpenStreams(shown.type, shown.id, shown.name, shown, null) },
+          )
+        } else {
+          Button(
+            onClick = { onOpenStreams(shown.type, shown.id, shown.name, shown, null) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp, vertical = 16.dp)
+              .height(56.dp),
+            shape = MaterialTheme.shapes.large,
+          ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Streams")
+          }
         }
       }
     }
@@ -1841,25 +1937,48 @@ private fun StreamDetails(
         }
         val isResume = lastPlayed?.videoId == nextEpisode.id &&
           StreamLibraryStore.watchedKey(shown.type, nextEpisode.id) !in watchedKeys
-        Button(
-          onClick = { onOpenStreams(shown.type, nextEpisode.id, label, shown, label) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 12.dp)
-            .height(56.dp),
-          shape = MaterialTheme.shapes.large,
-        ) {
-          Icon(Icons.Filled.PlayArrow, contentDescription = null)
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            if (isResume) {
-              "Continue ${episodeCode(nextEpisode)}"
-            } else {
-              "Next episode ${episodeCode(nextEpisode)}"
+        val lastUsed = lastUsedLinks[lastUsedKey(shown.type, nextEpisode.id)]
+        if (lastUsed != null) {
+          val state = progressByIdentity[streamIdentity(shown.type, nextEpisode.id)]
+          LastUsedResumeButtons(
+            resumeLabel = resumeButtonLabel(
+              state?.lastPosition, state?.timeRemaining,
+              state?.hasBeenWatched == true, " ${episodeCode(nextEpisode)}",
+            ),
+            streamsLabel = "Streams ${episodeCode(nextEpisode)}",
+            onResume = {
+              scope.launch {
+                playStream(
+                  context, lastUsed.toStream(), shown.type, nextEpisode.id,
+                  label, addons, shown, label,
+                )
+              }
             },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            onStreams = {
+              onOpenStreams(shown.type, nextEpisode.id, label, shown, label)
+            },
           )
+        } else {
+          Button(
+            onClick = { onOpenStreams(shown.type, nextEpisode.id, label, shown, label) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp, vertical = 12.dp)
+              .height(56.dp),
+            shape = MaterialTheme.shapes.large,
+          ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              if (isResume) {
+                "Continue ${episodeCode(nextEpisode)}"
+              } else {
+                "Next episode ${episodeCode(nextEpisode)}"
+              },
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
       }
     }
@@ -1981,6 +2100,23 @@ private fun StreamDetails(
                   overflow = TextOverflow.Ellipsis,
                 )
               }
+              val epState = progressByIdentity[streamIdentity(shown.type, video.id)]
+              val epResume = epState?.takeIf {
+                it.lastPosition > 3 && !(it.hasBeenWatched && it.timeRemaining <= 0)
+              }?.lastPosition
+              val epLastUsed = lastUsedLinks[lastUsedKey(shown.type, video.id)]
+              if (epResume != null || epLastUsed != null) {
+                Text(
+                  text = listOfNotNull(
+                    epResume?.let { "Resume at ${formatResumePosition(it)}" },
+                    epLastUsed?.let { "Last used link saved" },
+                  ).joinToString("  •  "),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
             }
             if (episodeWatched) {
               Icon(
@@ -2011,12 +2147,28 @@ private fun StreamDetails(
               )
             },
             confirmButton = {
-              TextButton(
-                onClick = {
-                  showEpisodeMenu = false
-                  onOpenStreams(shown.type, video.id, episodeLabel, shown, episodeLabel)
-                },
-              ) { Text("Streams") }
+              Row {
+                val epLastUsed = lastUsedLinks[lastUsedKey(shown.type, video.id)]
+                if (epLastUsed != null) {
+                  TextButton(
+                    onClick = {
+                      showEpisodeMenu = false
+                      scope.launch {
+                        playStream(
+                          context, epLastUsed.toStream(), shown.type, video.id,
+                          episodeLabel, addons, shown, episodeLabel,
+                        )
+                      }
+                    },
+                  ) { Text("Resume") }
+                }
+                TextButton(
+                  onClick = {
+                    showEpisodeMenu = false
+                    onOpenStreams(shown.type, video.id, episodeLabel, shown, episodeLabel)
+                  },
+                ) { Text("Streams") }
+              }
             },
             dismissButton = {
               TextButton(

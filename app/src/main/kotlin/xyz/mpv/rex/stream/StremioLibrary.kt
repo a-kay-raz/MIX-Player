@@ -73,6 +73,72 @@ fun StremioMetaPreview.toContinueItem(
   updatedAt = System.currentTimeMillis(),
 )
 
+/**
+ * The last stream link actually played for one StreaM title/episode.
+ * Kept separately from Continue Watching so removing a CW card (or the
+ * CW row trimming old entries) does not forget the link: reopening the
+ * title resumes the same link at the saved position. StreaM links only;
+ * local files and Telegram keep their own identity/resume handling.
+ */
+data class LastUsedStream(
+  val url: String,
+  val requestHeaders: Map<String, String> = emptyMap(),
+  val addonName: String = "",
+  val streamName: String? = null,
+  val streamTitle: String? = null,
+  val filename: String? = null,
+  val quality: Int = 0,
+  val videoSizeBytes: Long? = null,
+  val updatedAt: Long = 0L,
+) {
+  fun toStream(): StremioStream = StremioStream(
+    url = url, ytId = null, externalUrl = null, infoHash = null,
+    name = streamName, title = streamTitle, description = null,
+    addonName = addonName, videoSizeBytes = videoSizeBytes,
+    requestHeaders = requestHeaders, filename = filename,
+  )
+}
+
+fun lastUsedKey(type: String, videoId: String): String = "$type|$videoId"
+
+/**
+ * True when [stream] is the remembered last-used link. Exact URL first;
+ * when the host rotated the URL (expiry token), the same addon serving
+ * the same file (filename, else stream title, else name+size) still
+ * counts, so the badge survives link refreshes.
+ */
+fun isLastUsedStream(stream: StremioStream, last: LastUsedStream?): Boolean {
+  if (last == null || !stream.isPlayable) return false
+  if (stream.url == last.url) return true
+  if (last.addonName.isBlank() || stream.addonName != last.addonName) return false
+  val sameFile = when {
+    !last.filename.isNullOrBlank() && !stream.filename.isNullOrBlank() ->
+      stream.filename == last.filename
+    !last.streamTitle.isNullOrBlank() && !stream.displayTitle.isNullOrBlank() ->
+      stream.displayTitle == last.streamTitle
+    else -> false
+  }
+  if (sameFile) return true
+  return !last.streamName.isNullOrBlank() &&
+    stream.displayName == last.streamName &&
+    last.videoSizeBytes != null && last.videoSizeBytes > 0 &&
+    stream.videoSizeBytes == last.videoSizeBytes &&
+    (last.quality == 0 || qualityScore(stream) == last.quality)
+}
+
+/** "12:34" / "1:02:03" for resume labels. */
+fun formatResumePosition(seconds: Int): String {
+  val s = seconds.coerceAtLeast(0)
+  val h = s / 3600
+  val m = (s % 3600) / 60
+  val sec = s % 60
+  return if (h > 0) {
+    "%d:%02d:%02d".format(h, m, sec)
+  } else {
+    "%d:%02d".format(m, sec)
+  }
+}
+
 fun ContinueWatchingItem.toPreview(): StremioMetaPreview = StremioMetaPreview(
   id = metaId,
   type = type,
@@ -161,6 +227,8 @@ object StreamLibraryStore {
   private const val KEY_WATCHED = "watched_keys"
   private const val KEY_HIDDEN_CATALOGS = "hidden_catalogs"
   private const val KEY_SUBTITLE_LANG = "subtitle_language"
+  private const val KEY_LAST_USED = "last_used_streams_json"
+  private const val MAX_LAST_USED = 300
   private const val MAX_CONTINUE = 100
 
   private val _continueWatching = MutableStateFlow<List<ContinueWatchingItem>>(emptyList())
@@ -169,6 +237,11 @@ object StreamLibraryStore {
   /** Keys the user removed from Continue Watching; history backfill must
    *  not resurrect them. Playing the title again clears its key. */
   private var removedContinueKeys: Set<String> = emptySet()
+
+  /** Last played stream link per title/episode, keyed by [lastUsedKey]. */
+  private val _lastUsedStreams =
+    MutableStateFlow<Map<String, LastUsedStream>>(emptyMap())
+  val lastUsedStreams: StateFlow<Map<String, LastUsedStream>> = _lastUsedStreams
 
   private val _library = MutableStateFlow<List<StremioMetaPreview>>(emptyList())
   val library: StateFlow<List<StremioMetaPreview>> = _library
@@ -200,6 +273,24 @@ object StreamLibraryStore {
       _hiddenCatalogs.value =
         prefs.getStringSet(KEY_HIDDEN_CATALOGS, emptySet())?.toSet() ?: emptySet()
       _continueWatching.value = parseContinue(prefs.getString(KEY_CONTINUE, null))
+      _lastUsedStreams.value = parseLastUsed(prefs.getString(KEY_LAST_USED, null))
+      // Titles played before last-used links were stored separately only
+      // have their link on the Continue Watching entry; adopt those so
+      // resume works immediately after updating.
+      val adopted = _continueWatching.value.mapNotNull { item ->
+        val url = item.streamUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        if (item.key in _lastUsedStreams.value) return@mapNotNull null
+        item.key to LastUsedStream(
+          url = url,
+          requestHeaders = item.requestHeaders,
+          streamName = item.streamName,
+          updatedAt = item.updatedAt,
+        )
+      }
+      if (adopted.isNotEmpty()) {
+        _lastUsedStreams.value = _lastUsedStreams.value + adopted
+        persistLastUsed(context)
+      }
       removedContinueKeys =
         prefs.getStringSet(KEY_REMOVED_CONTINUE, emptySet())?.toSet() ?: emptySet()
       _library.value = parseLibrary(prefs.getString(KEY_LIBRARY, null))
@@ -306,6 +397,88 @@ object StreamLibraryStore {
       }.distinctBy { it.key }.sortedByDescending { it.updatedAt }
     } catch (e: Exception) {
       emptyList()
+    }
+  }
+
+  // ---------------------------------------------------------- last used link
+
+  fun lastUsedFor(type: String, videoId: String): LastUsedStream? =
+    _lastUsedStreams.value[lastUsedKey(type, videoId)]
+
+  /** Remembers [stream] as the last used link for this title/episode. */
+  fun recordLastUsed(context: Context, type: String, videoId: String, stream: StremioStream) {
+    val url = stream.url?.takeIf { it.isNotBlank() } ?: return
+    ensureLoaded(context)
+    val entry = LastUsedStream(
+      url = url,
+      requestHeaders = stream.requestHeaders,
+      addonName = stream.addonName,
+      streamName = stream.displayName,
+      streamTitle = stream.displayTitle,
+      filename = stream.filename,
+      quality = qualityScore(stream),
+      videoSizeBytes = stream.videoSizeBytes,
+      updatedAt = System.currentTimeMillis(),
+    )
+    val updated = (_lastUsedStreams.value + (lastUsedKey(type, videoId) to entry))
+      .entries.sortedByDescending { it.value.updatedAt }
+      .take(MAX_LAST_USED)
+      .associate { it.key to it.value }
+    _lastUsedStreams.value = updated
+    persistLastUsed(context)
+  }
+
+  private fun persistLastUsed(context: Context) {
+    val array = buildJsonArray {
+      _lastUsedStreams.value.forEach { (key, last) ->
+        add(
+          buildJsonObject {
+            put("key", key)
+            put("url", last.url)
+            if (last.requestHeaders.isNotEmpty()) {
+              put("requestHeaders", buildJsonObject {
+                last.requestHeaders.forEach { (k, v) -> put(k, v) }
+              })
+            }
+            put("addonName", last.addonName)
+            last.streamName?.let { put("streamName", it) }
+            last.streamTitle?.let { put("streamTitle", it) }
+            last.filename?.let { put("filename", it) }
+            put("quality", last.quality)
+            last.videoSizeBytes?.let { put("videoSizeBytes", it) }
+            put("updatedAt", last.updatedAt)
+          }
+        )
+      }
+    }
+    prefs(context).edit().putString(KEY_LAST_USED, array.toString()).apply()
+  }
+
+  private fun parseLastUsed(raw: String?): Map<String, LastUsedStream> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return try {
+      Json.parseToJsonElement(raw).jsonArray.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val key = obj.text("key") ?: return@mapNotNull null
+        val url = obj.text("url") ?: return@mapNotNull null
+        key to LastUsedStream(
+          url = url,
+          requestHeaders = (obj["requestHeaders"] as? JsonObject)
+            ?.entries?.mapNotNull { (k, v) ->
+              (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
+            }?.toMap() ?: emptyMap(),
+          addonName = obj.text("addonName") ?: "",
+          streamName = obj.text("streamName"),
+          streamTitle = obj.text("streamTitle"),
+          filename = obj.text("filename"),
+          quality = (obj["quality"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0,
+          videoSizeBytes =
+            (obj["videoSizeBytes"] as? JsonPrimitive)?.longOrNull,
+          updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0L,
+        )
+      }.toMap()
+    } catch (e: Exception) {
+      emptyMap()
     }
   }
 

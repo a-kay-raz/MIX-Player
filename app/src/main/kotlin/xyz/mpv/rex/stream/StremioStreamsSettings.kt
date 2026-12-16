@@ -65,6 +65,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.koin.compose.koinInject
+import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.ui.browser.states.EmptyState
 import xyz.mpv.rex.ui.browser.states.LoadingState
 import xyz.mpv.rex.ui.player.PlayerActivity
@@ -87,6 +89,16 @@ internal fun StreamStreams(
   var failedAddons by remember(type, id) { mutableStateOf<List<String>>(emptyList()) }
   var reloadKey by remember(type, id) { mutableStateOf(0) }
   var starting by remember { mutableStateOf(false) }
+
+  val lastUsedLinks by StreamLibraryStore.lastUsedStreams.collectAsState()
+  val lastUsed = lastUsedLinks[lastUsedKey(type, id)]
+  val playbackRepository = koinInject<PlaybackStateRepository>()
+  val playbackStates by playbackRepository.observeAllPlaybackStates()
+    .collectAsState(initial = emptyList())
+  val resumeState = playbackStates.firstOrNull { it.mediaTitle == streamIdentity(type, id) }
+  val resumeSeconds = resumeState?.takeIf {
+    it.lastPosition > 3 && !(it.hasBeenWatched && it.timeRemaining <= 0)
+  }?.lastPosition
 
   val streamAddons = remember(addons, type, id) {
     addons.filter { it.manifest.hasResource("stream", type, id) }
@@ -183,17 +195,37 @@ internal fun StreamStreams(
         }
       }
       // All view groups by addon, streams in addon order inside each group.
-      val groups = remember(filtered, addonCounts, episode) {
+      val groups = remember(filtered, addonCounts, episode, lastUsed) {
         val byAddon = filtered.groupBy { it.addonName }
         addonCounts.map { it.first }
           .filter { byAddon.containsKey(it) }
           .map { name ->
             name to sortStreams(byAddon.getValue(name))
-              .sortedBy { matchOf(it).first.ordinal }
+              .sortedWith(
+                compareBy<StremioStream> { matchOf(it).first.ordinal }
+                  .thenBy { if (isLastUsedStream(it, lastUsed)) 0 else 1 }
+              )
           }
       }
       Column(modifier = Modifier.fillMaxSize()) {
         StreamSectionHeader(title = title)
+        if (lastUsed != null || resumeSeconds != null) {
+          Text(
+            text = listOfNotNull(
+              resumeSeconds?.let { "Resume at ${formatResumePosition(it)}" },
+              lastUsed?.let {
+                "Last used: " + listOf(it.addonName, it.streamName)
+                  .filter { part -> !part.isNullOrBlank() }
+                  .joinToString(" • ")
+              },
+            ).joinToString("  •  "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+          )
+        }
         if (pendingAddons > 0) {
           Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -313,6 +345,7 @@ internal fun StreamStreams(
                 StreamRow(
                   stream = stream,
                   episodeBadge = matchOf(stream).second,
+                  isLastUsed = isLastUsedStream(stream, lastUsed),
                   onClick = {
                     when {
                       stream.isPlayable -> {
@@ -363,11 +396,16 @@ private fun qualityLabel(quality: Int): String = when (quality) {
 private fun StreamRow(
   stream: StremioStream,
   episodeBadge: String? = null,
+  isLastUsed: Boolean = false,
   onClick: () -> Unit,
 ) {
   Surface(
     shape = RoundedCornerShape(2.dp),
-    color = MaterialTheme.colorScheme.surface,
+    color = if (isLastUsed) {
+      MaterialTheme.colorScheme.primaryContainer
+    } else {
+      MaterialTheme.colorScheme.surface
+    },
     modifier = Modifier
       .fillMaxWidth()
       .clickable { onClick() },
@@ -395,6 +433,7 @@ private fun StreamRow(
           )
         }
         val badges = buildList {
+          if (isLastUsed) add("Last used")
           episodeBadge?.let { add(it) }
           add(stream.addonName)
           stream.videoSizeBytes?.let { if (it > 0) add(formatBytes(it)) }
@@ -464,6 +503,9 @@ internal suspend fun playStream(
   }
 
   StreamLibraryStore.ensureLoaded(context)
+  // Remember this exact link for the title/episode so reopening it
+  // resumes the same link at the saved position.
+  StreamLibraryStore.recordLastUsed(context, type, id, stream)
   val orderedSubtitles = orderSubtitles(subtitles, StreamLibraryStore.subtitleLanguage.value)
   if (preview != null) {
     StreamLibraryStore.recordPlayed(
