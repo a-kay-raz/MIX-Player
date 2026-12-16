@@ -73,7 +73,7 @@ fun StremioMetaPreview.toContinueItem(
 fun ContinueWatchingItem.toPreview(): StremioMetaPreview = StremioMetaPreview(
   id = metaId,
   type = type,
-  name = title.substringBefore(" S").ifBlank { title },
+  name = title.replace(Regex(" S\\d+E\\d+.*$"), "").ifBlank { title },
   poster = poster,
   background = background,
   logo = null,
