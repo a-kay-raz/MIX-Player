@@ -179,6 +179,27 @@ fun isPortraitButtonVisible(
     else -> true
   }
 
+/**
+ * Drops buttons already rendered elsewhere (portrait dock / centre transport) from a portrait top
+ * region, so each button shows once in portrait like the official arrangement (top: back + title +
+ * More, centre: prev/play/next, dock: the rest). Render-only: the saved layout is untouched, and a
+ * button that exists only in the top region (More, quality) is kept. The migration seeds the
+ * portrait top-right with DECODER while a customised dock CSV can hold DECODER too, which showed
+ * the SW button twice.
+ */
+fun withoutButtonsShownElsewhere(
+  nodes: List<LayoutNode>,
+  shownElsewhere: Set<xyz.mpv.rex.preferences.PlayerButton>,
+): List<LayoutNode> =
+  nodes.mapNotNull { node ->
+    when (node) {
+      is LayoutNode.Group ->
+        node.copy(buttons = node.buttons.filter { it !in shownElsewhere })
+          .takeIf { it.buttons.isNotEmpty() }
+      is LayoutNode.Button -> node.takeIf { it.button !in shownElsewhere }
+    }
+  }
+
 fun <T> playerControlsExitAnimationSpec(): FiniteAnimationSpec<T> =
   tween(
     durationMillis = 300,
@@ -372,17 +393,40 @@ fun PlayerControls(
 
   val portraitNodes = remember(playerLayout, chapters, playlist, viewModel) {
     val visible = playerLayout[LayoutRegion.PORTRAIT_BOTTOM]
-    val filtered =
-      visible.nodes
-        .map { node ->
-          when (node) {
-            is LayoutNode.Group -> node.copy(buttons = node.buttons.filter { isPortraitButtonVisible(it, viewModel) })
-            is LayoutNode.Button -> node
-          }
-        }
-        .filter { node -> node !is LayoutNode.Group || node.buttons.isNotEmpty() }
-    filtered
+    // Back/title belong to the top chrome; a dock copy would duplicate them. Bare buttons get the
+    // same visibility filter as grouped ones, and repeats inside the dock render once.
+    val seen = mutableSetOf<PlayerButton>()
+    fun dockVisible(button: PlayerButton): Boolean =
+      button != PlayerButton.BACK_ARROW &&
+        button != PlayerButton.VIDEO_TITLE &&
+        isPortraitButtonVisible(button, viewModel) &&
+        seen.add(button)
+    visible.nodes.mapNotNull { node ->
+      when (node) {
+        is LayoutNode.Group ->
+          node.copy(buttons = node.buttons.filter { dockVisible(it) })
+            .takeIf { it.buttons.isNotEmpty() }
+        is LayoutNode.Button -> node.takeIf { dockVisible(it.button) }
+      }
+    }
   }
+
+  // Buttons portrait already shows in the dock or the centre transport pill; the portrait top
+  // regions must not repeat them (see withoutButtonsShownElsewhere).
+  val portraitShownElsewhere =
+    remember(portraitNodes) {
+      portraitNodes.flatMap { node ->
+        when (node) {
+          is LayoutNode.Group -> node.buttons
+          is LayoutNode.Button -> listOf(node.button)
+        }
+      }.toSet() +
+        setOf(
+          PlayerButton.MEDIA_PREVIOUS,
+          PlayerButton.MEDIA_PLAY_PAUSE,
+          PlayerButton.MEDIA_NEXT,
+        )
+    }
 
   var isUnlockSliderDragging by remember { mutableStateOf(false) }
 
@@ -1466,7 +1510,10 @@ fun PlayerControls(
             region = if (isPortrait) LayoutRegion.PORTRAIT_TOP_LEFT else LayoutRegion.TOP_LEFT,
             nodes =
               if (isPortrait) {
-                playerLayout[LayoutRegion.PORTRAIT_TOP_LEFT].nodes
+                withoutButtonsShownElsewhere(
+                  playerLayout[LayoutRegion.PORTRAIT_TOP_LEFT].nodes,
+                  portraitShownElsewhere,
+                )
               } else {
                 playerLayout[LayoutRegion.TOP_LEFT].nodes
               },
@@ -1522,7 +1569,7 @@ fun PlayerControls(
             val hasButtons = regionNodes.any { it is LayoutNode.Group && it.buttons.isNotEmpty() || it is LayoutNode.Button }
             val topRightNodes =
               if (hasButtons) {
-                regionNodes
+                withoutButtonsShownElsewhere(regionNodes, portraitShownElsewhere)
               } else {
                 // Users who never saved a layout tree still get the historical More button; it is
                 // not baked into the tree so the editor can remove it.
