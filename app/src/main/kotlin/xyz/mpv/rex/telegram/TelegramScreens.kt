@@ -128,6 +128,7 @@ import xyz.mpv.rex.ui.utils.navigateBack
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -538,10 +539,14 @@ fun TelegramTabContent() {
             is TelegramAuthState.LoggingOut -> TelegramCenteredProgress("Logging out...")
             is TelegramAuthState.Closed -> TelegramClosedContent()
             is TelegramAuthState.WaitPhone -> TelegramPhoneForm(busy)
-            is TelegramAuthState.WaitCode -> TelegramCodeForm(state.phoneNumber, busy)
+            is TelegramAuthState.WaitCode -> TelegramCodeForm(
+              state.phoneNumber, state.canResend, state.resendTimeoutSec, busy,
+            )
             is TelegramAuthState.WaitPassword -> TelegramPasswordForm(state.hint, busy)
             is TelegramAuthState.Ready -> TelegramFolderList()
-            is TelegramAuthState.Unsupported -> TelegramUnsupportedContent(state.message)
+            is TelegramAuthState.Unsupported -> TelegramUnsupportedContent(
+              state.message, state.canChangeNumber, busy,
+            )
           }
         }
       }
@@ -564,8 +569,17 @@ private fun TelegramCenteredProgress(message: String) {
 }
 
 @Composable
-private fun TelegramUnsupportedContent(message: String) {
+private fun TelegramUnsupportedContent(
+  message: String,
+  canChangeNumber: Boolean,
+  busy: Boolean,
+) {
   val context = LocalContext.current
+  var changingNumber by remember { mutableStateOf(false) }
+  if (changingNumber) {
+    TelegramPhoneForm(busy = busy, onCancel = { changingNumber = false })
+    return
+  }
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -582,6 +596,15 @@ private fun TelegramUnsupportedContent(message: String) {
       color = MaterialTheme.colorScheme.onSurface,
     )
     Spacer(modifier = Modifier.height(16.dp))
+    if (canChangeNumber) {
+      OutlinedButton(
+        onClick = { changingNumber = true },
+        shape = MaterialTheme.shapes.large,
+      ) {
+        Text("Change number")
+      }
+      Spacer(modifier = Modifier.height(8.dp))
+    }
     TextButton(onClick = { TelegramManager.resetAll(context) }) {
       Text("Reset setup")
     }
@@ -731,9 +754,13 @@ private fun TelegramSetupForm() {
 }
 
 @Composable
-private fun TelegramPhoneForm(busy: Boolean) {
+private fun TelegramPhoneForm(
+  busy: Boolean,
+  onCancel: (() -> Unit)? = null,
+  initialPhone: String = "+91",
+) {
   val context = LocalContext.current
-  var phone by rememberSaveable { mutableStateOf("+91") }
+  var phone by rememberSaveable(initialPhone) { mutableStateOf(initialPhone) }
 
   Column(
     modifier = Modifier
@@ -772,6 +799,11 @@ private fun TelegramPhoneForm(busy: Boolean) {
       Text(if (busy) "Sending..." else "Send OTP")
     }
     Spacer(modifier = Modifier.height(8.dp))
+    if (onCancel != null) {
+      TextButton(onClick = onCancel) {
+        Text("Cancel")
+      }
+    }
     TextButton(onClick = { TelegramManager.resetAll(context) }) {
       Text("Change api_id/api_hash (reset setup)")
     }
@@ -779,8 +811,35 @@ private fun TelegramPhoneForm(busy: Boolean) {
 }
 
 @Composable
-private fun TelegramCodeForm(phoneNumber: String, busy: Boolean) {
+private fun TelegramCodeForm(
+  phoneNumber: String,
+  canResend: Boolean,
+  resendTimeoutSec: Int,
+  busy: Boolean,
+) {
+  val context = LocalContext.current
   var code by remember { mutableStateOf("") }
+  var changingNumber by remember { mutableStateOf(false) }
+  // Server timeout before TDLib accepts a resend; counts down locally.
+  // A resend produces a fresh WaitCode (new timeout), which re-keys this.
+  var resendInSec by remember(phoneNumber, resendTimeoutSec) {
+    mutableStateOf(resendTimeoutSec)
+  }
+  LaunchedEffect(phoneNumber, resendTimeoutSec) {
+    while (resendInSec > 0) {
+      delay(1_000L)
+      resendInSec--
+    }
+  }
+
+  if (changingNumber) {
+    TelegramPhoneForm(
+      busy = busy,
+      onCancel = { changingNumber = false },
+      initialPhone = phoneNumber.ifBlank { "+91" },
+    )
+    return
+  }
 
   Column(
     modifier = Modifier
@@ -822,12 +881,44 @@ private fun TelegramCodeForm(phoneNumber: String, busy: Boolean) {
     ) {
       Text(if (busy) "Checking..." else "Verify")
     }
+    Spacer(modifier = Modifier.height(8.dp))
+    if (canResend) {
+      OutlinedButton(
+        onClick = {
+          // Restart the local countdown even if the fresh WaitCode
+          // carries the same timeout value as the previous one.
+          resendInSec = resendTimeoutSec
+          TelegramManager.resendCode()
+        },
+        enabled = !busy && resendInSec <= 0,
+        modifier = Modifier.fillMaxWidth().height(56.dp),
+        shape = MaterialTheme.shapes.large,
+      ) {
+        Text(
+          if (resendInSec > 0) "Resend code in ${resendInSec}s" else "Resend code",
+        )
+      }
+      Spacer(modifier = Modifier.height(8.dp))
+    }
+    TextButton(onClick = { changingNumber = true }) {
+      Text("Change number")
+    }
+    TextButton(onClick = { TelegramManager.resetAll(context) }) {
+      Text("Reset setup (start over)")
+    }
   }
 }
 
 @Composable
 private fun TelegramPasswordForm(hint: String, busy: Boolean) {
+  val context = LocalContext.current
   var password by remember { mutableStateOf("") }
+  var changingNumber by remember { mutableStateOf(false) }
+
+  if (changingNumber) {
+    TelegramPhoneForm(busy = busy, onCancel = { changingNumber = false })
+    return
+  }
 
   Column(
     modifier = Modifier
@@ -869,6 +960,13 @@ private fun TelegramPasswordForm(hint: String, busy: Boolean) {
       shape = MaterialTheme.shapes.large,
     ) {
       Text(if (busy) "Checking..." else "Log in")
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    TextButton(onClick = { changingNumber = true }) {
+      Text("Change number")
+    }
+    TextButton(onClick = { TelegramManager.resetAll(context) }) {
+      Text("Reset setup (start over)")
     }
   }
 }
@@ -1310,12 +1408,14 @@ private fun TelegramLibraryContent(query: String) {
   var loading by remember { mutableStateOf(false) }
   var loadError by remember { mutableStateOf<String?>(null) }
   var loadJob by remember { mutableStateOf<Job?>(null) }
+  var loadGeneration by remember { mutableStateOf(0) }
 
   fun loadPage(reset: Boolean) {
     if (loading && !reset) return
     if (reset) loadJob?.cancel()
     loading = true
     loadError = null
+    val myGeneration = ++loadGeneration
     val startCursor = if (reset) TelegramLibraryCursor() else cursor
     val querySnapshot = query.trim()
     loadJob = scope.launch {
@@ -1340,10 +1440,15 @@ private fun TelegramLibraryContent(query: String) {
           }
           merged.values.toList()
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
-        loadError = e.message ?: "Could not load videos"
+        if (myGeneration == loadGeneration) {
+          loadError = e.message ?: "Could not load videos"
+        }
       } finally {
-        loading = false
+        // A superseded job must not clear the newer job's spinner.
+        if (myGeneration == loadGeneration) loading = false
       }
     }
   }
@@ -1432,6 +1537,8 @@ private fun TelegramVideoList(
           TelegramManager.downloadVideoToDownloads(context, item)
         }
         Toast.makeText(context, "Downloaded: $location", Toast.LENGTH_LONG).show()
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
       } finally {
@@ -1742,6 +1849,7 @@ data class TelegramFolderScreen(
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   override fun Content() {
+    val context = LocalContext.current
     val backStack = LocalBackStack.current
     val scope = rememberCoroutineScope()
     val preferences = koinInject<BrowserPreferences>()
@@ -1756,12 +1864,14 @@ data class TelegramFolderScreen(
     var loadError by remember(chatId) { mutableStateOf<String?>(null) }
     var query by rememberSaveable(chatId) { mutableStateOf("") }
     var loadJob by remember(chatId) { mutableStateOf<Job?>(null) }
+    var loadGeneration by remember(chatId) { mutableStateOf(0) }
 
     fun loadPage(reset: Boolean, querySnapshot: String = query) {
       if (loading && !reset) return
       if (reset) loadJob?.cancel()
       loading = true
       loadError = null
+      val myGeneration = ++loadGeneration
       val startCursor = if (reset) TelegramVideoCursor() else cursor
       val audioSnapshot = includeAudio
       loadJob = scope.launch {
@@ -1785,16 +1895,33 @@ data class TelegramFolderScreen(
             }
             merged.values.toList()
           }
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
-          loadError = e.message ?: "Could not load videos"
+          if (myGeneration == loadGeneration) {
+            loadError = e.message ?: "Could not load videos"
+          }
         } finally {
-          loading = false
+          // A superseded job must not clear the newer job's spinner.
+          if (myGeneration == loadGeneration) loading = false
         }
       }
     }
 
+    // Process-death restore can land straight on this screen without the
+    // Telegram tab ever starting TDLib.
+    LaunchedEffect(Unit) {
+      TelegramManager.ensureStarted(context)
+    }
+
     LaunchedEffect(chatId, query, includeAudio) {
       if (query.isNotBlank()) delay(450)
+      // Wait for a cold TDLib start to reach Ready instead of failing the
+      // first page load; login-needed states return at once.
+      if (!TelegramManager.awaitReady(25_000L)) {
+        loadError = "Telegram login is not ready. Check login in the Telegram tab."
+        return@LaunchedEffect
+      }
       items = emptyList()
       cursor = TelegramVideoCursor()
       loadPage(reset = true)
@@ -1916,10 +2043,18 @@ private fun TelegramThumbnail(
   val local = fileState?.local
   val localPath = local?.path
   val prefix = local?.downloadedPrefixSize ?: 0L
-  val completed = local?.isDownloadingCompleted == true
+  val completed = local?.isDownloadingCompleted == true &&
+    !localPath.isNullOrBlank()
+  val downloading = local?.isDownloadingActive == true
+  var thumbAttempts by remember(fileId) { mutableStateOf(0) }
 
-  LaunchedEffect(fileId) {
-    if (fileId != null) {
+  // Re-runs when a download ends: success (completed) stops here, failure
+  // (not completed, no longer downloading) retries - bounded, so a
+  // permanently failing thumbnail cannot loop re-requests.
+  LaunchedEffect(fileId, completed, downloading) {
+    if (fileId != null && !completed && !downloading && thumbAttempts < 3) {
+      if (thumbAttempts > 0) delay(1_500L)
+      thumbAttempts++
       TelegramManager.requestThumbnail(fileId)
     }
   }

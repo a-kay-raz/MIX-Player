@@ -40,6 +40,10 @@ object HistoryPosterLoader {
     val messageId = parts.getOrNull(1)?.toLongOrNull() ?: return null
     return withContext(Dispatchers.IO) {
       runCatching {
+        // No saved api_id/api_hash: never start TDLib just for a poster.
+        if (!TelegramManager.hasSavedCredentials(context.applicationContext)) {
+          return@runCatching null
+        }
         TelegramManager.ensureStarted(context.applicationContext)
         // Cold TDLib start (e.g. Recents opened first after a crash) can
         // take well over 8s to reach Ready; giving up there left the card

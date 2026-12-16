@@ -35,6 +35,10 @@ object TelegramPlayback {
 
   /** Resume/history key for a Telegram stream URI, or null if not Telegram. */
   fun identityFromUri(uri: Uri): String? {
+    // Only our own loopback stream server is Telegram. A remote URL that
+    // merely contains a /tg/<id>/<id> path tail is not.
+    val host = uri.host?.lowercase()
+    if (host != "127.0.0.1" && host != "localhost") return null
     val segments = uri.pathSegments ?: return null
     val tgIndex = segments.indexOf("tg")
     if (tgIndex < 0 || tgIndex + 2 >= segments.size) return null
@@ -150,13 +154,30 @@ object TelegramPlayback {
     }
     val appContext = context.applicationContext
     TelegramManager.ensureStarted(appContext)
-    if (TelegramManager.authState.value == TelegramAuthState.NoCredentials) {
-      Toast.makeText(
-        context,
-        "Complete Telegram setup/login in the Telegram tab first.",
-        Toast.LENGTH_LONG,
-      ).show()
-      return
+    // Login-needed states cannot become Ready on their own: toast at once
+    // instead of hanging on awaitReady. Connecting/LoggingOut still wait.
+    when (TelegramManager.authState.value) {
+      is TelegramAuthState.NoCredentials -> {
+        Toast.makeText(
+          context,
+          "Complete Telegram setup/login in the Telegram tab first.",
+          Toast.LENGTH_LONG,
+        ).show()
+        return
+      }
+      is TelegramAuthState.WaitPhone,
+      is TelegramAuthState.WaitCode,
+      is TelegramAuthState.WaitPassword,
+      is TelegramAuthState.Unsupported,
+      is TelegramAuthState.Closed -> {
+        Toast.makeText(
+          context,
+          "Telegram login is not complete. Finish login in the Telegram tab first.",
+          Toast.LENGTH_LONG,
+        ).show()
+        return
+      }
+      else -> Unit
     }
     scope.launch {
       val ready = withContext(Dispatchers.IO) {

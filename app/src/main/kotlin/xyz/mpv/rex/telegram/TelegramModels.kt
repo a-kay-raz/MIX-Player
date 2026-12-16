@@ -5,12 +5,22 @@ sealed interface TelegramAuthState {
   data object NoCredentials : TelegramAuthState
   data object Connecting : TelegramAuthState
   data object WaitPhone : TelegramAuthState
-  data class WaitCode(val phoneNumber: String) : TelegramAuthState
+  data class WaitCode(
+    val phoneNumber: String,
+    /** True when TDLib says another code type can be re-sent (next_type). */
+    val canResend: Boolean = false,
+    /** Server timeout before the code can be re-sent, in seconds. */
+    val resendTimeoutSec: Int = 0,
+  ) : TelegramAuthState
   data class WaitPassword(val hint: String) : TelegramAuthState
   data object Ready : TelegramAuthState
   data object LoggingOut : TelegramAuthState
   data object Closed : TelegramAuthState
-  data class Unsupported(val message: String) : TelegramAuthState
+  data class Unsupported(
+    val message: String,
+    /** True when SetAuthenticationPhoneNumber is accepted from this state. */
+    val canChangeNumber: Boolean = false,
+  ) : TelegramAuthState
 }
 
 enum class TelegramFolderKind {

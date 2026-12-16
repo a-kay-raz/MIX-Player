@@ -12,6 +12,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,11 +21,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.TdApi
 
 /**
@@ -121,6 +120,9 @@ object TelegramManager {
   private val thumbnailRequests = ConcurrentHashMap.newKeySet<Int>()
   private val fileMutexes = ConcurrentHashMap<Int, Mutex>()
   private val foldersMutex = Mutex()
+  // Only the newest loadFolders run may clear _foldersLoading; an older
+  // run finishing while a newer one is queued must not hide its spinner.
+  private val foldersLoadGeneration = AtomicInteger(0)
 
   // Archived chats are only fetched when the Archived Chats filter is on.
   @Volatile
@@ -196,6 +198,10 @@ object TelegramManager {
     credentials = saved
     startClient(saved)
   }
+
+  /** True when api_id/api_hash are saved; does not start TDLib. */
+  fun hasSavedCredentials(context: Context): Boolean =
+    credentials != null || TelegramCredentialsStore(context).load() != null
 
   fun saveCredentials(context: Context, apiId: Int, apiHash: String) {
     appContext = context.applicationContext
@@ -371,6 +377,16 @@ object TelegramManager {
     publishExplicitDownloadIds()
   }
 
+  private fun persistExplicitDownloads() {
+    val context = appContext ?: return
+    explicitDownloadsPrefs(context).edit()
+      .putStringSet(
+        "explicit_file_ids",
+        persistedExplicitDownloads.map { it.toString() }.toSet(),
+      )
+      .apply()
+  }
+
   private fun clearExplicitDownloads(context: Context) {
     persistedExplicitDownloads.clear()
     pendingStreamCleanup.clear()
@@ -488,7 +504,11 @@ object TelegramManager {
       }
       is TdApi.AuthorizationStateWaitCode -> {
         val info = state.codeInfo
-        _authState.value = TelegramAuthState.WaitCode(info?.phoneNumber ?: "")
+        _authState.value = TelegramAuthState.WaitCode(
+          phoneNumber = info?.phoneNumber ?: "",
+          canResend = info?.nextType != null,
+          resendTimeoutSec = info?.timeout ?: 0,
+        )
       }
       is TdApi.AuthorizationStateWaitPassword -> {
         _authState.value = TelegramAuthState.WaitPassword(state.passwordHint ?: "")
@@ -519,7 +539,17 @@ object TelegramManager {
         streamSessions.clear()
         explicitDownloads.clear()
         streamedFileIds.clear()
-        publishExplicitDownloadIds()
+        // Persisted explicit/streamed fileIds belong to the closed
+        // session's account; a different account logging in next must not
+        // inherit its Downloaded badges or play-only cleanup marks.
+        val closedContext = appContext
+        if (closedContext != null) {
+          clearExplicitDownloads(closedContext)
+        } else {
+          persistedExplicitDownloads.clear()
+          pendingStreamCleanup.clear()
+          publishExplicitDownloadIds()
+        }
         thumbnailRequests.clear()
         _folders.value = emptyList()
         _meName.value = null
@@ -542,11 +572,57 @@ object TelegramManager {
           _authState.value = TelegramAuthState.Closed
         }
       }
+      is TdApi.AuthorizationStateWaitRegistration -> {
+        _authState.value = TelegramAuthState.Unsupported(
+          "This phone number is not registered on Telegram yet. " +
+            "Registration is not supported here: register in the official " +
+            "Telegram app first, then log in here. Or change the number.",
+          canChangeNumber = true,
+        )
+      }
+      is TdApi.AuthorizationStateWaitEmailAddress -> {
+        _authState.value = TelegramAuthState.Unsupported(
+          "Telegram is asking for an email address to authorize this " +
+            "login, which is not supported here. Change the number to " +
+            "log in with a phone number instead, or reset setup.",
+          canChangeNumber = true,
+        )
+      }
+      is TdApi.AuthorizationStateWaitEmailCode -> {
+        val pattern = state.codeInfo?.emailAddressPattern?.takeIf { it.isNotBlank() }
+        _authState.value = TelegramAuthState.Unsupported(
+          "Telegram sent a login code to your email" +
+            (if (pattern != null) " ($pattern)" else "") +
+            ". Email-code login is not supported here. Change the number " +
+            "to log in with a phone number instead, or reset setup.",
+          canChangeNumber = true,
+        )
+      }
+      is TdApi.AuthorizationStateWaitOtherDeviceConfirmation -> {
+        val link = state.link?.takeIf { it.isNotBlank() }
+        _authState.value = TelegramAuthState.Unsupported(
+          "Confirm this login on another device: open Telegram on a " +
+            "device where you are already logged in and confirm" +
+            (if (link != null) " using this link:\n$link" else "") +
+            ". This screen continues automatically once confirmed.",
+        )
+      }
+      is TdApi.AuthorizationStateWaitPremiumPurchase -> {
+        _authState.value = TelegramAuthState.Unsupported(
+          "Telegram requires a Premium purchase to log in with this " +
+            "phone number, which is not supported here. Change the " +
+            "number or reset setup.",
+          canChangeNumber = true,
+        )
+      }
+      is TdApi.AuthorizationStateClosing -> {
+        _authState.value = TelegramAuthState.LoggingOut
+      }
       else -> {
         Log.d(TAG, "Unhandled authorization state: $state")
         _authState.value = TelegramAuthState.Unsupported(
-          "This login step is not supported in the app (${state?.javaClass?.simpleName ?: "unknown"}). " +
-            "Complete login in the Telegram app first, then try here again.",
+          "This login step is not supported in the app " +
+            "(${state?.javaClass?.simpleName ?: "unknown"}). Reset setup to start over.",
         )
       }
     }
@@ -589,6 +665,28 @@ object TelegramManager {
       _error.value = null
       try {
         current.send(TdApi.CheckAuthenticationCode(code.trim()))
+      } catch (e: Exception) {
+        _error.value = humanizeError(e)
+      } finally {
+        _busy.value = false
+      }
+    }
+  }
+
+  /**
+   * Re-sends the OTP. TDLib accepts this only in WaitCode when next_type
+   * is not null and the server timeout has passed; the UI enables the
+   * button from WaitCode.canResend/resendTimeoutSec.
+   */
+  fun resendCode() {
+    val current = client ?: return
+    scope.launch {
+      _busy.value = true
+      _error.value = null
+      try {
+        current.send(
+          TdApi.ResendAuthenticationCode(TdApi.ResendCodeReasonUserRequest()),
+        )
       } catch (e: Exception) {
         _error.value = humanizeError(e)
       } finally {
@@ -664,6 +762,7 @@ object TelegramManager {
   private suspend fun loadFolders() {
     val current = client ?: return
     if (_authState.value != TelegramAuthState.Ready) return
+    val myGeneration = foldersLoadGeneration.incrementAndGet()
     foldersMutex.withLock {
       _foldersLoading.value = true
       try {
@@ -692,6 +791,8 @@ object TelegramManager {
             if (!seenChatIds.add(chatId)) continue
             val chat = chatCache[chatId] ?: try {
               current.send(TdApi.GetChat(chatId)).also { chatCache[chatId] = it }
+            } catch (e: CancellationException) {
+              throw e
             } catch (e: Exception) {
               null
             }
@@ -707,6 +808,8 @@ object TelegramManager {
             val savedChat = current.send(TdApi.CreatePrivateChat(myId, true))
             chatCache[savedChat.id] = savedChat
             folderFromChat(savedChat)?.let { result.add(it) }
+          } catch (e: CancellationException) {
+            throw e
           } catch (e: Exception) {
             Log.w(TAG, "CreatePrivateChat(Saved Messages) failed", e)
           }
@@ -717,11 +820,17 @@ object TelegramManager {
             .thenBy { it.title.lowercase() },
         )
         _folders.value = result
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         Log.w(TAG, "loadFolders failed", e)
         _error.value = humanizeError(e)
       } finally {
-        _foldersLoading.value = false
+        // Only the newest run clears the spinner; a newer queued run
+        // keeps it until it finishes itself.
+        if (myGeneration == foldersLoadGeneration.get()) {
+          _foldersLoading.value = false
+        }
       }
     }
   }
@@ -1162,14 +1271,27 @@ object TelegramManager {
 
   fun requestThumbnail(fileId: Int) {
     val current = client ?: return
+    // Already downloaded (or downloading): fileState is the proof, a new
+    // DownloadFile would only restart/spam. A completed flag with no path
+    // is stale (cache cleared), so that still re-requests.
+    val known = _fileStates.value[fileId]?.local
+    if (known != null &&
+      (known.isDownloadingActive ||
+        (known.isDownloadingCompleted && !known.path.isNullOrBlank()))
+    ) {
+      return
+    }
     if (!thumbnailRequests.add(fileId)) return
     scope.launch {
       try {
         val file = current.send(TdApi.DownloadFile(fileId, 1, 0L, 0L, false))
         _fileStates.value = _fileStates.value + (file.id to file)
       } catch (e: Exception) {
-        thumbnailRequests.remove(fileId)
         Log.w(TAG, "thumbnail download failed for $fileId", e)
+      } finally {
+        // Always release the id: on failure a later composition/entry can
+        // retry, on success the fileState guard above stops re-requests.
+        thumbnailRequests.remove(fileId)
       }
     }
   }
@@ -1217,8 +1339,12 @@ object TelegramManager {
         // Bounded range fully inside the window (demuxer back-read):
         // auxiliary. It must not become a new main stream or move
         // mainPosition. One reaching past the window end is not auxiliary:
-        // nothing would download its tail.
+        // nothing would download its tail. One starting before the window
+        // start is not auxiliary either: the window download never fetches
+        // those bytes, so an auxiliary wait would hang until timeout; it
+        // falls through to a main stream and re-aims the window instead.
         !openEnded && session.mainRefCount > 0 &&
+          session.windowStart >= 0L && start >= session.windowStart &&
           session.windowEnd > 0L && end < session.windowEnd -> {
           session.auxRefCount++
           StreamHandle(
@@ -1583,9 +1709,9 @@ object TelegramManager {
   /**
    * Waits until at least [minBytes] are readable from [offset] (or the file
    * is complete / timeout). Fast path returns cached UpdateFile state with
-   * no TDLib round trip; waiting subscribes to _fileStates instead of
-   * polling GetFile, with a slow fallback poll in case an update is missed
-   * or the download stalled inactive.
+   * no TDLib round trip; waiting polls the cached _fileStates value (so a
+   * released handle exits at once), with a slow GetFile fallback in case
+   * an update is missed or the download stalled inactive.
    */
   suspend fun waitForBytes(
     handle: StreamHandle,
@@ -1596,6 +1722,9 @@ object TelegramManager {
   ): TdApi.File? {
     val fileId = handle.fileId
     val cached = _fileStates.value[fileId]
+    // Connection already closed by mpv: fail at once instead of waiting
+    // out the timeout (and never re-aim the window for a dead stream).
+    if (handle.released) return cached
     if (bytesAvailable(cached, offset, minBytes, fileSize)) {
       if (!handle.isProbe && !handle.isAuxiliary && !isStaleMain(handle)) {
         // Kick window extension early, before the playhead reaches the end.
@@ -1635,15 +1764,25 @@ object TelegramManager {
     }
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
+      if (handle.released) return latest
       if (bytesAvailable(latest, offset, minBytes, fileSize)) return latest
       val remaining = deadline - System.currentTimeMillis()
       if (remaining <= 0L) return latest
-      val updated = withTimeoutOrNull(minOf(remaining, 2_000L)) {
-        _fileStates.first { states ->
-          bytesAvailable(states[fileId], offset, minBytes, fileSize)
-        }[fileId]
+      // Poll the state value (cheap) so a release during the wait exits
+      // within ~100 ms; a flow collect would only wake on file updates.
+      val sliceDeadline = System.currentTimeMillis() + minOf(remaining, 2_000L)
+      var updated: TdApi.File? = null
+      while (System.currentTimeMillis() < sliceDeadline) {
+        if (handle.released) return latest
+        val state = _fileStates.value[fileId]
+        if (bytesAvailable(state, offset, minBytes, fileSize)) {
+          updated = state
+          break
+        }
+        delay(100L)
       }
       if (updated != null) return updated
+      if (handle.released) return latest
       if (isStaleMain(handle)) return latest
       // Fallback: refresh state, and re-ensure only when the download is
       // not already running towards this offset. Re-ensuring every 2 s
@@ -1675,14 +1814,35 @@ object TelegramManager {
   }
 
   suspend fun awaitReady(timeoutMs: Long): Boolean {
-    if (_authState.value == TelegramAuthState.Ready) return true
-    val result = withTimeoutOrNull(timeoutMs) {
-      while (_authState.value != TelegramAuthState.Ready) {
-        delay(200)
+    val deadline = System.currentTimeMillis() + timeoutMs
+    // Startup race: ensureStarted launches pending-stream cleanup before
+    // startClient flips NoCredentials -> Connecting, so NoCredentials gets
+    // a short grace before it counts as "no login coming".
+    var noCredentialsSinceMs = 0L
+    while (true) {
+      when (_authState.value) {
+        is TelegramAuthState.Ready -> return true
+        // States that only user action in the Telegram tab can move:
+        // waiting the full timeout would just hang play/poster callers.
+        is TelegramAuthState.WaitPhone,
+        is TelegramAuthState.WaitCode,
+        is TelegramAuthState.WaitPassword,
+        is TelegramAuthState.Unsupported,
+        is TelegramAuthState.Closed -> return false
+        is TelegramAuthState.NoCredentials -> {
+          if (noCredentialsSinceMs == 0L) {
+            noCredentialsSinceMs = System.currentTimeMillis()
+          }
+          if (System.currentTimeMillis() - noCredentialsSinceMs >= 2_000L) {
+            return false
+          }
+        }
+        // Connecting / LoggingOut (recreate -> Connecting -> next state).
+        else -> noCredentialsSinceMs = 0L
       }
-      true
+      if (System.currentTimeMillis() >= deadline) return false
+      delay(200L)
     }
-    return result == true
   }
 
   // ---------------------------------------------------------------- cache / download
@@ -1704,6 +1864,17 @@ object TelegramManager {
     scope.launch {
       _busy.value = true
       try {
+        // Snapshot before wiping: streamed files still playing - their
+        // play-only mark must survive or the bytes re-downloaded after
+        // the wipe would stay behind as a "downloaded" file when the
+        // stream closes.
+        val activeStreamedIds = streamedFileIds.filter { fileId ->
+          val session = streamSessions[fileId]
+          session != null && synchronized(session) {
+            session.mainRefCount > 0 || session.probeRefCount > 0 ||
+            session.auxRefCount > 0
+          }
+        }.toSet()
         val stats = current.send(
           TdApi.OptimizeStorage(
             0L,
@@ -1718,9 +1889,23 @@ object TelegramManager {
           ),
         )
         thumbnailRequests.clear()
-        streamedFileIds.clear()
+        // Cached copies are gone: persisted explicit downloads no longer
+        // exist in the cache, so their Downloaded badge must go too (the
+        // copy in the public Downloads folder is untouched). In-progress
+        // explicit downloads keep their mark.
+        persistedExplicitDownloads.clear()
+        persistExplicitDownloads()
+        publishExplicitDownloadIds()
+        streamedFileIds.retainAll(activeStreamedIds)
         pendingStreamCleanup.clear()
         persistStreamedFileIds()
+        // Refresh every known file state so no stale completed/path (and
+        // no false Downloaded badge) lingers in the UI.
+        // Visible thumbnails re-request themselves: their completed flag
+        // flips to false in the refreshed state.
+        _fileStates.value.keys.toList().forEach { fileId ->
+          getFileState(fileId)
+        }
         // Cached bytes are gone; forget window tracking (keep refcounts) so
         // the next read restarts the window instead of trusting stale state.
         streamSessions.values.forEach { session ->
