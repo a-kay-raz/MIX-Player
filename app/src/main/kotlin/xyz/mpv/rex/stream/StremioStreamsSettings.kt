@@ -1,0 +1,597 @@
+package xyz.mpv.rex.stream
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import xyz.mpv.rex.ui.browser.states.EmptyState
+import xyz.mpv.rex.ui.browser.states.LoadingState
+import xyz.mpv.rex.ui.player.PlayerActivity
+
+// ------------------------------------------------------------------ streams
+
+@Composable
+internal fun StreamStreams(
+  type: String,
+  id: String,
+  title: String,
+  addons: List<StremioAddon>,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val sortOrder by StremioStore.sortOrder.collectAsState()
+  var streams by remember(type, id) { mutableStateOf<List<StremioStream>?>(null) }
+  var starting by remember { mutableStateOf(false) }
+
+  val streamAddons = remember(addons, type, id) {
+    addons.filter { it.manifest.hasResource("stream", type, id) }
+  }
+
+  LaunchedEffect(type, id, streamAddons) {
+    streams = StremioClient.forAddonsParallel(streamAddons) { addon ->
+      StremioClient.fetchStreams(addon, type, id)
+    }
+  }
+
+  val current = streams
+  when {
+    current == null -> LoadingState(
+      icon = Icons.Filled.PlayArrow,
+      title = "Loading streams",
+      message = "Asking your addons, please wait",
+    )
+    streamAddons.isEmpty() -> EmptyState(
+      icon = Icons.Filled.Movie,
+      title = "No stream addons",
+      message = "None of your enabled addons provide streams for this title. " +
+        "Add a stream addon in StreaM settings.",
+    )
+    current.isEmpty() -> EmptyState(
+      icon = Icons.Filled.Movie,
+      title = "No streams found",
+      message = "Your addons returned no streams for this title.",
+    )
+    else -> {
+      val sorted = remember(current, sortOrder) { sortStreams(current, sortOrder) }
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+      ) {
+        item(key = "header") {
+          StreamSectionHeader(title = title)
+        }
+        itemsIndexed(sorted, key = { index, stream ->
+          "$index-${stream.addonName}-${stream.url ?: stream.infoHash ?: stream.ytId ?: ""}"
+        }) { _, stream ->
+          StreamRow(
+            stream = stream,
+            onClick = {
+              when {
+                stream.isPlayable -> {
+                  if (starting) return@StreamRow
+                  starting = true
+                  scope.launch {
+                    try {
+                      playStream(context, stream, type, id, title, addons)
+                    } finally {
+                      starting = false
+                    }
+                  }
+                }
+                stream.ytId != null -> openExternal(
+                  context,
+                  "https://www.youtube.com/watch?v=${stream.ytId}",
+                )
+                stream.externalUrl != null -> openExternal(context, stream.externalUrl)
+                stream.isTorrent -> Toast.makeText(
+                  context,
+                  "Torrent streams are not supported",
+                  Toast.LENGTH_LONG,
+                ).show()
+                else -> Toast.makeText(
+                  context,
+                  "This stream cannot be played",
+                  Toast.LENGTH_LONG,
+                ).show()
+              }
+            },
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun StreamRow(stream: StremioStream, onClick: () -> Unit) {
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = MaterialTheme.colorScheme.surface,
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onClick() },
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = stream.displayName,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.Medium,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val detail = stream.displayTitle
+        if (!detail.isNullOrBlank() && detail != stream.displayName) {
+          Text(
+            text = detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        val badges = buildList {
+          add(stream.addonName)
+          stream.videoSizeBytes?.let { if (it > 0) add(formatBytes(it)) }
+          if (stream.isTorrent) add("Torrent - not supported")
+          if (stream.ytId != null) add("YouTube - opens externally")
+          if (stream.externalUrl != null && stream.url == null) add("Opens externally")
+        }
+        Text(
+          text = badges.joinToString("  •  "),
+          style = MaterialTheme.typography.bodySmall,
+          color = if (stream.isTorrent) {
+            MaterialTheme.colorScheme.error
+          } else {
+            MaterialTheme.colorScheme.primary
+          },
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (stream.isPlayable) {
+        Icon(
+          Icons.Filled.PlayArrow,
+          contentDescription = "Play",
+          tint = MaterialTheme.colorScheme.primary,
+        )
+      }
+    }
+  }
+}
+
+private fun openExternal(context: Context, url: String) {
+  try {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
+  } catch (e: Exception) {
+    Toast.makeText(context, "Could not open link: ${e.message}", Toast.LENGTH_LONG).show()
+  }
+}
+
+/**
+ * Plays an HTTP stream in the app player. Subtitles are fetched from every
+ * enabled addon that declares the subtitles resource and handed to the
+ * player through its existing "subs" intent extra; stream request headers
+ * (behaviorHints.proxyHeaders) go through the "headers" extra.
+ */
+private suspend fun playStream(
+  context: Context,
+  stream: StremioStream,
+  type: String,
+  id: String,
+  title: String,
+  addons: List<StremioAddon>,
+) {
+  val url = stream.url ?: return
+  val subtitleAddons = addons.filter { it.manifest.hasResource("subtitles", type, id) }
+  val subtitles = if (subtitleAddons.isEmpty()) {
+    emptyList()
+  } else {
+    withTimeoutOrNull(6_000L) {
+      StremioClient.forAddonsParallel(subtitleAddons) { addon ->
+        StremioClient.fetchSubtitles(addon, type, id)
+      }
+    } ?: emptyList()
+  }
+
+  val uri = Uri.parse(url)
+  val intent = Intent(Intent.ACTION_VIEW, uri)
+  intent.setClass(context, PlayerActivity::class.java)
+  intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+  intent.putExtra("internal_launch", true)
+  intent.putExtra("launch_source", "stream")
+  intent.putExtra("title", title)
+  if (stream.requestHeaders.isNotEmpty()) {
+    val flattened = stream.requestHeaders.entries
+      .flatMap { listOf(it.key, it.value) }
+      .toTypedArray()
+    intent.putExtra("headers", flattened)
+  }
+  if (subtitles.isNotEmpty()) {
+    val subUris = subtitles.map { Uri.parse(it.url) }.distinct().toTypedArray()
+    intent.putExtra("subs", subUris)
+  }
+  intent.setDataAndType(uri, "video/*")
+  if (context !is Activity) {
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  context.startActivity(intent)
+}
+
+// ------------------------------------------------------------------ settings
+
+@Composable
+internal fun StreamSettings(addons: List<StremioAddon>) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val sortOrder by StremioStore.sortOrder.collectAsState()
+
+  var urlInput by remember { mutableStateOf("") }
+  var adding by remember { mutableStateOf(false) }
+  var addError by remember { mutableStateOf<String?>(null) }
+  var refreshing by remember { mutableStateOf(false) }
+
+  fun addAddon() {
+    val baseUrl = StremioClient.normalizeBaseUrl(urlInput)
+    if (baseUrl == null) {
+      addError = "Enter a valid addon manifest URL, for example " +
+        "https://example.com/manifest.json"
+      return
+    }
+    if (adding) return
+    adding = true
+    addError = null
+    scope.launch {
+      try {
+        val (manifest, manifestJson) = StremioClient.fetchManifest(baseUrl)
+        StremioStore.addOrReplace(
+          context,
+          StremioAddon(baseUrl = baseUrl, manifest = manifest, manifestJson = manifestJson),
+        )
+        urlInput = ""
+        Toast.makeText(context, "Added ${manifest.name}", Toast.LENGTH_SHORT).show()
+        if (manifest.configurationRequired) {
+          Toast.makeText(
+            context,
+            "${manifest.name} needs configuration on its own page before it works",
+            Toast.LENGTH_LONG,
+          ).show()
+        }
+      } catch (e: Exception) {
+        addError = "Could not add addon: ${e.message ?: "unknown error"}"
+      } finally {
+        adding = false
+      }
+    }
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+    verticalArrangement = Arrangement.spacedBy(3.dp),
+  ) {
+    item(key = "add-header") {
+      StreamSectionHeader(title = "Add addon")
+    }
+    item(key = "add-form") {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp),
+      ) {
+        OutlinedTextField(
+          value = urlInput,
+          onValueChange = { urlInput = it },
+          placeholder = { Text("https://example.com/manifest.json") },
+          label = { Text("Addon manifest URL") },
+          singleLine = true,
+          shape = MaterialTheme.shapes.large,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+          onClick = { addAddon() },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp),
+          shape = MaterialTheme.shapes.large,
+        ) {
+          if (adding) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(20.dp),
+              color = MaterialTheme.colorScheme.onPrimary,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Checking manifest...")
+          } else {
+            Icon(Icons.Filled.Add, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Add addon")
+          }
+        }
+        addError?.let { message ->
+          Spacer(modifier = Modifier.height(8.dp))
+          StreamErrorBanner(message)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = "Paste the manifest URL of any Stremio addon. " +
+            "No Stremio account is needed.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.outline,
+        )
+      }
+    }
+
+    item(key = "addons-header") {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        StreamSectionHeader(
+          title = "Your addons",
+          modifier = Modifier.weight(1f),
+        )
+        if (addons.isNotEmpty()) {
+          IconButton(
+            onClick = {
+              if (refreshing) return@IconButton
+              refreshing = true
+              scope.launch {
+                var failed = 0
+                for (addon in addons) {
+                  try {
+                    val (manifest, manifestJson) =
+                      StremioClient.fetchManifest(addon.baseUrl)
+                    StremioStore.addOrReplace(
+                      context,
+                      addon.copy(manifest = manifest, manifestJson = manifestJson),
+                    )
+                  } catch (e: Exception) {
+                    failed++
+                  }
+                }
+                refreshing = false
+                Toast.makeText(
+                  context,
+                  if (failed == 0) {
+                    "Addons refreshed"
+                  } else {
+                    "$failed addon(s) could not be refreshed"
+                  },
+                  Toast.LENGTH_SHORT,
+                ).show()
+              }
+            },
+          ) {
+            Icon(Icons.Filled.Refresh, contentDescription = "Refresh addons")
+          }
+        }
+      }
+    }
+
+    if (addons.isEmpty()) {
+      item(key = "addons-empty") {
+        Text(
+          text = "No addons added yet.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.outline,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+        )
+      }
+    }
+
+    itemsIndexed(addons, key = { _, addon -> addon.baseUrl }) { index, addon ->
+      Surface(
+        shape = RoundedCornerShape(2.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            PosterImage(
+              url = addon.manifest.logo,
+              contentDescription = addon.manifest.name,
+              modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp)),
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = addon.manifest.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              val summary = buildList {
+                if (addon.manifest.version.isNotBlank()) {
+                  add("v${addon.manifest.version}")
+                }
+                if (addon.manifest.catalogs.isNotEmpty()) {
+                  add("${addon.manifest.catalogs.size} catalogs")
+                }
+                if (addon.manifest.resourceNames.isNotEmpty()) {
+                  add(addon.manifest.resourceNames.joinToString(", "))
+                }
+              }.joinToString("  •  ")
+              if (summary.isNotBlank()) {
+                Text(
+                  text = summary,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.outline,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Text(
+                text = addon.baseUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Switch(
+              checked = addon.enabled,
+              onCheckedChange = { StremioStore.setEnabled(context, addon.baseUrl, it) },
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IconButton(
+              onClick = { StremioStore.move(context, addon.baseUrl, -1) },
+              enabled = index > 0,
+            ) {
+              Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
+            }
+            IconButton(
+              onClick = { StremioStore.move(context, addon.baseUrl, 1) },
+              enabled = index < addons.lastIndex,
+            ) {
+              Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+            }
+            IconButton(
+              onClick = { StremioStore.remove(context, addon.baseUrl) },
+            ) {
+              Icon(
+                Icons.Filled.Delete,
+                contentDescription = "Remove addon",
+                tint = MaterialTheme.colorScheme.error,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    item(key = "sort-header") {
+      StreamSectionHeader(title = "Stream order")
+    }
+    items(StreamSortOrder.entries, key = { it.name }) { order ->
+      Surface(
+        shape = RoundedCornerShape(2.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+          .fillMaxWidth()
+          .clickable { StremioStore.setSortOrder(context, order) },
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          RadioButton(
+            selected = sortOrder == order,
+            onClick = { StremioStore.setSortOrder(context, order) },
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Column {
+            Text(
+              text = when (order) {
+                StreamSortOrder.Default -> "Addon order"
+                StreamSortOrder.Quality -> "Highest quality first"
+                StreamSortOrder.Size -> "Largest size first"
+              },
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+            )
+            Text(
+              text = when (order) {
+                StreamSortOrder.Default -> "Streams in the order your addons return them"
+                StreamSortOrder.Quality -> "2160p, 1080p, 720p and so on, from stream titles"
+                StreamSortOrder.Size -> "By file size when the addon reports it"
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+        }
+      }
+    }
+
+    item(key = "cache-header") {
+      StreamSectionHeader(title = "Cache")
+    }
+    item(key = "cache-clear") {
+      OutlinedButton(
+        onClick = {
+          StremioClient.clearPosterCache()
+          Toast.makeText(context, "Poster cache cleared", Toast.LENGTH_SHORT).show()
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp)
+          .height(52.dp),
+        shape = MaterialTheme.shapes.large,
+      ) {
+        Text("Clear poster cache")
+      }
+    }
+  }
+}
