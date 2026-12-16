@@ -296,7 +296,7 @@ class PlayerActivity :
 
       override fun onPauseStateChanged(isPaused: Boolean) {
         handlePauseStateChange(isPaused)
-        if (!isPaused && !isReady && !viewModel.isLoadingFile.value && !isAutoAdvancing) {
+        if (!isPaused && !isReady && !viewModel.isLoadingFile.value && !isAutoAdvancing && !streamRetryInProgress) {
           isReady = true
         }
       }
@@ -352,6 +352,7 @@ class PlayerActivity :
 
       override fun onFileLoaded() {
         Log.d(TAG, "onFileLoaded called")
+        streamRetryInProgress = false
         lastFileLoadedTimeMs = SystemClock.elapsedRealtime()
         val wasAutoAdvancing = isAutoAdvancing
         isAutoAdvancing = false
@@ -387,7 +388,7 @@ class PlayerActivity :
       override fun onPlaybackRestart() {
         if (isFinishing || isUserFinishing || player.isExiting || MPVLifecycleLock.isTearingDown.value) return
         player.isExiting = false
-        if (!isReady && !viewModel.isLoadingFile.value && !isAutoAdvancing) {
+        if (!isReady && !viewModel.isLoadingFile.value && !isAutoAdvancing && !streamRetryInProgress) {
           isReady = true
         }
         viewModel.playbackManager.onPlaybackRestart()
@@ -546,6 +547,9 @@ class PlayerActivity :
   // times instead of leaving a black player or finishing to home.
   private var streamDropRetryCount = 0
   private var lastStreamDropRetryMs = 0L
+  // True while a dropped-stream reload is in flight. EOF/pause events from
+  // the outgoing file must not re-arm isReady or finish the player meanwhile.
+  private var streamRetryInProgress = false
   // PRELOAD-RESUME-STATE-V1
   private val playbackLoadGeneration = AtomicLong(0L)
   private var playbackStateLoadJob: kotlinx.coroutines.Job? = null
@@ -960,13 +964,17 @@ class PlayerActivity :
       (playableUriParsed?.scheme == "http" || playableUriParsed?.scheme == "https") &&
       playableUriParsed.host != "127.0.0.1" && playableUriParsed.host != "localhost"
     // Let ffmpeg reconnect when a stream host (FSL/PixelDrain type) drops the
-    // connection mid-playback instead of ending the file. Cleared for local
-    // and Telegram loopback playback so nothing else changes behaviour.
+    // connection mid-playback instead of ending the file. Only seekable
+    // streams reconnect (Range request at the drop offset); do NOT add
+    // reconnect_streamed — for HLS/non-Range hosts ffmpeg then reconnects
+    // from the wrong offset and the demuxer dies on duplicate/garbage data.
+    // Cleared for local and Telegram loopback playback.
+    if (isRemoteHttpStream) recordStreamEvent("Stream started")
     runCatching {
       MPVLib.setPropertyString(
         "stream-lavf-o",
         if (isRemoteHttpStream) {
-          "reconnect=1,reconnect_streamed=1,reconnect_delay_max=10"
+          "reconnect=1,reconnect_delay_max=10"
         } else {
           ""
         },
@@ -977,14 +985,17 @@ class PlayerActivity :
       add("pause=yes")
       preparedState.startPositionSeconds?.let { add("start=$it") }
       if (isRemoteHttpStream) {
-        // Per-file only: a real readahead cache for HTTP streams (mpv's
-        // default is ~1 s) so short network hiccups do not stall or kill
-        // playback. 32 MiB cap keeps memory bounded on the phone.
+        // Per-file only: a modest readahead cache for HTTP streams (mpv's
+        // default is ~1 s) so short network hiccups do not stall playback.
+        // Kept small on purpose: a 30 s/32 MiB cache fills, then the HTTP
+        // connection sits idle while it drains and file hosts/CDNs close
+        // idle connections — the next read then EOFs mid-file. 10 s keeps
+        // the connection active. cache-pause-wait stays at mpv's default
+        // so an underrun pauses cleanly instead of burst-reading.
         add("cache=yes")
-        add("cache-pause-wait=0")
-        add("demuxer-readahead-secs=30")
-        add("demuxer-max-bytes=33554432")
-        add("demuxer-max-back-bytes=8388608")
+        add("demuxer-readahead-secs=10")
+        add("demuxer-max-bytes=16777216")
+        add("demuxer-max-back-bytes=4194304")
       }
       if (isTelegramStream) {
         // Per-file only (reset on next file, global defaults untouched):
@@ -1901,6 +1912,9 @@ class PlayerActivity :
    */
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+    recordStreamEvent(
+      "Configuration changed, orientation=" + newConfig.orientation,
+    )
     val isPortrait = newConfig.orientation == Configuration.ORIENTATION_PORTRAIT
     viewModel.onOrientationChanged(isPortrait)
     if (isReady) {
@@ -1981,6 +1995,12 @@ class PlayerActivity :
    */
   private fun handleEndOfFile(isEof: Boolean) {
     if (isEof) {
+      if (streamRetryInProgress) {
+        // EOF from the outgoing file / a failed reload attempt. Never let
+        // it finish the player while a reconnect reload is in flight.
+        Log.w(TAG, "handleEndOfFile: ignoring EOF during stream reconnect reload")
+        return
+      }
       if (!isReady || isAutoAdvancing || viewModel.isLoadingFile.value) {
         Log.w(
           TAG,
@@ -2008,11 +2028,13 @@ class PlayerActivity :
         return
       }
 
-      // Duration unknown but we played well into an HTTP stream: a dropped
-      // connection also lands here, and without this the player finished
-      // straight to home (close-after-EOF defaults on).
+      // Duration unknown on an HTTP stream: a dropped connection or a
+      // failed reload also lands here (position may even read 0), and
+      // without this the player finished straight to home
+      // (close-after-EOF defaults on). An HTTP stream only finishes the
+      // player at a known, genuinely reached end (handled above/below).
       val currentPath = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
-      if (currentDuration <= 2 && currentPos > 10 &&
+      if (currentDuration <= 2 &&
         (currentPath?.startsWith("http://") == true || currentPath?.startsWith("https://") == true)
       ) {
         Log.w(TAG, "handleEndOfFile: EOF with unknown duration at pos=$currentPos, treating as stream drop")
@@ -2074,21 +2096,11 @@ class PlayerActivity :
     val now = SystemClock.elapsedRealtime()
     if (now - lastStreamDropRetryMs > 120_000L) streamDropRetryCount = 0
 
-    fun recordDiagnostic(message: String) {
-      runCatching {
-        getSharedPreferences("stream_diagnostics", MODE_PRIVATE)
-          .edit()
-          .putString(
-            "last_stream_error",
-            "$message (position ${currentPos}s of ${currentDuration}s, " +
-              java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.ENGLISH)
-                .format(java.util.Date()) + ")",
-          )
-          .apply()
-      }
-    }
+    fun recordDiagnostic(message: String) =
+      recordStreamDiagnostic(message, currentPos, currentDuration)
 
     if (streamDropRetryCount >= 3) {
+      streamRetryInProgress = false
       recordDiagnostic("Stream connection lost, retries exhausted")
       android.widget.Toast.makeText(
         this,
@@ -2108,13 +2120,63 @@ class PlayerActivity :
       android.widget.Toast.LENGTH_SHORT,
     ).show()
     isReady = false
+    streamRetryInProgress = true
+    val attempt = streamDropRetryCount
     runCatching {
       MPVLib.command(
         "loadfile", path, "replace", "-1",
-        "start=$currentPos,pause=no,cache=yes,cache-pause-wait=0," +
-          "demuxer-readahead-secs=30,demuxer-max-bytes=33554432,demuxer-max-back-bytes=8388608",
+        "start=$currentPos,pause=no,cache=yes," +
+          "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304",
       )
     }.onFailure { Log.e(TAG, "Stream drop retry load failed", it) }
+    // If the reload never loads (host rejects the new connection), do not
+    // sit on a black player forever and do not finish to home either:
+    // clear the guard and tell the user, staying in the player.
+    lifecycleScope.launch {
+      delay(25_000L)
+      if (streamRetryInProgress && streamDropRetryCount == attempt && !isFinishing) {
+        streamRetryInProgress = false
+        recordDiagnostic("Stream reconnect timed out")
+        android.widget.Toast.makeText(
+          this@PlayerActivity,
+          "Stream reconnect failed. Go back and try another link.",
+          android.widget.Toast.LENGTH_LONG,
+        ).show()
+      }
+    }
+  }
+
+  /**
+   * Breadcrumb for StreaM Settings -> Diagnostics: if the process dies
+   * natively (no Java stack, no EOF), the last event + time before death
+   * is the only evidence left on the phone.
+   */
+  private fun recordStreamEvent(event: String) {
+    runCatching {
+      getSharedPreferences("stream_diagnostics", MODE_PRIVATE)
+        .edit()
+        .putString(
+          "last_stream_event",
+          event + " (" + java.text.SimpleDateFormat("dd MMM HH:mm:ss", java.util.Locale.ENGLISH)
+            .format(java.util.Date()) + ")",
+        )
+        .apply()
+    }
+  }
+
+  /** Persisted for StreaM Settings -> Diagnostics (screenshot evidence). */
+  private fun recordStreamDiagnostic(message: String, pos: Int, duration: Int) {
+    runCatching {
+      getSharedPreferences("stream_diagnostics", MODE_PRIVATE)
+        .edit()
+        .putString(
+          "last_stream_error",
+          "$message (position ${pos}s of ${duration}s, " +
+            java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.ENGLISH)
+              .format(java.util.Date()) + ")",
+        )
+        .apply()
+    }
   }
 
   /**

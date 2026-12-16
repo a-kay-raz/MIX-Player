@@ -520,6 +520,10 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
     context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
       .getString("last_stream_error", null)
   }
+  val lastStreamEvent = remember {
+    context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
+      .getString("last_stream_event", null)
+  }
 
   fun addAddon() {
     val baseUrl = StremioClient.normalizeBaseUrl(urlInput)
@@ -922,17 +926,29 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
       }
     }
 
-    if (lastStreamError != null) {
+    if (lastStreamError != null || lastStreamEvent != null) {
       item(key = "diagnostics-header") {
         StreamSectionHeader(title = "Diagnostics")
       }
-      item(key = "diagnostics-last-error") {
-        Text(
-          text = "Last stream error: $lastStreamError",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+      if (lastStreamEvent != null) {
+        item(key = "diagnostics-last-event") {
+          Text(
+            text = "Last stream event: $lastStreamEvent",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+          )
+        }
+      }
+      if (lastStreamError != null) {
+        item(key = "diagnostics-last-error") {
+          Text(
+            text = "Last stream error: $lastStreamError",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+          )
+        }
       }
     }
   }
