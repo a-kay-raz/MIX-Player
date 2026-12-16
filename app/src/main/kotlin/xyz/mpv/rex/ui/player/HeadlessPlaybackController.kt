@@ -144,6 +144,12 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
     launchSource: String = "direct_mini_player",
     playlistId: Int? = null,
   ) {
+    // Safe mode: no headless native MPV start; the full player stays
+    // available as an explicit user action.
+    if (xyz.mpv.rex.utils.StartupGuard.safeMode) {
+      Log.w(TAG, "startHeadless: skipped in safe mode")
+      return
+    }
     if (uris.isEmpty() || startIndex < 0 || startIndex >= uris.size) {
       Log.w(TAG, "startHeadless: invalid uris/startIndex")
       return
@@ -223,6 +229,7 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
 
         val initialized = runCatching {
           view.initialize(appContext.filesDir.path, appContext.cacheDir.path)
+          check(MPVLifecycleLock.isNativeInitialized) { "MPV native init failed" }
           // Audio-first: no surface exists off-window, so disable video output.
           MPVLib.setPropertyString("vo", "null")
           MPVLib.setPropertyString("idle", "yes")

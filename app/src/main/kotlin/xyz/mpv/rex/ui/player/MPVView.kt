@@ -76,6 +76,10 @@ class MPVView(
   }
 
   private fun executeOptionedLoad(load: PendingOptionedLoad) {
+    if (!MPVLifecycleLock.isNativeInitialized) {
+      load.onLoadFailure(IllegalStateException("MPV is not initialized"))
+      return
+    }
     runCatching {
       load.beforeLoad {
         MPVLib.command("loadfile", load.filePath, "replace", "-1", load.loadOptions)
@@ -116,6 +120,7 @@ class MPVView(
   }
 
   fun getVideoOutAspect(): Double? {
+    if (!MPVLifecycleLock.isNativeInitialized) return null
     // Try to get aspect from video-params/aspect first
     val rawAspect = MPVLib.getPropertyDouble("video-params/aspect")
     val rotate = MPVLib.getPropertyInt("video-params/rotate") ?: 0
@@ -240,6 +245,7 @@ class MPVView(
    * view can drive the live session and render video once its surface is created.
    */
   fun attachToExistingSession() {
+    if (!MPVLifecycleLock.isNativeInitialized) return
     // Re-enable the GPU VO the headless controller disabled; surfaceCreated() will attach the
     // surface and flip force-window on.
     setVo(if (decoderPreferences.gpuNext.get()) "gpu-next" else "gpu")

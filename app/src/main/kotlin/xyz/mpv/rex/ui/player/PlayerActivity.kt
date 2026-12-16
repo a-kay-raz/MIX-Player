@@ -1832,16 +1832,20 @@ class PlayerActivity :
       } else {
         runCatching {
           player.initialize(filesDir.path, cacheDir.path)
-          mpvInitialized = true
+          // initialize() returning is not proof the native singleton
+          // exists; postInitOptions sets the lifecycle flag.
+          mpvInitialized = MPVLifecycleLock.isNativeInitialized
         }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
       }
       Log.d(TAG, "MPV initialized")
 
       // Configure initial OSD level based on preference
-      runCatching {
-        MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
-      }.onFailure { e ->
-        Log.e(TAG, "Error setting initial osd-level", e)
+      if (mpvInitialized) {
+        runCatching {
+          MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
+        }.onFailure { e ->
+          Log.e(TAG, "Error setting initial osd-level", e)
+        }
       }
 
       // Add observer only after successful initialization; on failure
@@ -1863,6 +1867,14 @@ class PlayerActivity :
    * callback and observers, so playback continues seamlessly with video re-enabled.
    */
   private fun setupMPVForHandoff() {
+    if (!MPVLifecycleLock.isNativeInitialized) {
+      // Ownership flag without a live native session (init failed or
+      // teardown raced us): fall back to a fresh init instead of
+      // attaching to a dead singleton.
+      headlessPlaybackController.detachForHandoff()
+      setupMPV()
+      return
+    }
     if (MPVLifecycleLock.isTearingDown.value) {
       kotlinx.coroutines.runBlocking(Dispatchers.IO) {
         withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }

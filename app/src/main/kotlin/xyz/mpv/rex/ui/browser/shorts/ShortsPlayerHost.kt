@@ -149,9 +149,17 @@ fun ShortsPlayerHost(
                 withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }
             }
         }
+        // Safe mode: no native MPV init from the Shorts tab; the
+        // pager still renders thumbnails and back navigation works.
+        if (xyz.mpv.rex.utils.StartupGuard.safeMode) {
+            return@DisposableEffect onDispose { }
+        }
         MpvConfigSync.prepare(context)
 
         mpvView.initialize(context.filesDir.path, context.cacheDir.path)
+        if (!MPVLifecycleLock.isNativeInitialized) {
+            return@DisposableEffect onDispose { }
+        }
 
         // Default to fitting the whole frame; the per-video decision below switches to
         // crop-fill (panscan) only when the side crop would be small. A panscan/aspect
@@ -174,6 +182,7 @@ fun ShortsPlayerHost(
         onDispose {
             fileLoadedJob?.cancel()
             fileLoadedJob = null
+            if (!MPVLifecycleLock.isNativeInitialized) return@onDispose
             MPVLib.removeObserver(observer)
             previousPanscan?.let { MPVLib.setPropertyDouble("panscan", it) }
             previousAspectOverride?.let { MPVLib.setPropertyDouble("video-aspect-override", it) }
@@ -197,7 +206,9 @@ fun ShortsPlayerHost(
     LaunchedEffect(videoAspect, hostSizePx) {
         val aspect = videoAspect
         val size = hostSizePx
-        if (aspect != null && size.width > 0 && size.height > 0) {
+        if (aspect != null && size.width > 0 && size.height > 0 &&
+            MPVLifecycleLock.isNativeInitialized
+        ) {
             val viewportAspect = size.width.toFloat() / size.height.toFloat()
             val fill = shouldFillShortsViewport(aspect.toFloat(), viewportAspect)
             MPVLib.setPropertyDouble("panscan", if (fill) 1.0 else 0.0)
