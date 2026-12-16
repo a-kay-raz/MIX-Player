@@ -66,7 +66,11 @@ data class StremioManifest(
   val resources: List<StremioResourceDef>,
   val catalogs: List<StremioCatalogDef>,
   val configurationRequired: Boolean,
+  val configurable: Boolean = false,
 ) {
+  /** True when the addon has a configuration page (gear in the addon list). */
+  val isConfigurable: Boolean get() = configurable || configurationRequired
+
   fun hasResource(name: String, type: String, itemId: String): Boolean {
     val def = resources.firstOrNull { it.name == name } ?: return false
     if (def.types.isNotEmpty() && type !in def.types) return false
@@ -185,6 +189,27 @@ object StremioClient {
     return url
   }
 
+  /** Configuration page of an addon: the manifest base with /configure. */
+  fun configureUrl(baseUrl: String): String = "$baseUrl/configure"
+
+  /**
+   * Turns a configuration result link into a manifest base URL, or null when
+   * the link is not an addon install/manifest link. Handles the stremio://
+   * install links configuration pages produce
+   * (stremio://host/<config>/manifest.json) and plain manifest URLs.
+   */
+  fun manifestBaseUrlFromLink(link: String): String? {
+    val trimmed = link.trim()
+    val https = when {
+      trimmed.startsWith("stremio://", true) ->
+        "https://" + trimmed.drop("stremio://".length)
+      trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+      else -> return null
+    }
+    if (!https.contains("manifest.json", true)) return null
+    return normalizeBaseUrl(https.substringBefore('?').substringBefore('#'))
+  }
+
   private fun encodeSegment(value: String): String =
     URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
@@ -276,6 +301,9 @@ object StremioClient {
       resources = resources,
       catalogs = catalogs,
       configurationRequired = behaviorHints?.bool("configurationRequired") == true,
+      // behaviorHints.configurable, or a declared config form in the manifest.
+      configurable = behaviorHints?.bool("configurable") == true ||
+        (root["config"] as? JsonArray)?.isNotEmpty() == true,
     )
   }
 
@@ -624,6 +652,29 @@ object StremioStore {
       current[index] = addon.copy(enabled = current[index].enabled)
     } else {
       current.add(addon)
+    }
+    _addons.value = current
+    persist(context)
+  }
+
+  /**
+   * Replaces the addon at [oldBaseUrl] with [addon] (the configured manifest
+   * URL), keeping its position and enabled state. If the configured URL is
+   * already in the list, that entry is refreshed and the old one removed.
+   */
+  fun replace(context: Context, oldBaseUrl: String, addon: StremioAddon) {
+    val current = _addons.value.toMutableList()
+    val oldIndex = current.indexOfFirst { it.baseUrl == oldBaseUrl }
+    if (oldIndex < 0) {
+      addOrReplace(context, addon)
+      return
+    }
+    val existingIndex = current.indexOfFirst { it.baseUrl == addon.baseUrl }
+    if (existingIndex >= 0 && existingIndex != oldIndex) {
+      current[existingIndex] = addon.copy(enabled = current[existingIndex].enabled)
+      current.removeAt(oldIndex)
+    } else {
+      current[oldIndex] = addon.copy(enabled = current[oldIndex].enabled)
     }
     _addons.value = current
     persist(context)

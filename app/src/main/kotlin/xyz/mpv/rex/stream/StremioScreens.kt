@@ -100,6 +100,7 @@ sealed interface StreamRoute {
   data object Home : StreamRoute
   data object Search : StreamRoute
   data object Settings : StreamRoute
+  data class Configure(val addonBaseUrl: String) : StreamRoute
   data class CatalogAll(val addonBaseUrl: String, val catalogType: String, val catalogId: String) :
     StreamRoute
   data class Details(val preview: StremioMetaPreview) : StreamRoute
@@ -251,6 +252,10 @@ fun StreamTabContent() {
     is StreamRoute.Home -> "StreaM"
     is StreamRoute.Search -> "Search"
     is StreamRoute.Settings -> "StreaM Settings"
+    is StreamRoute.Configure -> {
+      val addon = addons.firstOrNull { it.baseUrl == route.addonBaseUrl }
+      if (addon != null) "Configure ${addon.manifest.name}" else "Configure addon"
+    }
     is StreamRoute.CatalogAll -> {
       val addon = addons.firstOrNull { it.baseUrl == route.addonBaseUrl }
       addon?.manifest?.catalogs
@@ -308,7 +313,7 @@ fun StreamTabContent() {
               Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
             }
           }
-          if (route !is StreamRoute.Settings) {
+          if (route !is StreamRoute.Settings && route !is StreamRoute.Configure) {
             IconButton(onClick = { stack.add(StreamRoute.Settings) }) {
               // Profile-style avatar instead of a gear: red circle, white S.
               Box(
@@ -362,7 +367,25 @@ fun StreamTabContent() {
             addons = addons.filter { it.enabled },
             onOpenDetails = { stack.add(StreamRoute.Details(it)) },
           )
-          is StreamRoute.Settings -> StreamSettings(addons = addons)
+          is StreamRoute.Settings -> StreamSettings(
+            addons = addons,
+            onConfigure = { stack.add(StreamRoute.Configure(it.baseUrl)) },
+          )
+          is StreamRoute.Configure -> {
+            val addon = addons.firstOrNull { it.baseUrl == route.addonBaseUrl }
+            if (addon == null) {
+              EmptyState(
+                icon = Icons.Filled.Movie,
+                title = "Addon not available",
+                message = "This addon is no longer in your list.",
+              )
+            } else {
+              StreamConfigure(
+                addon = addon,
+                onDone = { stack.removeAt(stack.lastIndex) },
+              )
+            }
+          }
           is StreamRoute.CatalogAll -> {
             val addon = addons.firstOrNull { it.baseUrl == route.addonBaseUrl }
             val catalog = addon?.manifest?.catalogs

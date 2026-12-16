@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -373,7 +374,7 @@ private suspend fun playStream(
 // ------------------------------------------------------------------ settings
 
 @Composable
-internal fun StreamSettings(addons: List<StremioAddon>) {
+internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAddon) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
@@ -404,7 +405,8 @@ internal fun StreamSettings(addons: List<StremioAddon>) {
         if (manifest.configurationRequired) {
           Toast.makeText(
             context,
-            "${manifest.name} needs configuration on its own page before it works",
+            "${manifest.name} needs configuration before it works. " +
+              "Tap the gear on its row below to configure it.",
             Toast.LENGTH_LONG,
           ).show()
         }
@@ -584,6 +586,15 @@ internal fun StreamSettings(addons: List<StremioAddon>) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
+              if (addon.manifest.configurationRequired) {
+                Text(
+                  text = "Needs configuration - tap the gear to set it up",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.error,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
             }
             Switch(
               checked = addon.enabled,
@@ -595,6 +606,14 @@ internal fun StreamSettings(addons: List<StremioAddon>) {
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            if (addon.manifest.isConfigurable) {
+              IconButton(onClick = { onConfigure(addon) }) {
+                Icon(
+                  Icons.Filled.Settings,
+                  contentDescription = "Configure addon",
+                )
+              }
+            }
             IconButton(
               onClick = { StremioStore.move(context, addon.baseUrl, -1) },
               enabled = index > 0,
