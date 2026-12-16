@@ -1,94 +1,136 @@
-# REX Player
+# MIX Player
 
 <p align="center">
   <img src="app/src/main/ic_launcher-playstore.png" width="128" height="128" />
 </p>
 
 <p align="center">
-  <b>Feature-rich Android video player based on libmpv.</b>
+  <b>Android video player with Telegram folders and Stremio addons, built on libmpv.</b>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Android-brightgreen.svg" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" />
-  <img src="https://img.shields.io/badge/Kotlin-2.4.10-purple.svg" />
-  <a href="https://github.com/mpvRex/REX-Player/releases"><img src="https://img.shields.io/github/downloads/mpvRex/REX-Player/total?logo=Github"/></a>
-  <img src="https://img.shields.io/github/stars/mpvRex/REX-Player?style=flat&logo=github" />
+  <a href="https://github.com/a-kay-raz/REX-TG/releases"><img src="https://img.shields.io/github/downloads/a-kay-raz/REX-TG/total?logo=Github" /></a>
 </p>
 
-<p align="center">
-  <a href="https://trendshift.io/repositories/65794?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-65794" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/65794/daily?language=Kotlin" alt="mpvRex%2FREX-Player | Trendshift" width="250" height="55"/></a>
-</p>
-
-
-> [!NOTE]
-> **Repository moved**: from `sfsakhawat999/mpvRex` to [mpvRex/REX-Player](https://github.com/mpvRex/REX-Player). Old links will redirect automatically.
-
-REX Player is an advanced, customizable video player for Android. It combines the versatility of libmpv with a modern Jetpack Compose interface and unique user-centric features.
-
----
-
-## Showcase
-
-<div class="image-row" align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/glassplayer.png" width="92%">
-</div>
-
-<div class="image-row" align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/videoscreen.png" width="31%">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/pip.png" width="31%">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/about.png" width="31%">
-</div>
-
-<div class="image-row" align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/playlistwindow.png" width="48%">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/moresheet.png" width="48%">
-</div>
+MIX Player is a personal fork of [REX Player](https://github.com/mpvRex/REX-Player)
+(itself based on mpvEx) that adds two full sections on top of the REX/libmpv
+player: a **Telegram** section where your channels and groups act as video
+folders, and a **StreaM** section that speaks the Stremio addon protocol.
+Everything plays in the same player, with all REX player options intact.
 
 ---
 
 ## Features
 
-- Advanced video playback powered by libmpv, with customizable gestures, frame navigation, zoom, and pan.
-- Browse local files, organize playlists, track watched videos, and enjoy Shorts mode.
-- Stream media from SMB, WebDAV, FTP, direct URLs, and supported web platforms using the optional REX Ytdlp companion app.
-- Customize the player with glass-themed controls, dynamic tabs, subtitle settings, and HDR-to-SDR tone mapping.
-- Share files with nearby devices over your local network.
+### Player (REX / libmpv)
+
+- libmpv playback with hardware/software decoding, HDR, Anime4K modes
+- Customisable controls and layout, gestures, PiP, background playback
+- Subtitles: embedded, external files, online search, styling
+- Audio/subtitle track selection, chapters, speed, aspect ratio, rotation
+- Playlists, recents, resume, network streams (SMB/FTP/WebDAV/HTTP)
+- Portrait and landscape layouts, center transport pill, lock mode
+
+### Telegram section
+
+- Login with your own Telegram account (phone + OTP + 2FA), using your own
+  `api_id` / `api_hash` — no credentials are built in
+- Channels, supergroups, groups and Saved Messages shown as folders
+- Videos (and optionally audio files) inside each folder, with thumbnails,
+  duration, size and date; search inside a folder, sort & view options
+  (folder / tree / library, list / grid), pin channels to the top
+- Streaming playback with a capped prebuffer (about 16 MB ahead), seek,
+  resume, next/previous; full download to the Downloads folder on demand
+- Archived/muted chat filters, cache size and clear in Telegram settings
+
+### StreaM section (Stremio addons)
+
+- Add addons by manifest URL — no Stremio account login needed
+- **Cinemeta is built in**, so catalogs, details, seasons/episodes and cast
+  work out of the box
+- Catalog rows, genre chips, search with live suggestions and relevance
+  ranking, movie/series details with cast photos and episode grouping
+- Streams from all your addons with addon and quality filter chips;
+  configurable addons get a gear to open their configuration page in-app
+- Continue Watching, Library, watched marks, next-episode shortcut,
+  subtitle language preference
+- Torrent (infoHash) streams are listed but marked not supported — only
+  HTTP/direct streams play
+
+### App
+
+- Bottom tabs (Home, Network, Telegram, StreaM, You) can each be hidden or
+  reordered in Settings → Appearance → Bottom Navigation Tabs
+- Dark/light themes, glass interface options from REX
 
 ---
 
 ## Installation
 
-<div align="center">
-  <a href="https://github.com/mpvRex/REX-Player/releases">
-    <img src="https://img.shields.io/badge/Download-Stable_Release-blue?style=for-the-badge&logo=github" alt="Stable Release">
-  </a>
-  <a href="https://mpvrex.github.io/REX-Player">
-    <img src="https://img.shields.io/badge/Download-Preview_Build-orange?style=for-the-badge&logo=github" alt="Preview Release">
-  </a>
-</div>
+1. Download the latest signed **arm64** APK from
+   [GitHub Releases](https://github.com/a-kay-raz/REX-TG/releases).
+2. Install it (allow installs from your browser/file manager if asked).
+   Updates install over previous MIX Player builds; your login, addons and
+   settings are kept.
+3. Requires Android 8.0+ (API 26) on an arm64 device.
 
-<p align="center"><i>Preview builds may be unstable and are intended for testing only.</i></p>
+## Telegram setup
+
+Telegram requires every client app to identify itself with an
+`api_id` / `api_hash` pair, so MIX Player asks for your own:
+
+1. Go to [my.telegram.org](https://my.telegram.org), log in with your phone
+   number (the confirmation code arrives inside the Telegram app).
+2. Open **API development tools** and create an app to get your
+   `api_id` and `api_hash`.
+3. In MIX Player, open the **Telegram** tab and enter them, then log in with
+   your phone number, OTP and 2FA password if you have one.
+
+Your `api_hash` is stored encrypted on the device and is never shared.
+Do not share it with anyone.
+
+## Adding Stremio addons
+
+1. Open the **StreaM** tab and tap the red **S** avatar (StreaM Settings).
+2. Paste an addon **manifest URL** (ends with `manifest.json`) and add it.
+3. Catalogs appear on the StreaM home; addons can be enabled, disabled,
+   reordered or removed from the same screen. Addons that need configuration
+   show a gear icon that opens their configuration page inside the app.
+
+## Limitations
+
+- Torrent/infoHash streams cannot play (no torrent engine); HTTP streams only.
+- Telegram streaming prebuffer is capped at roughly 16 MB ahead to save data,
+  so on slow networks high-bitrate videos may buffer.
+- Telegram folder listing is capped by the Telegram client library; very old
+  videos in chats you have never opened may not appear in the Library view.
+- This is a personal build, not published on the Play Store.
 
 ---
 
-## Translations
+## Building
 
-Translations can be managed using **[Droidlate](https://github.com/estiaksoyeb/Droidlate)** ([PyPI](https://pypi.org/project/droidlate/)) — a local, web-based UI designed for editing Android `strings.xml` translation files.
+Android only, arm64 only. CI builds and publishes a signed APK to GitHub
+Releases on manual dispatch (`.github/workflows/ci-release.yml`); signing uses
+repository secrets. Local build:
 
-If you would like to contribute to translating REX Player into your language, please refer to the [Translation Contribution Guide](CONTRIBUTING.md#translation-contributions) for step-by-step instructions on running Droidlate locally.
-
----
+```bash
+./gradlew assembleRelease
+```
 
 ## Credits
 
-REX Player has its roots in **[mpvEx](https://github.com/marlboro-advance/mpvEx)**, which itself builds on **[mpv-android](https://github.com/mpv-android/mpv-android)**. We're grateful for the foundation they laid.
-
-Additional inspiration and reference:
-[mpvKt](https://github.com/abdallahmehiz/mpvKt) · [Next Player](https://github.com/anilbeesetti/nextplayer) · [Gramophone](https://github.com/FoedusProgramme/Gramophone)
-
----
+- [mpvRex/REX-Player](https://github.com/mpvRex/REX-Player) — the base player
+  this fork is built on (Apache-2.0), itself based on mpvEx
+- [mpv](https://mpv.io) / libmpv — playback engine
+- [TDLib](https://core.telegram.org/tdlib) — Telegram client library
+- [Cinemeta](https://v3-cinemeta.strem.io) — official Stremio catalog/meta
+  addon, included as a built-in addon
+- All the addon authors whose manifests you add yourself
 
 ## License
 
-Distributed under the **Apache License 2.0**. See `LICENSE` for details.
+Apache License 2.0 — see [LICENSE](LICENSE). Upstream REX Player code remains
+under its original license and attribution.
