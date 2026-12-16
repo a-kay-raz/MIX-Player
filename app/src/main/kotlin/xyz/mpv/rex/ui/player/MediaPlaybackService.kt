@@ -90,7 +90,10 @@ class MediaPlaybackService :
   private var isDirectMiniPlayerSession = false
   private var paused = false
   private var lastNotificationUpdateTime = 0L
-  private val notificationUpdateIntervalMs = 1000L // Update notification every 1 second
+  // PlaybackState carries position+speed and the system extrapolates it,
+  // so rebuilding metadata + notification every second was pure IPC wakeup
+  // waste during background playback. 5s keeps the mini-player fresh enough.
+  private val notificationUpdateIntervalMs = 5000L
 
   /**
    * Receiver for ACTION_AUDIO_BECOMING_NOISY (headphone disconnect).

@@ -24,6 +24,7 @@ class WebShareService : Service() {
     const val ACTION_UPDATE = "xyz.mpv.rex.feature.webshare.ACTION_UPDATE"
     private const val NOTIFICATION_ID = 4092
     private const val CHANNEL_ID = "web_share_service_channel"
+    private const val LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
   }
 
   private var wakeLock: PowerManager.WakeLock? = null
@@ -181,15 +182,19 @@ class WebShareService : Service() {
 
   @Suppress("DEPRECATION")
   private fun acquireLocks() {
+    // Release any previous locks first: overwriting the references on a
+    // repeated start leaked the old Wi-Fi lock (held until process death),
+    // and the Wi-Fi lock had no timeout at all. Both locks now expire.
+    releaseLocks()
     try {
       val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
       wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "REXPlayer:WebShareWakeLock").apply {
-        acquire(4 * 60 * 60 * 1000L) // 4 hours timeout
+        acquire(LOCK_TIMEOUT_MS)
       }
 
       val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
       wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "REXPlayer:WebShareWifiLock").apply {
-        acquire()
+        acquire(LOCK_TIMEOUT_MS)
       }
     } catch (e: Exception) {
       // Ignore lock failures
