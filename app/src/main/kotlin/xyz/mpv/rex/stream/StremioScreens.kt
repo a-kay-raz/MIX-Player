@@ -1366,7 +1366,11 @@ private fun StreamDetails(
   ) {
     item(key = "header") {
       Column(modifier = Modifier.fillMaxWidth()) {
-        if (!shown.background.isNullOrBlank()) {
+        // Some addons set background to the same image as poster; showing
+        // both repeats the artwork. Keep the poster (correct aspect) and
+        // drop the backdrop banner in that case.
+        val sameArtwork = sameImageUrl(shown.background, shown.poster)
+        if (!shown.background.isNullOrBlank() && !sameArtwork) {
           PosterImage(
             url = shown.background,
             contentDescription = shown.name,
@@ -1378,15 +1382,17 @@ private fun StreamDetails(
           Spacer(modifier = Modifier.height(12.dp))
         }
         Row(modifier = Modifier.fillMaxWidth()) {
-          PosterImage(
-            url = shown.poster,
-            contentDescription = shown.name,
-            modifier = Modifier
-              .width(110.dp)
-              .aspectRatio(2f / 3f)
-              .clip(RoundedCornerShape(14.dp)),
-          )
-          Spacer(modifier = Modifier.width(16.dp))
+          if (!shown.poster.isNullOrBlank() || shown.background.isNullOrBlank()) {
+            PosterImage(
+              url = shown.poster,
+              contentDescription = shown.name,
+              modifier = Modifier
+                .width(110.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(14.dp)),
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+          }
           Column(modifier = Modifier.weight(1f)) {
             Text(
               text = shown.name,
@@ -1847,3 +1853,31 @@ private fun episodeCode(video: StremioVideo): String =
   } else {
     video.title
   }
+
+/**
+ * True when two artwork URLs point at the same image, ignoring query
+ * parameters, fragments, scheme/host casing and CDN size segments
+ * (for example TMDB /w500/ vs /original/ of the same file).
+ */
+private fun sameImageUrl(first: String?, second: String?): Boolean {
+  fun normalize(url: String?): String? {
+    val trimmed = url?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val withoutQuery = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+    val schemeEnd = withoutQuery.indexOf("://")
+    val hostAndPath = if (schemeEnd >= 0) {
+      val rest = withoutQuery.substring(schemeEnd + 3)
+      val pathStart = rest.indexOf('/')
+      if (pathStart >= 0) {
+        rest.substring(0, pathStart).lowercase() + rest.substring(pathStart)
+      } else {
+        rest.lowercase()
+      }
+    } else {
+      withoutQuery
+    }
+    return hostAndPath.replace(Regex("/(w\d+|h\d+|original)/"), "/")
+  }
+  val a = normalize(first)
+  val b = normalize(second)
+  return a != null && a == b
+}
