@@ -512,6 +512,10 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var adding by remember { mutableStateOf(false) }
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
+  val lastStreamError = remember {
+    context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
+      .getString("last_stream_error", null)
+  }
 
   fun addAddon() {
     val baseUrl = StremioClient.normalizeBaseUrl(urlInput)
@@ -888,6 +892,20 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
         shape = MaterialTheme.shapes.large,
       ) {
         Text("Clear poster cache")
+      }
+    }
+
+    if (lastStreamError != null) {
+      item(key = "diagnostics-header") {
+        StreamSectionHeader(title = "Diagnostics")
+      }
+      item(key = "diagnostics-last-error") {
+        Text(
+          text = "Last stream error: $lastStreamError",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
       }
     }
   }

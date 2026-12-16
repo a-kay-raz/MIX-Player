@@ -541,6 +541,11 @@ class PlayerActivity :
   internal var isReady = false // Single flag: true when video loaded and ready
   private var isAutoAdvancing = false
   private var lastFileLoadedTimeMs = 0L
+  // Mid-stream connection drops (host closes the HTTP connection) surface as
+  // a spurious EOF. Retry the same stream from the drop position a few
+  // times instead of leaving a black player or finishing to home.
+  private var streamDropRetryCount = 0
+  private var lastStreamDropRetryMs = 0L
   // PRELOAD-RESUME-STATE-V1
   private val playbackLoadGeneration = AtomicLong(0L)
   private var playbackStateLoadJob: kotlinx.coroutines.Job? = null
@@ -950,9 +955,37 @@ class PlayerActivity :
       }
     }
 
+    val playableUriParsed = runCatching { Uri.parse(playableUri) }.getOrNull()
+    val isRemoteHttpStream = !isTelegramStream &&
+      (playableUriParsed?.scheme == "http" || playableUriParsed?.scheme == "https") &&
+      playableUriParsed.host != "127.0.0.1" && playableUriParsed.host != "localhost"
+    // Let ffmpeg reconnect when a stream host (FSL/PixelDrain type) drops the
+    // connection mid-playback instead of ending the file. Cleared for local
+    // and Telegram loopback playback so nothing else changes behaviour.
+    runCatching {
+      MPVLib.setPropertyString(
+        "stream-lavf-o",
+        if (isRemoteHttpStream) {
+          "reconnect=1,reconnect_streamed=1,reconnect_delay_max=10"
+        } else {
+          ""
+        },
+      )
+    }
+
     val loadOptions = buildList {
       add("pause=yes")
       preparedState.startPositionSeconds?.let { add("start=$it") }
+      if (isRemoteHttpStream) {
+        // Per-file only: a real readahead cache for HTTP streams (mpv's
+        // default is ~1 s) so short network hiccups do not stall or kill
+        // playback. 32 MiB cap keeps memory bounded on the phone.
+        add("cache=yes")
+        add("cache-pause-wait=0")
+        add("demuxer-readahead-secs=30")
+        add("demuxer-max-bytes=33554432")
+        add("demuxer-max-back-bytes=8388608")
+      }
       if (isTelegramStream) {
         // Per-file only (reset on next file, global defaults untouched):
         // let mpv pull up to 30 s ahead from the loopback bridge into its
@@ -1969,8 +2002,21 @@ class PlayerActivity :
       if (currentDuration > 2 && currentPos < (currentDuration - 3)) {
         Log.w(
           TAG,
-          "handleEndOfFile: ignoring spurious EOF because playback is not near end (pos=$currentPos, duration=$currentDuration)"
+          "handleEndOfFile: spurious EOF, playback is not near end (pos=$currentPos, duration=$currentDuration)"
         )
+        retryDroppedStream(currentPos, currentDuration)
+        return
+      }
+
+      // Duration unknown but we played well into an HTTP stream: a dropped
+      // connection also lands here, and without this the player finished
+      // straight to home (close-after-EOF defaults on).
+      val currentPath = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+      if (currentDuration <= 2 && currentPos > 10 &&
+        (currentPath?.startsWith("http://") == true || currentPath?.startsWith("https://") == true)
+      ) {
+        Log.w(TAG, "handleEndOfFile: EOF with unknown duration at pos=$currentPos, treating as stream drop")
+        retryDroppedStream(currentPos, currentDuration)
         return
       }
 
@@ -2011,6 +2057,64 @@ class PlayerActivity :
         }
       }
     }
+  }
+
+  /**
+   * A stream host dropped the connection mid-playback (spurious EOF well
+   * before the real end). Reload the same stream at the drop position, up to
+   * 3 attempts; after that stay in the player with a clear error instead of
+   * finishing to home. The last error is persisted so it can be shown in
+   * StreaM Settings for a screenshot.
+   */
+  private fun retryDroppedStream(currentPos: Int, currentDuration: Int) {
+    val path = runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+    val isHttp = path?.startsWith("http://") == true || path?.startsWith("https://") == true
+    if (!isHttp || path == null) return
+
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastStreamDropRetryMs > 120_000L) streamDropRetryCount = 0
+
+    fun recordDiagnostic(message: String) {
+      runCatching {
+        getSharedPreferences("stream_diagnostics", MODE_PRIVATE)
+          .edit()
+          .putString(
+            "last_stream_error",
+            "$message (position ${currentPos}s of ${currentDuration}s, " +
+              java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.ENGLISH)
+                .format(java.util.Date()) + ")",
+          )
+          .apply()
+      }
+    }
+
+    if (streamDropRetryCount >= 3) {
+      recordDiagnostic("Stream connection lost, retries exhausted")
+      android.widget.Toast.makeText(
+        this,
+        "Stream connection lost. Go back and try another link.",
+        android.widget.Toast.LENGTH_LONG,
+      ).show()
+      return
+    }
+
+    streamDropRetryCount++
+    lastStreamDropRetryMs = now
+    recordDiagnostic("Stream connection lost, reconnect attempt $streamDropRetryCount")
+    saveVideoPlaybackState(fileName)
+    android.widget.Toast.makeText(
+      this,
+      "Connection lost - reconnecting ($streamDropRetryCount/3)...",
+      android.widget.Toast.LENGTH_SHORT,
+    ).show()
+    isReady = false
+    runCatching {
+      MPVLib.command(
+        "loadfile", path, "replace", "-1",
+        "start=$currentPos,pause=no,cache=yes,cache-pause-wait=0," +
+          "demuxer-readahead-secs=30,demuxer-max-bytes=33554432,demuxer-max-back-bytes=8388608",
+      )
+    }.onFailure { Log.e(TAG, "Stream drop retry load failed", it) }
   }
 
   /**
