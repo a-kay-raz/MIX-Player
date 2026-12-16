@@ -30,8 +30,8 @@ class DecoderPreferences(
    * tried before SW. A native crash mid-chain never reaches the SW
    * fallback. So HW+ falls back straight to SW like before; files the
    * direct path accepts still decode in hardware (the common case, and
-   * the heat/battery win), and copy stays available only as the user's
-   * explicit HW sheet choice.
+   * the heat/battery win). Copy never runs at all: the Decoder sheet
+   * offers only HW+ and SW.
    */
   fun effectiveHwdec(): String {
     if (!tryHWDecoding.get()) return "no"
@@ -39,9 +39,10 @@ class DecoderPreferences(
       "mediacodec" -> "mediacodec,no"
       // Stored copy/auto-copy choices from earlier builds must not keep
       // crashing every start: copy is the Surface-crash path on this
-      // device family, so map them onto the safe direct chain.
-      "mediacodec-copy", "auto-copy" -> "mediacodec,no"
-      "auto", "no" -> decoderMode.get()
+      // device family, so map them onto the safe direct chain. "auto"
+      // maps there too: mpv picking for itself could pick copy.
+      "mediacodec-copy", "auto-copy", "auto" -> "mediacodec,no"
+      "no" -> "no"
       else -> "mediacodec,no"
     }
   }
