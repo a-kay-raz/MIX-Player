@@ -255,6 +255,17 @@ fun subtitleMatchesLanguage(lang: String?, preferredCode: String): Boolean {
   return tokens.any { it in aliases }
 }
 
+/**
+ * Normalizes a language token from the main app's preferred-languages
+ * preference ("hi", "Hindi", "hin") to the chip code used here
+ * ("hin"). Unknown tokens pass through lowercased.
+ */
+fun normalizeSubtitleLanguageCode(raw: String): String {
+  val token = raw.trim().lowercase(java.util.Locale.ROOT)
+  if (token.isEmpty()) return ""
+  return LANGUAGE_ALIASES.entries.firstOrNull { token in it.value }?.key ?: token
+}
+
 /** Preferred-language subtitles first, the rest in addon order. */
 fun orderSubtitles(
   subtitles: List<StremioSubtitle>,

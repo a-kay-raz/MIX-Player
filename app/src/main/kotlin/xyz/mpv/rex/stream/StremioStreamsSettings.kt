@@ -68,6 +68,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
+import xyz.mpv.rex.preferences.SubtitlesPreferences
 import xyz.mpv.rex.ui.browser.states.EmptyState
 import xyz.mpv.rex.ui.browser.states.LoadingState
 import xyz.mpv.rex.ui.player.PlayerActivity
@@ -570,7 +571,18 @@ internal suspend fun playStream(
     Toast.makeText(context, "This stream cannot be played", Toast.LENGTH_LONG).show()
     return
   }
-  val subtitleAddons = addons.filter { it.manifest.hasResource("subtitles", type, id) }
+  // Subtitle behaviour is controlled from the main app's Subtitles
+  // settings (single source of truth): auto-load OFF there means no
+  // addon subtitles are fetched or attached here either. The player's
+  // manual subtitle picker still works.
+  val mainSubtitlePrefs = org.koin.java.KoinJavaComponent
+    .get<SubtitlesPreferences>(SubtitlesPreferences::class.java)
+  val autoLoadSubtitles = mainSubtitlePrefs.autoloadMatchingSubtitles.get()
+  val subtitleAddons = if (autoLoadSubtitles) {
+    addons.filter { it.manifest.hasResource("subtitles", type, id) }
+  } else {
+    emptyList()
+  }
   val subtitles = if (subtitleAddons.isEmpty()) {
     emptyList()
   } else {
@@ -582,13 +594,20 @@ internal suspend fun playStream(
   }
 
   StreamLibraryStore.ensureLoaded(context)
+  // Preferred language: the main app's preferred-languages preference
+  // wins (first entry); the old StreaM-only choice is the fallback so
+  // an existing selection is never lost in the merge.
+  val preferredLanguage = mainSubtitlePrefs.preferredLanguages.get()
+    .split(",").firstOrNull()?.let { normalizeSubtitleLanguageCode(it) }
+    ?.takeIf { it.isNotEmpty() }
+    ?: StreamLibraryStore.subtitleLanguage.value
   // Preferred language first, then capped: a hostile or broken addon
   // returning thousands of subtitles must not bloat the intent.
   val orderedSubtitles = orderSubtitles(
     subtitles.filter {
       it.url.startsWith("http://", true) || it.url.startsWith("https://", true)
     },
-    StreamLibraryStore.subtitleLanguage.value,
+    preferredLanguage,
   ).distinctBy { it.url }.take(50)
   // Headers capped the same way: at most 20 entries, trimmed, no
   // control characters, overlong keys/values cut.
@@ -630,8 +649,8 @@ internal suspend fun playStream(
     // player's track selector and an embedded track can win over the
     // preferred-language addon sub. No match = do not force-enable an
     // unrelated language.
-    val preferredLanguage = StreamLibraryStore.subtitleLanguage.value
     if (preferredLanguage.isNotBlank() &&
+      !mainSubtitlePrefs.disableSubtitlesByDefault.get() &&
       orderedSubtitles.any { subtitleMatchesLanguage(it.lang, preferredLanguage) }
     ) {
       intent.putExtra("subs.enable", arrayOf(subUris.first()))
@@ -690,9 +709,22 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
   var catalogsExpanded by remember { mutableStateOf(false) }
+  var subtitlesExpanded by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
   val catalogOrder by StreamLibraryStore.catalogOrder.collectAsState()
   val hiddenCatalogs by StreamLibraryStore.hiddenCatalogs.collectAsState()
+  val mainSubtitlePrefs = koinInject<SubtitlesPreferences>()
+  val autoLoadSubtitles by mainSubtitlePrefs.autoloadMatchingSubtitles.collectAsState()
+  val disableSubsByDefault by mainSubtitlePrefs.disableSubtitlesByDefault.collectAsState()
+  val mainPreferredLanguages by mainSubtitlePrefs.preferredLanguages.collectAsState()
+  val legacySubtitleLanguage by StreamLibraryStore.subtitleLanguage.collectAsState()
+  val effectiveSubtitleLanguage = mainPreferredLanguages
+    .split(",").firstOrNull()?.let { normalizeSubtitleLanguageCode(it) }
+    ?.takeIf { it.isNotEmpty() }
+    ?: legacySubtitleLanguage
+  val effectiveLanguageName = SUBTITLE_LANGUAGES
+    .firstOrNull { it.first == effectiveSubtitleLanguage }?.second
+    ?: effectiveSubtitleLanguage.ifBlank { "No preference" }
   fun addAddon() {
     val baseUrl = StremioClient.normalizeBaseUrl(urlInput)
     if (baseUrl == null) {
@@ -984,34 +1016,164 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
     }
 
 
-    item(key = "subtitle-header") {
-      StreamSectionHeader(title = "Subtitle language")
+    // All subtitle controls grouped under one option. Auto-load and
+    // disable-by-default are the main app's own Subtitles preferences
+    // (single source of truth): toggling here changes them there too,
+    // and changing them in main settings applies here.
+    item(key = "subtitles-option") {
+      Surface(
+        shape = RoundedCornerShape(2.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+          .fillMaxWidth()
+          .clickable { subtitlesExpanded = !subtitlesExpanded },
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Subtitles",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+            )
+            Text(
+              text = "Auto-load " + (if (autoLoadSubtitles) "on" else "off") +
+                "  \u2022  " + effectiveLanguageName,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+          Icon(
+            if (subtitlesExpanded) {
+              Icons.Filled.KeyboardArrowUp
+            } else {
+              Icons.Filled.KeyboardArrowDown
+            },
+            contentDescription = if (subtitlesExpanded) {
+              "Collapse subtitles"
+            } else {
+              "Expand subtitles"
+            },
+          )
+        }
+      }
     }
-    item(key = "subtitle-language") {
-      val selected by StreamLibraryStore.subtitleLanguage.collectAsState()
-      Column(modifier = Modifier.fillMaxWidth()) {
+    if (subtitlesExpanded) {
+      item(key = "subtitles-hint") {
         Text(
-          text = "Preferred language subtitles are loaded first when you play a stream.",
+          text = "These are the main app's subtitle settings: changing " +
+            "them here changes them there too. Auto-load off means " +
+            "addon subtitles are not loaded for streams; you can still " +
+            "pick subtitles manually in the player.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.outline,
           modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
-        LazyRow(
-          modifier = Modifier.fillMaxWidth(),
-          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      }
+      item(key = "subtitles-autoload") {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          items(SUBTITLE_LANGUAGES, key = { it.first }) { (code, name) ->
-            FilterChip(
-              selected = selected == code,
-              onClick = { StreamLibraryStore.setSubtitleLanguage(context, code) },
-              leadingIcon = if (selected == code) {
-                { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-              } else {
-                null
-              },
-              label = { Text(name) },
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Auto-load subtitles",
+              style = MaterialTheme.typography.bodyMedium,
             )
+            Text(
+              text = "Load addon subtitles automatically when a stream plays",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+          Switch(
+            checked = autoLoadSubtitles,
+            onCheckedChange = { mainSubtitlePrefs.autoloadMatchingSubtitles.set(it) },
+          )
+        }
+      }
+      item(key = "subtitles-disable-default") {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Disable subtitles by default",
+              style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+              text = "Start playback with subtitles off",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+          Switch(
+            checked = disableSubsByDefault,
+            onCheckedChange = { mainSubtitlePrefs.disableSubtitlesByDefault.set(it) },
+          )
+        }
+      }
+      item(key = "subtitle-language") {
+        Column(modifier = Modifier.fillMaxWidth()) {
+          Text(
+            text = "Preferred language",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+          )
+          Text(
+            text = "Preferred language subtitles are loaded first when " +
+              "you play a stream. This is the main app's preferred " +
+              "subtitle language.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+          )
+          LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            items(SUBTITLE_LANGUAGES, key = { it.first }) { (code, name) ->
+              FilterChip(
+                selected = effectiveSubtitleLanguage == code,
+                onClick = {
+                  // Write through to the main preference: chosen
+                  // language first, other main entries kept after it.
+                  // The old StreaM-only key mirrors the choice so an
+                  // existing selection survives either way.
+                  if (code.isNotEmpty()) {
+                    val rest = mainPreferredLanguages.split(",")
+                      .map { it.trim() }
+                      .filter {
+                        it.isNotEmpty() &&
+                          normalizeSubtitleLanguageCode(it) != code
+                      }
+                    mainSubtitlePrefs.preferredLanguages
+                      .set((listOf(code) + rest).joinToString(","))
+                  }
+                  StreamLibraryStore.setSubtitleLanguage(context, code)
+                },
+                leadingIcon = if (effectiveSubtitleLanguage == code) {
+                  {
+                    Icon(
+                      Icons.Filled.Check,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  }
+                } else {
+                  null
+                },
+                label = { Text(name) },
+              )
+            }
           }
         }
       }
