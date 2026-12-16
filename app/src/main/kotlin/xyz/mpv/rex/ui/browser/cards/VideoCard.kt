@@ -132,7 +132,13 @@ fun VideoCard(
   LaunchedEffect(video.posterUrl, uiSettings.showVideoThumbnails) {
     val ref = video.posterUrl
     if (!ref.isNullOrBlank() && uiSettings.showVideoThumbnails) {
-      posterBitmap = xyz.mpv.rex.utils.history.HistoryPosterLoader.load(context, ref)
+      // Retry a few times: a cold Telegram start or a slow poster host
+      // must not leave the card blank until the screen is reopened.
+      repeat(3) { attempt ->
+        posterBitmap = xyz.mpv.rex.utils.history.HistoryPosterLoader.load(context, ref)
+        if (posterBitmap != null) return@LaunchedEffect
+        if (attempt < 2) kotlinx.coroutines.delay(2_000L)
+      }
     }
   }
 

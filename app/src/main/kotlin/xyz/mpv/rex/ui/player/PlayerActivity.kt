@@ -2436,13 +2436,22 @@ class PlayerActivity :
           else -> "normal"
         }
 
+        // Playlist next/previous changes the file but not the intent, so
+        // Telegram identity/poster must come from the current URI, not
+        // the (first item's) intent extras.
+        val tgIdentity =
+          xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(currentUri)
         viewModel.historyManager.recordPlaybackStart(
           uri = currentUri,
           fileName = fileName,
           launchSource = launchSource,
           playlistId = viewModel.playlistManager.playlistId,
-          posterUrl = intent.getStringExtra("poster_url"),
-          playbackKey = intent.getStringExtra("telegram_identity")
+          posterUrl = tgIdentity?.let { identity ->
+            val parts = identity.removePrefix("telegram_").split("_")
+            if (parts.size == 2) "tgthumb://${parts[0]}/${parts[1]}" else null
+          } ?: intent.getStringExtra("poster_url"),
+          playbackKey = tgIdentity
+            ?: intent.getStringExtra("telegram_identity")
             ?: intent.getStringExtra("stream_identity"),
           displayTitle = intent.getStringExtra("title")
         )

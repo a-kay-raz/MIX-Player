@@ -41,14 +41,20 @@ object HistoryPosterLoader {
     return withContext(Dispatchers.IO) {
       runCatching {
         TelegramManager.ensureStarted(context.applicationContext)
-        if (!TelegramManager.awaitReady(8_000L)) return@runCatching null
-        val item = TelegramManager.getVideoItem(chatId, messageId) ?: return@runCatching null
-        // Full thumbnail file first (download is tiny), minithumbnail as the
-        // instant fallback while it arrives.
+        // Cold TDLib start (e.g. Recents opened first after a crash) can
+        // take well over 8s to reach Ready; giving up there left the card
+        // blank for the whole session because nothing retried.
+        if (!TelegramManager.awaitReady(25_000L)) return@runCatching null
+        val item = TelegramManager.getVideoItem(chatId, messageId)
+          ?: TelegramManager.getVideoItem(chatId, messageId)
+          ?: return@runCatching null
+        // Full thumbnail first, but only briefly: the minithumbnail is
+        // already in hand and beats a blank card while a slow thumbnail
+        // download stalls.
         val thumbId = item.thumbnailFileId
         if (thumbId != null) {
           TelegramManager.requestThumbnail(thumbId)
-          repeat(20) {
+          repeat(12) {
             val local = TelegramManager.fileStates.value[thumbId]?.local
             val path = local?.path
             if (!path.isNullOrBlank() &&

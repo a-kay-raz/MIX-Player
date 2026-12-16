@@ -78,9 +78,22 @@ class RecentlyPlayedViewModel(application: Application) :
         // Old StreaM entries saved only the stream URL; their poster/title/
         // identity still live in Continue Watching, matched by that URL.
         StreamLibraryStore.ensureLoaded(getApplication())
-        val continueByUrl = StreamLibraryStore.continueWatching.value
+        val continueItems = StreamLibraryStore.continueWatching.value
+        // Exact URL first; history stores Uri.toString(), which can
+        // re-encode the URL Continue Watching kept verbatim, so also index
+        // by the normalized form and by title as fallbacks.
+        val continueByUrl = continueItems
           .mapNotNull { item -> item.streamUrl?.let { it to item } }
           .toMap()
+        val continueByNormalizedUrl = continueItems
+          .mapNotNull { item ->
+            item.streamUrl?.let { normalizeUrl(it) to item }
+          }
+          .toMap()
+        val continueByTitle = continueItems
+          .groupBy { normalizeTitle(it.title) }
+        val libraryByTitle = StreamLibraryStore.library.value
+          .groupBy { normalizeTitle(it.name) }
 
         val deadPaths = mutableListOf<String>()
         val videoItems = entities.mapNotNull { entity ->
@@ -96,13 +109,43 @@ class RecentlyPlayedViewModel(application: Application) :
             // Resolve poster/title/resume identity, backfilling old entries
             // (Telegram from its tg:// path, StreaM from Continue Watching).
             val tgParsed = TelegramPlayback.parseStablePath(entity.filePath)
+            // Very old Telegram entries stored the loopback stream URL
+            // instead of the stable tg:// path; its tail still carries
+            // chat/message ids.
+            val tgLoopbackIdentity = if (tgParsed == null) {
+              TelegramPlayback.identityFromUri(Uri.parse(entity.filePath))
+            } else {
+              null
+            }
             val cwItem = continueByUrl[entity.filePath]
+              ?: continueByNormalizedUrl[normalizeUrl(entity.filePath)]
+              ?: listOfNotNull(entity.videoTitle, entity.fileName)
+                .firstNotNullOfOrNull { name ->
+                  continueByTitle[normalizeTitle(name)]?.singleOrNull()
+                }
+            val libraryItem = if (cwItem == null) {
+              listOfNotNull(entity.videoTitle, entity.fileName)
+                .firstNotNullOfOrNull { name ->
+                  libraryByTitle[normalizeTitle(name)]?.singleOrNull()
+                }
+            } else {
+              null
+            }
             val posterUrl = entity.posterUrl
               ?: tgParsed?.let { "tgthumb://${it.chatId}/${it.messageId}" }
+              ?: tgLoopbackIdentity?.let { identity ->
+                val parts = identity.removePrefix("telegram_").split("_")
+                if (parts.size == 2) "tgthumb://${parts[0]}/${parts[1]}" else null
+              }
               ?: cwItem?.background ?: cwItem?.poster
+              ?: libraryItem?.background ?: libraryItem?.poster
             val playbackKey = entity.playbackKey
               ?: tgParsed?.let { "telegram_${it.chatId}_${it.messageId}" }
+              ?: tgLoopbackIdentity
               ?: cwItem?.identity
+              ?: libraryItem?.let {
+                xyz.mpv.rex.stream.streamIdentity(it.type, it.id)
+              }
             val cleanTitle = entity.videoTitle?.takeIf { it.isNotBlank() } ?: cwItem?.title
             if (posterUrl != entity.posterUrl || playbackKey != entity.playbackKey ||
               cleanTitle != entity.videoTitle
@@ -147,23 +190,33 @@ class RecentlyPlayedViewModel(application: Application) :
                   )
                 }
 
-                if (durationSec > 0) {
-                  val watched = when {
-                    state.lastPosition > 0 -> state.lastPosition.toLong()
-                    state.timeRemaining > 0 ->
-                      (durationSec - state.timeRemaining).toLong().coerceAtLeast(0L)
-                    else -> 0L
-                  }
-                  val progressValue =
-                    (watched.toFloat() / durationSec.toFloat()).coerceIn(0f, 1f)
+                val watched = when {
+                  state.lastPosition > 0 -> state.lastPosition.toLong()
+                  durationSec > 0 && state.timeRemaining > 0 ->
+                    (durationSec - state.timeRemaining).toLong().coerceAtLeast(0L)
+                  else -> 0L
+                }
+                // Finished only when nothing (or almost nothing) is left.
+                // hasBeenWatched alone must not hide resume: it is also set
+                // at the watched threshold with minutes still remaining.
+                val finished = state.timeRemaining <= 0 &&
+                  (state.hasBeenWatched || watched <= 3L ||
+                    (durationSec > 0 && watched >= durationSec - 1L))
+                isWatched = finished && state.hasBeenWatched
 
-                  if (state.timeRemaining > 0 && progressValue >= (watchedThreshold / 100f)) {
-                    isWatched = true
-                  }
-
-                  if (progressValue >= 0.01f && !isWatched) {
-                    progress = progressValue
-                    resumePositionSec = watched.toInt()
+                if (watched > 3L && !finished) {
+                  // No minimum-progress gate: 47s into a 2h movie is under
+                  // 1% but is still a real resume position.
+                  resumePositionSec = watched.toInt()
+                  if (durationSec > 0) {
+                    val progressValue =
+                      (watched.toFloat() / durationSec.toFloat()).coerceIn(0f, 1f)
+                    if (state.timeRemaining > 0 &&
+                      progressValue >= (watchedThreshold / 100f)
+                    ) {
+                      isWatched = true
+                    }
+                    progress = progressValue.coerceAtLeast(0.01f)
                   }
                 }
               }
@@ -352,6 +405,16 @@ class RecentlyPlayedViewModel(application: Application) :
       Pair(0, itemsToDelete.size)
     }
   }
+
+  /** Uri round-trip form, so verbatim and re-encoded URLs compare equal. */
+  private fun normalizeUrl(url: String): String =
+    runCatching { Uri.parse(url).toString() }.getOrDefault(url)
+
+  private fun normalizeTitle(name: String): String =
+    name.substringBeforeLast('.', name)
+      .lowercase()
+      .replace(Regex("[^a-z0-9]+"), " ")
+      .trim()
 
   companion object {
     fun factory(application: Application): ViewModelProvider.Factory = viewModelFactory {
