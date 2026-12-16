@@ -178,6 +178,11 @@ fun ShortsPlayerHost(
             previousPanscan?.let { MPVLib.setPropertyDouble("panscan", it) }
             previousAspectOverride?.let { MPVLib.setPropertyDouble("video-aspect-override", it) }
             MPVLifecycleLock.onTeardownStart()
+            runCatching { mpvView.holder.removeCallback(mpvView) }
+            runCatching {
+                MPVLib.setPropertyString("vo", "null")
+                MPVLib.detachSurface()
+            }
             try {
                 mpvView.destroy()
             } finally {

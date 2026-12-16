@@ -93,8 +93,10 @@ class MPVView(
    * audio album-art alike). Forcing a repaint of the current frame fixes it.
    */
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-    super.surfaceChanged(holder, format, width, height)
+    // Guard BEFORE super: super pushes android-surface-size into native
+    // mpv, which must never happen on a tearing-down/destroyed instance.
     if (isExiting || !MPVLifecycleLock.isNativeInitialized || MPVLifecycleLock.isTearingDown.value) return
+    super.surfaceChanged(holder, format, width, height)
     // Only needed while paused; during playback the next frame repaints at the new size.
     val paused = runCatching { MPVLib.getPropertyBoolean("pause") }.getOrNull() == true
     if (paused) {
@@ -103,6 +105,14 @@ class MPVView(
       // album art, and (unlike frame-step) is well-behaved at EOF.
       runCatching { MPVLib.command("seek", "0", "relative+exact") }
     }
+  }
+
+  override fun surfaceDestroyed(holder: SurfaceHolder) {
+    // During teardown cleanupMPV already detaches + destroys native mpv;
+    // letting the base class detach again on a destroyed handle is the
+    // same fault-0x0 race. Only forward while the session is alive.
+    if (isExiting || !MPVLifecycleLock.isNativeInitialized || MPVLifecycleLock.isTearingDown.value) return
+    super.surfaceDestroyed(holder)
   }
 
   fun getVideoOutAspect(): Double? {
@@ -238,8 +248,11 @@ class MPVView(
   }
 
   override fun surfaceCreated(holder: SurfaceHolder) {
-    super.surfaceCreated(holder)
+    // Guard BEFORE super: super attaches the surface + force-window in
+    // native mpv; attaching to a dying instance is a RenderThread
+    // SIGSEGV (fault 0x0) shape.
     if (!MPVLifecycleLock.isNativeInitialized || MPVLifecycleLock.isTearingDown.value || isExiting) return
+    super.surfaceCreated(holder)
     val pendingLoad = synchronized(pendingOptionedLoadLock) {
       pendingOptionedLoad.also { pendingOptionedLoad = null }
     }

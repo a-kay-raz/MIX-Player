@@ -37,8 +37,11 @@ class DecoderPreferences(
     if (!tryHWDecoding.get()) return "no"
     return when (decoderMode.get()) {
       "mediacodec" -> "mediacodec,no"
-      "mediacodec-copy" -> "mediacodec-copy,no"
-      "auto", "auto-copy", "no" -> decoderMode.get()
+      // Stored copy/auto-copy choices from earlier builds must not keep
+      // crashing every start: copy is the Surface-crash path on this
+      // device family, so map them onto the safe direct chain.
+      "mediacodec-copy", "auto-copy" -> "mediacodec,no"
+      "auto", "no" -> decoderMode.get()
       else -> "mediacodec,no"
     }
   }

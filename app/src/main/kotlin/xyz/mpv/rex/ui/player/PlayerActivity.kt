@@ -1589,6 +1589,9 @@ class PlayerActivity :
     }
 
     MPVLifecycleLock.onTeardownStart()
+    // Remove the surface callback before destroy so a late
+    // surfaceDestroyed cannot detach on a destroyed native handle.
+    runCatching { player.holder.removeCallback(player) }
     try {
       runCatching {
         MPVLib.removeObserver(playerObserver)
@@ -1819,10 +1822,19 @@ class PlayerActivity :
       // NOW initialize MPV - it will find and load the scripts we just copied.
       // On failure still complete mpvReady below so gated loads fail
       // visibly instead of hanging on the loading UI forever.
-      runCatching {
-        player.initialize(filesDir.path, cacheDir.path)
+      if (MPVLifecycleLock.isNativeInitialized) {
+        // A live native session exists (previous activity skipped cleanup
+        // or Shorts owns it): a second create() on the global singleton
+        // crashes natively. Attach instead of initializing again.
+        runCatching { player.attachToExistingSession() }
+        inheritedNativeSession = true
         mpvInitialized = true
-      }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
+      } else {
+        runCatching {
+          player.initialize(filesDir.path, cacheDir.path)
+          mpvInitialized = true
+        }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
+      }
       Log.d(TAG, "MPV initialized")
 
       // Configure initial OSD level based on preference
@@ -1832,9 +1844,13 @@ class PlayerActivity :
         Log.e(TAG, "Error setting initial osd-level", e)
       }
 
-      // Add observer after initialization
-      MPVLib.addObserver(playerObserver)
-      viewModel.onMpvCoreInitialized()
+      // Add observer only after successful initialization; on failure
+      // still complete mpvReady so gated loads fail visibly instead of
+      // calling into an uninitialized libmpv.
+      if (mpvInitialized) {
+        runCatching { MPVLib.addObserver(playerObserver) }
+        viewModel.onMpvCoreInitialized()
+      }
       mpvReady.complete(Unit)
     }
   }
