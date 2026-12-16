@@ -2106,12 +2106,14 @@ class PlayerActivity :
    * the controls never recovered). The user can go back, pick another
    * link, or use manual next/previous.
    */
-  private fun finishStreamRetryFailure(message: String) {
+  private fun finishStreamRetryFailure() {
+    // No toast/banner: connecting/reconnecting/loading look stays exactly
+    // as before (the original buffering indicator only). This only clears
+    // the internal flags so the player is not stuck black/unresponsive.
     streamRetryInProgress = false
     isAutoAdvancing = false
     viewModel.onFileLoaded(0.0)
     isReady = true
-    android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
   }
 
   /**
@@ -2139,7 +2141,7 @@ class PlayerActivity :
 
     if (streamDropRetryCount >= 3) {
       recordDiagnostic("Stream connection lost, retries exhausted")
-      finishStreamRetryFailure("Stream connection lost. Go back and try another link.")
+      finishStreamRetryFailure()
       return
     }
 
@@ -2147,11 +2149,8 @@ class PlayerActivity :
     lastStreamDropRetryMs = now
     recordDiagnostic("Stream connection lost, reconnect attempt $streamDropRetryCount")
     saveVideoPlaybackState(fileName)
-    android.widget.Toast.makeText(
-      this,
-      "Connection lost - reconnecting ($streamDropRetryCount/3)...",
-      android.widget.Toast.LENGTH_SHORT,
-    ).show()
+    // No reconnecting toast: the original buffering/loading indicator is
+    // the only connecting/reconnecting UI, as before.
     isReady = false
     streamRetryInProgress = true
     val attempt = streamDropRetryCount
@@ -2175,7 +2174,7 @@ class PlayerActivity :
     }.onFailure {
       Log.e(TAG, "Stream drop retry load failed", it)
       recordDiagnostic("Stream reconnect load failed")
-      finishStreamRetryFailure("Stream reconnect failed. Go back and try another link.")
+      finishStreamRetryFailure()
     }
     // If the reload never loads (host rejects the new connection), do not
     // sit on a black player forever and do not finish to home either:
@@ -2184,7 +2183,7 @@ class PlayerActivity :
       delay(25_000L)
       if (streamRetryInProgress && streamDropRetryCount == attempt && !isFinishing) {
         recordDiagnostic("Stream reconnect timed out")
-        finishStreamRetryFailure("Stream reconnect failed. Go back and try another link.")
+        finishStreamRetryFailure()
       }
     }
   }
