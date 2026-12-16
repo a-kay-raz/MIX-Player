@@ -37,6 +37,14 @@ object SearchablePreferences {
                 targetIndex = 3,
             ))
             add(SearchablePreference(
+                titleRes = R.string.pref_appearance_tab_telegram_title,
+                summaryRes = R.string.pref_appearance_tab_telegram_summary,
+                keywords = listOf("telegram", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs"),
+                category = "Appearance",
+                screen = AppearancePreferencesScreen,
+                targetIndex = 3,
+            ))
+            add(SearchablePreference(
                 titleRes = R.string.pref_appearance_language_title,
                 keywords = listOf("language", "locale", "translation", "english", "app language"),
                 category = "Appearance",

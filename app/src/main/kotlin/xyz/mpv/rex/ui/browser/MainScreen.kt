@@ -289,10 +289,25 @@ object MainScreen : Screen {
       }
     }
 
-    // Ensure selectedTab is always clamped within active tabs range
-    LaunchedEffect(visibleTabs) {
-      if (selectedTab >= visibleTabs.size) {
-        selectedTab = 0
+    // Keep the selected tab stable by id: if the selected tab is hidden
+    // (e.g. Telegram turned off in Appearance while it was open), fall back
+    // to Home instead of landing on whichever tab took its index.
+    var selectedTabId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(visibleTabs, selectedTab) {
+      val currentId = visibleTabs.getOrNull(selectedTab)?.id
+      when {
+        currentId != null && (selectedTabId == null || currentId == selectedTabId) ->
+          selectedTabId = currentId
+        selectedTabId != null && visibleTabs.none { it.id == selectedTabId } -> {
+          val homeIdx = visibleTabs.indexOfFirst { it.id == "home" }
+          selectedTab = if (homeIdx != -1) homeIdx else 0
+          selectedTabId = visibleTabs.getOrNull(selectedTab)?.id
+        }
+        else -> {
+          // Tab order changed under the same index: follow the selected id.
+          val idx = visibleTabs.indexOfFirst { it.id == selectedTabId }
+          if (idx != -1) selectedTab = idx else selectedTabId = currentId
+        }
       }
     }
 
@@ -306,6 +321,7 @@ object MainScreen : Screen {
         else -> visibleTabs.indices.firstOrNull { it != shortsIdx } ?: 0
       }
       selectedTab = targetTab
+      selectedTabId = visibleTabs.getOrNull(targetTab)?.id
     }
 
 
@@ -351,6 +367,7 @@ object MainScreen : Screen {
     LaunchedEffect(Unit) {
       tabRequest.collect { tab ->
         selectedTab = tab
+        selectedTabId = null // re-adopted from the new index by the effect above
       }
     }
 
@@ -506,6 +523,7 @@ object MainScreen : Screen {
                         _scrollToTopRequest.tryEmit(tab.id)
                       } else {
                         selectedTab = index
+                        selectedTabId = tab.id
                       }
                     },
                     colors = itemColors,

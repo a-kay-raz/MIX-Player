@@ -37,7 +37,7 @@
     <string name="pref_appearance_tab_network_title">Network Streaming</string>
     <string name="pref_appearance_tab_network_summary">Access SMB, FTP, and WebDAV drives</string>
     <string name="pref_appearance_tab_telegram_title">Telegram</string>
-    <string name="pref_appearance_tab_telegram_summary">Browse Telegram channels and groups as folders</string>
+    <string name="pref_appearance_tab_telegram_summary">Show the Telegram tab in the bottom navigation bar</string>
     <string name="telegram">Telegram</string>
     <string name="pref_appearance_summary">Dark mode, Material You</string>
     <string name="pref_appearance_category_theme">Theme</string>
