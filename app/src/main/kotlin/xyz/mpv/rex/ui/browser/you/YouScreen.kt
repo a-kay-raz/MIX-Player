@@ -1303,6 +1303,26 @@ object YouScreen : Screen {
       }
     }
 
+    // History entries carry a saved poster (StreaM poster / Telegram thumb);
+    // it wins over a generated thumbnail, which cannot be made for streams.
+    // Same loading as the View-all VideoCard, otherwise the shelf stays grey.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var posterBitmap by remember(video.posterUrl) {
+      mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+    LaunchedEffect(video.posterUrl, showThumbnails) {
+      val ref = video.posterUrl
+      if (!ref.isNullOrBlank() && showThumbnails) {
+        // Retry a few times: a cold Telegram start or a slow poster host
+        // must not leave the card blank until the screen is reopened.
+        repeat(3) { attempt ->
+          posterBitmap = xyz.mpv.rex.utils.history.HistoryPosterLoader.load(context, ref)
+          if (posterBitmap != null) return@LaunchedEffect
+          if (attempt < 2) kotlinx.coroutines.delay(2_000L)
+        }
+      }
+    }
+
     Card(
       modifier = modifier
         .height(148.dp)
@@ -1326,9 +1346,9 @@ object YouScreen : Screen {
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
           contentAlignment = Alignment.Center,
         ) {
-          if (showThumbnails && thumbnail != null) {
+          if (showThumbnails && (posterBitmap ?: thumbnail) != null) {
             Image(
-              bitmap = thumbnail!!.asImageBitmap(),
+              bitmap = (posterBitmap ?: thumbnail)!!.asImageBitmap(),
               contentDescription = null,
               modifier = Modifier.fillMaxSize(),
               contentScale = ContentScale.Crop,
