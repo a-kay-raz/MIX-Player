@@ -1574,6 +1574,7 @@ private fun LastUsedResumeButtons(
   }
 }
 
+@Composable
 private fun StreamDetails(
   preview: StremioMetaPreview,
   addons: List<StremioAddon>,

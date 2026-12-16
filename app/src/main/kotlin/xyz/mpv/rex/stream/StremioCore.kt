@@ -461,7 +461,7 @@ object StremioClient {
     }.distinctBy { "${it.type}|${it.id}" }
     // Bounded: search/skip/genre URLs are unbounded keys, so clear at
     // the cap instead of growing for the life of the process.
-    if (url !in catalogCache && catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
+    if (!catalogCache.containsKey(url) && catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
       catalogCache.clear()
     }
     catalogCache[url] = items
