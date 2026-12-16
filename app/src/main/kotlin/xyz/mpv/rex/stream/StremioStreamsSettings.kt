@@ -196,8 +196,15 @@ internal fun StreamStreams(
       val qualityByStream = remember(current) {
         current.associateWith { qualityScore(it) }
       }
-      val lastUsedByStream = remember(current, lastUsed) {
-        current.associateWith { isLastUsedStream(it, lastUsed) }
+      // Exactly one link was last used: mark only the single best
+      // match, never every mirror of the same file.
+      val lastUsedStream = remember(current, lastUsed) {
+        findLastUsedStream(current, lastUsed)
+      }
+      val lastUsedByStream = remember(current, lastUsedStream) {
+        val map = java.util.IdentityHashMap<StremioStream, Boolean>()
+        current.forEach { map[it] = it === lastUsedStream }
+        map
       }
       // Mismatch links never show: only this episode's links, season
       // packs and unmarked links stay.

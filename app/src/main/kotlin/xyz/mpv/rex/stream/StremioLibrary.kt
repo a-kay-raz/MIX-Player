@@ -104,33 +104,65 @@ data class LastUsedStream(
 fun lastUsedKey(type: String, videoId: String): String = "$type|$videoId"
 
 /**
- * True when [stream] is the remembered last-used link. Exact URL first;
- * when the host rotated the URL (expiry token), the same addon serving
- * the same file (filename, else stream title, else name+size) still
- * counts, so the badge survives link refreshes.
+ * How strongly [stream] matches the remembered last-used link.
+ * Exact URL wins outright. When the host rotated the URL (expiry
+ * token), the same addon serving the same stream title (which carries
+ * the host tag, e.g. [FSL] vs [PixelDrain]), else the same filename on
+ * the same host, else name+size, still counts so the badge survives
+ * link refreshes. A bare filename/name+size match scores low: mirrors
+ * of one file on different hosts share both.
  */
-fun isLastUsedStream(stream: StremioStream, last: LastUsedStream?): Boolean {
-  if (last == null || !stream.isPlayable) return false
-  if (stream.url == last.url) return true
+fun lastUsedMatchScore(stream: StremioStream, last: LastUsedStream?): Int {
+  if (last == null || !stream.isPlayable) return 0
+  if (stream.url == last.url) return 100
   // Same display name is not identity: two addons can share a name.
   if (last.addonBaseUrl.isNotBlank() && stream.addonBaseUrl.isNotBlank()) {
-    if (stream.addonBaseUrl != last.addonBaseUrl) return false
+    if (stream.addonBaseUrl != last.addonBaseUrl) return 0
   } else if (last.addonName.isBlank() || stream.addonName != last.addonName) {
-    return false
+    return 0
   }
-  val sameFile = when {
-    !last.filename.isNullOrBlank() && !stream.filename.isNullOrBlank() ->
-      stream.filename == last.filename
-    !last.streamTitle.isNullOrBlank() && !stream.displayTitle.isNullOrBlank() ->
-      stream.displayTitle == last.streamTitle
-    else -> false
+  fun hostOf(url: String?): String? = try {
+    java.net.URI(url).host?.lowercase()
+  } catch (e: Exception) {
+    null
   }
-  if (sameFile) return true
-  return !last.streamName.isNullOrBlank() &&
+  val sameHost = hostOf(stream.url) != null && hostOf(stream.url) == hostOf(last.url)
+  var score = 0
+  if (!last.streamTitle.isNullOrBlank() && stream.displayTitle == last.streamTitle) {
+    score = maxOf(score, 80)
+  }
+  if (!last.filename.isNullOrBlank() && stream.filename == last.filename) {
+    score = maxOf(score, if (sameHost) 70 else 40)
+  }
+  if (!last.streamName.isNullOrBlank() &&
     stream.displayName == last.streamName &&
     last.videoSizeBytes != null && last.videoSizeBytes > 0 &&
     stream.videoSizeBytes == last.videoSizeBytes &&
     (last.quality == 0 || qualityScore(stream) == last.quality)
+  ) {
+    score = maxOf(score, if (sameHost) 30 else 20)
+  }
+  return score
+}
+
+/**
+ * The single stream to mark as last used, or null. Only one link was
+ * played, so only one may look selected: the best match wins, and an
+ * ambiguous tie between different URLs (same file mirrored on several
+ * hosts, nothing telling them apart) marks none instead of all.
+ */
+fun findLastUsedStream(
+  streams: List<StremioStream>,
+  last: LastUsedStream?,
+): StremioStream? {
+  if (last == null) return null
+  val scored = streams.map { it to lastUsedMatchScore(it, last) }
+    .filter { it.second > 0 }
+  val best = scored.maxOfOrNull { it.second } ?: return null
+  val winners = scored.filter { it.second == best }.map { it.first }
+  if (winners.size == 1) return winners.first()
+  // Duplicate entries of the very same URL are the same link.
+  return if (winners.distinctBy { it.url }.size == 1) winners.first() else null
 }
 
 /** "12:34" / "1:02:03" for resume labels. */
