@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Android-brightgreen.svg" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" />
-  <a href="https://github.com/a-kay-raz/REX-TG/releases"><img src="https://img.shields.io/github/downloads/a-kay-raz/REX-TG/total?logo=Github" /></a>
+  <a href="https://github.com/a-kay-raz/MIX-Player/releases"><img src="https://img.shields.io/github/downloads/a-kay-raz/MIX-Player/total?logo=Github" /></a>
 </p>
 
 MIX Player is a personal fork of [REX Player](https://github.com/mpvRex/REX-Player)
@@ -70,7 +70,7 @@ Everything plays in the same player, with all REX player options intact.
 ## Installation
 
 1. Download the latest signed **arm64** APK from
-   [GitHub Releases](https://github.com/a-kay-raz/REX-TG/releases).
+   [GitHub Releases](https://github.com/a-kay-raz/MIX-Player/releases).
 2. Install it (allow installs from your browser/file manager if asked).
    Updates install over previous MIX Player builds; your login, addons and
    settings are kept.
