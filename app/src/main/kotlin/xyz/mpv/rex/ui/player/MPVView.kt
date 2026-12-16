@@ -174,9 +174,10 @@ class MPVView(
       MPVLib.setOptionString("gpu-context", "androidvk")
     }
 
-    // hwdec from the saved decoder choice, HW+ -> HW -> SW fallback
-    // (see DecoderPreferences.effectiveHwdec). The old "mediacodec,no"
-    // chain sent every file direct mediacodec rejected straight to SW.
+    // hwdec from the saved decoder choice (see
+    // DecoderPreferences.effectiveHwdec): HW+ -> SW automatically,
+    // mediacodec-copy only as the user's explicit HW choice — the copy
+    // path crashes natively on some devices instead of falling back.
     MPVLib.setOptionString("hwdec", decoderPreferences.effectiveHwdec())
     MPVLib.setOptionString("hwdec-codecs", "all")
 

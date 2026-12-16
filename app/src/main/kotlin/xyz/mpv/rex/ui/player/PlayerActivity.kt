@@ -382,6 +382,11 @@ class PlayerActivity :
           ) {
             Log.w(TAG, "Software decoding active for stream (heat/battery)")
             recordStreamEvent("Software decoding active")
+          } else if (hwdec != null &&
+            (loadedPath?.startsWith("http://") == true ||
+              loadedPath?.startsWith("https://") == true)
+          ) {
+            recordStreamEvent("Stream loaded, decoder=" + hwdec)
           }
         }
 
@@ -1062,7 +1067,15 @@ class PlayerActivity :
     // reconnect_streamed — for HLS/non-Range hosts ffmpeg then reconnects
     // from the wrong offset and the demuxer dies on duplicate/garbage data.
     // Cleared for local and Telegram loopback playback.
-    if (isRemoteHttpStream) recordStreamEvent("Stream started")
+    if (isRemoteHttpStream) {
+      // Include the hwdec chain about to be tried: if the process dies
+      // natively during decoder init (black screen, no Java stack), this
+      // breadcrumb is the only evidence of which decoder path was active.
+      recordStreamEvent(
+        "Stream started, hwdec=" + runCatching { decoderPreferences.effectiveHwdec() }
+          .getOrDefault("unknown"),
+      )
+    }
     runCatching {
       MPVLib.setPropertyString(
         "stream-lavf-o",

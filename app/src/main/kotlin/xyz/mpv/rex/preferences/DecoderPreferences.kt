@@ -19,18 +19,27 @@ class DecoderPreferences(
   val decoderMode = preferenceStore.getString("decoder_mode", "mediacodec")
 
   /**
-   * hwdec value every new file starts from. HW+ falls back through HW (mediacodec-copy)
-   * before SW: direct mediacodec rejects plenty of stream codecs/profiles that the copy
-   * path handles, and the old "mediacodec,no" chain dropped those straight to software
-   * decoding (full CPU, heat/battery) even though hardware could play them.
+   * hwdec value every new file starts from.
+   *
+   * mediacodec-copy must NOT be in the automatic chain: the pre-existing
+   * code omitted it on purpose ("often causes Surface-related crashes on
+   * certain devices"), and putting it back proved the point on the
+   * realme GT NEO 3T — a 10-bit HEVC stream that direct mediacodec
+   * rejected and software decoding played fine (build 14) killed the
+   * whole process on a black screen (build 17) once the copy path was
+   * tried before SW. A native crash mid-chain never reaches the SW
+   * fallback. So HW+ falls back straight to SW like before; files the
+   * direct path accepts still decode in hardware (the common case, and
+   * the heat/battery win), and copy stays available only as the user's
+   * explicit HW sheet choice.
    */
   fun effectiveHwdec(): String {
     if (!tryHWDecoding.get()) return "no"
     return when (decoderMode.get()) {
-      "mediacodec" -> "mediacodec,mediacodec-copy,no"
+      "mediacodec" -> "mediacodec,no"
       "mediacodec-copy" -> "mediacodec-copy,no"
       "auto", "auto-copy", "no" -> decoderMode.get()
-      else -> "mediacodec,mediacodec-copy,no"
+      else -> "mediacodec,no"
     }
   }
   val gpuNext = preferenceStore.getBoolean("gpu_next")
