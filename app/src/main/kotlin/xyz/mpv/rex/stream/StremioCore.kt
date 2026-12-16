@@ -160,6 +160,7 @@ data class StremioStream(
   val addonName: String,
   val videoSizeBytes: Long?,
   val requestHeaders: Map<String, String>,
+  val filename: String? = null,
 ) {
   val isTorrent: Boolean get() = url == null && infoHash != null
   val isPlayable: Boolean get() = !url.isNullOrBlank()
@@ -579,6 +580,7 @@ object StremioClient {
         addonName = addon.manifest.name,
         videoSizeBytes = hints?.long("videoSize"),
         requestHeaders = requestHeaders,
+        filename = hints?.str("filename"),
       )
     }
   }
@@ -903,16 +905,28 @@ object StremioStore {
 fun sortStreams(streams: List<StremioStream>): List<StremioStream> =
   streams.sortedByDescending { it.isPlayable }
 
+/**
+ * Real resolution of a stream. Explicit "1080p"-style tokens win, searched
+ * in filename/description/title before the addon name, so a brand like
+ * "4KHDHub 1080p" is 1080p, not 4K. Bare "4K"/"UHD" only counts as a whole
+ * word when no explicit resolution exists anywhere.
+ */
 internal fun qualityScore(stream: StremioStream): Int {
-  val text = "${stream.name ?: ""} ${stream.title ?: ""} ${stream.description ?: ""}"
+  val fields = listOf(stream.filename, stream.description, stream.title, stream.name)
+    .filterNotNull()
+  val explicit = Regex("""(?i)\b(2160|1440|1080|720|576|480|360)\s?p\b""")
+  for (field in fields) {
+    explicit.find(field)?.let { return it.groupValues[1].toInt() }
+  }
+  val bare = Regex("""(?i)\b(2160|1440|1080|720|576|480|360)\b""")
+  for (field in fields) {
+    bare.find(field)?.let { return it.groupValues[1].toInt() }
+  }
+  val text = fields.joinToString(" ")
   return when {
-    text.contains("2160") || text.contains("4k", true) -> 2160
-    text.contains("1440") -> 1440
-    text.contains("1080") -> 1080
-    text.contains("720") -> 720
-    text.contains("576") -> 576
-    text.contains("480") -> 480
-    text.contains("360") -> 360
+    Regex("""(?i)\b(4k|uhd)\b""").containsMatchIn(text) -> 2160
+    Regex("""(?i)\bfhd\b""").containsMatchIn(text) -> 1080
+    Regex("""(?i)\bhd\b""").containsMatchIn(text) -> 720
     else -> 0
   }
 }

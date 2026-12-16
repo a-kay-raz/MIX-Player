@@ -79,37 +79,69 @@ internal fun StreamStreams(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var streams by remember(type, id) { mutableStateOf<List<StremioStream>?>(null) }
+  var streams by remember(type, id) { mutableStateOf<List<StremioStream>>(emptyList()) }
+  var pendingAddons by remember(type, id) { mutableStateOf(0) }
+  var failedAddons by remember(type, id) { mutableStateOf<List<String>>(emptyList()) }
+  var reloadKey by remember(type, id) { mutableStateOf(0) }
   var starting by remember { mutableStateOf(false) }
 
   val streamAddons = remember(addons, type, id) {
     addons.filter { it.manifest.hasResource("stream", type, id) }
   }
 
-  LaunchedEffect(type, id, streamAddons) {
-    streams = StremioClient.forAddonsParallel(streamAddons) { addon ->
-      StremioClient.fetchStreams(addon, type, id)
+  // Progressive: each addon's streams appear as soon as it answers, so a
+  // slow addon neither blocks the list nor loses its streams to a timeout
+  // of the whole batch. Failures are named, with a retry.
+  LaunchedEffect(type, id, streamAddons, reloadKey) {
+    streams = emptyList()
+    failedAddons = emptyList()
+    pendingAddons = streamAddons.size
+    streamAddons.forEach { addon ->
+      launch {
+        try {
+          val found = StremioClient.fetchStreams(addon, type, id)
+          if (found.isNotEmpty()) streams = streams + found
+        } catch (e: Exception) {
+          failedAddons = failedAddons + addon.manifest.name
+        } finally {
+          pendingAddons -= 1
+        }
+      }
     }
   }
 
   val current = streams
   when {
-    current == null -> LoadingState(
-      icon = Icons.Filled.PlayArrow,
-      title = "Loading streams",
-      message = "Asking your addons, please wait",
-    )
     streamAddons.isEmpty() -> EmptyState(
       icon = Icons.Filled.Movie,
       title = "No stream addons",
       message = "None of your enabled addons provide streams for this title. " +
         "Add a stream addon in StreaM settings.",
     )
-    current.isEmpty() -> EmptyState(
-      icon = Icons.Filled.Movie,
-      title = "No streams found",
-      message = "Your addons returned no streams for this title.",
+    current.isEmpty() && pendingAddons > 0 -> LoadingState(
+      icon = Icons.Filled.PlayArrow,
+      title = "Loading streams",
+      message = "Asking your addons, please wait",
     )
+    current.isEmpty() -> Column(
+      modifier = Modifier.fillMaxSize(),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      EmptyState(
+        icon = Icons.Filled.Movie,
+        title = "No streams found",
+        message = if (failedAddons.isEmpty()) {
+          "Your addons returned no streams for this title."
+        } else {
+          "No streams came back. Did not respond: ${failedAddons.joinToString(", ")}."
+        },
+      )
+      OutlinedButton(onClick = { reloadKey += 1 }) {
+        Icon(Icons.Filled.Refresh, contentDescription = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Retry")
+      }
+    }
     else -> {
       var addonFilter by remember(type, id) { mutableStateOf<String?>(null) }
       var qualityFilter by remember(type, id) { mutableStateOf<Int?>(null) }
@@ -141,6 +173,40 @@ internal fun StreamStreams(
 
       Column(modifier = Modifier.fillMaxSize()) {
         StreamSectionHeader(title = title)
+        if (pendingAddons > 0) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "Loading streams from $pendingAddons more addon" +
+                if (pendingAddons == 1) "" else "s",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+        } else if (failedAddons.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Did not respond: ${failedAddons.joinToString(", ")}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.weight(1f),
+            )
+            Text(
+              text = "Retry",
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.clickable { reloadKey += 1 }.padding(4.dp),
+            )
+          }
+        }
         if (addonCounts.size > 1) {
           LazyRow(
             modifier = Modifier.fillMaxWidth(),
