@@ -18,6 +18,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -310,20 +313,31 @@ object StremioClient {
                 "MIXPlayer/6.0",
             )
             .build()
-          http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw HttpStatusException(response.code)
-            val body = response.body
-              ?: throw IllegalStateException("Empty response from server")
-            // Streamed with a hard cap: a broken or hostile addon
-            // returning an endless/huge body must fail cleanly, not OOM.
-            if (body.contentLength() > MAX_JSON_BYTES) {
-              throw IllegalStateException("Addon response is too large")
+          // Coroutine cancellation must reach the socket: a blocking
+          // execute() otherwise keeps the radio busy until the call
+          // timeout even after the screen/search that asked is gone.
+          val call = http.newCall(request)
+          val cancellation = currentCoroutineContext()
+            .let { ctx -> ctx[kotlinx.coroutines.Job] }
+            ?.invokeOnCancellation { call.cancel() }
+          try {
+            call.execute().use { response ->
+              if (!response.isSuccessful) throw HttpStatusException(response.code)
+              val body = response.body
+                ?: throw IllegalStateException("Empty response from server")
+              // Streamed with a hard cap: a broken or hostile addon
+              // returning an endless/huge body must fail cleanly, not OOM.
+              if (body.contentLength() > MAX_JSON_BYTES) {
+                throw IllegalStateException("Addon response is too large")
+              }
+              val text = readBodyCapped(body.byteStream(), MAX_JSON_BYTES)
+                ?: throw IllegalStateException("Addon response is too large")
+              val element = json.parseToJsonElement(text)
+              element as? JsonObject
+                ?: throw IllegalStateException("Unexpected response from server")
             }
-            val text = readBodyCapped(body.byteStream(), MAX_JSON_BYTES)
-              ?: throw IllegalStateException("Addon response is too large")
-            val element = json.parseToJsonElement(text)
-            element as? JsonObject
-              ?: throw IllegalStateException("Unexpected response from server")
+          } finally {
+            cancellation?.dispose()
           }
         }
       } catch (e: CancellationException) {
@@ -473,10 +487,15 @@ object StremioClient {
     val items = metas.mapNotNull { element ->
       (element as? JsonObject)?.let { parseMetaPreview(it, addon) }
     }.distinctBy { "${it.type}|${it.id}" }
-    // Bounded: search/skip/genre URLs are unbounded keys, so clear at
-    // the cap instead of growing for the life of the process.
-    if (!catalogCache.containsKey(url) && catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
-      catalogCache.clear()
+    // Bounded: search/skip/genre URLs are unbounded keys. Evict a few
+    // old entries at the cap instead of clearing everything - clearing
+    // also threw away the home catalogs, so the next back-press
+    // refetched every row over the network.
+    if (!catalogCache.containsKey(url)) {
+      while (catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
+        val evict = catalogCache.keys.firstOrNull() ?: break
+        catalogCache.remove(evict)
+      }
     }
     catalogCache[url] = items to System.currentTimeMillis()
     return items
@@ -824,6 +843,10 @@ object StremioClient {
 
   private val posterInFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
+  // Cap parallel poster download+decode: a home screen can ask for
+  // dozens at once, and uncapped parallel decode is a CPU heat spike.
+  private val posterSemaphore = Semaphore(6)
+
   suspend fun loadPoster(url: String): Bitmap? {
     posterCache.get(url)?.let { return it }
     // The same poster is often on screen in CW, Library, and a catalog row
@@ -833,7 +856,9 @@ object StremioClient {
     val existing = posterInFlight.putIfAbsent(url, mine)
     if (existing != null) return existing.await()
     try {
-      val bitmap = withContext(NonCancellable) { loadPosterUncached(url) }
+      val bitmap = withContext(NonCancellable) {
+        posterSemaphore.withPermit { loadPosterUncached(url) }
+      }
       mine.complete(bitmap)
       return bitmap
     } catch (e: Exception) {
