@@ -35,7 +35,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,7 +78,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -630,8 +635,13 @@ private fun StreamSearch(
   val context = LocalContext.current
   var query by remember { mutableStateOf("") }
   var searching by remember { mutableStateOf(false) }
+  var suggesting by remember { mutableStateOf(false) }
+  var suggestions by remember { mutableStateOf<List<StremioMetaPreview>>(emptyList()) }
   var results by remember { mutableStateOf<List<StremioMetaPreview>?>(null) }
+  var submittedQuery by remember { mutableStateOf("") }
+  var typeFilter by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
+  val recentSearches by StremioStore.recentSearches.collectAsState()
 
   val searchCatalogs = remember(addons) {
     addons.flatMap { addon ->
@@ -639,9 +649,24 @@ private fun StreamSearch(
     }
   }
 
-  fun runSearch() {
-    val trimmed = query.trim()
-    if (trimmed.isEmpty() || searching) return
+  suspend fun fetchRanked(searchQuery: String): List<StremioMetaPreview> {
+    val found = coroutineScope {
+      searchCatalogs.map { (addon, catalog) ->
+        async {
+          try {
+            StremioClient.fetchCatalog(addon, catalog, mapOf("search" to searchQuery))
+          } catch (e: Exception) {
+            emptyList()
+          }
+        }
+      }.awaitAll().flatten()
+    }
+    return rankSearchResults(found, searchQuery)
+  }
+
+  fun runSearch(searchQuery: String) {
+    val trimmed = searchQuery.trim()
+    if (trimmed.isEmpty()) return
     if (searchCatalogs.isEmpty()) {
       Toast.makeText(
         context,
@@ -650,23 +675,44 @@ private fun StreamSearch(
       ).show()
       return
     }
+    query = trimmed
+    submittedQuery = trimmed
+    typeFilter = null
     searching = true
+    suggestions = emptyList()
+    StremioStore.addRecentSearch(context, trimmed)
     scope.launch {
-      val found = coroutineScope {
-        searchCatalogs.map { (addon, catalog) ->
-          async {
-            try {
-              StremioClient.fetchCatalog(addon, catalog, mapOf("search" to trimmed))
-            } catch (e: Exception) {
-              emptyList()
-            }
-          }
-        }.awaitAll().flatten()
-      }
-      results = found.distinctBy { "${it.type}-${it.id}" }
+      results = fetchRanked(trimmed)
       searching = false
     }
   }
+
+  // Live suggestions while typing: debounced, ranked the same way as full
+  // results, and cancelled as soon as the query changes again.
+  var suggestionJob by remember { mutableStateOf<Job?>(null) }
+  LaunchedEffect(query) {
+    val trimmed = query.trim()
+    if (trimmed.length < 2 || trimmed == submittedQuery || searchCatalogs.isEmpty()) {
+      suggestions = emptyList()
+      suggesting = false
+      return@LaunchedEffect
+    }
+    suggesting = true
+    delay(350)
+    suggestionJob?.cancel()
+    val job = scope.launch {
+      val ranked = fetchRanked(trimmed)
+      if (query.trim() == trimmed) {
+        suggestions = ranked.take(8)
+      }
+      suggesting = false
+    }
+    suggestionJob = job
+  }
+
+  val showSuggestions = query.trim().length >= 2 && query.trim() != submittedQuery
+  val current = results
+  val filtered = current?.filter { typeFilter == null || it.type == typeFilter }
 
   Column(modifier = Modifier.fillMaxSize()) {
     OutlinedTextField(
@@ -674,16 +720,30 @@ private fun StreamSearch(
       onValueChange = { query = it },
       placeholder = { Text("Search movies and series") },
       leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+      trailingIcon = if (query.isNotEmpty()) {
+        {
+          IconButton(onClick = {
+            query = ""
+            submittedQuery = ""
+            results = null
+            suggestions = emptyList()
+          }) {
+            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+          }
+        }
+      } else {
+        null
+      },
       singleLine = true,
       shape = MaterialTheme.shapes.large,
       keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-      keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+      keyboardActions = KeyboardActions(onSearch = { runSearch(query) }),
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 8.dp, vertical = 4.dp),
     )
     Button(
-      onClick = { runSearch() },
+      onClick = { runSearch(query) },
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -699,8 +759,95 @@ private fun StreamSearch(
       }
       Text("Search")
     }
-    val current = results
     when {
+      showSuggestions -> {
+        if (suggesting && suggestions.isEmpty()) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+              text = "Finding suggestions",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+        }
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          items(suggestions, key = { "${it.addonBaseUrl}-${it.type}-${it.id}" }) { preview ->
+            SuggestionRow(
+              preview = preview,
+              onClick = {
+                StremioStore.addRecentSearch(context, query.trim())
+                onOpenDetails(preview)
+              },
+            )
+          }
+        }
+      }
+      query.isBlank() && current == null -> {
+        if (recentSearches.isEmpty()) {
+          EmptyState(
+            icon = Icons.Filled.Search,
+            title = "Search StreaM",
+            message = "Search across your addons' catalogs.",
+          )
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            item(key = "recent-header") {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                StreamSectionHeader(title = "Recent searches", modifier = Modifier.weight(1f))
+                TextButton(onClick = { StremioStore.clearRecentSearches(context) }) {
+                  Text("Clear")
+                }
+              }
+            }
+            items(recentSearches, key = { it }) { recent ->
+              Surface(
+                shape = RoundedCornerShape(2.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable { runSearch(recent) },
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    Icons.Filled.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Spacer(modifier = Modifier.width(12.dp))
+                  Text(
+                    text = recent,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
       searching && current == null -> LoadingState(
         icon = Icons.Filled.Search,
         title = "Searching",
@@ -716,17 +863,105 @@ private fun StreamSearch(
         title = "No results",
         message = "Nothing matched your search in your addons.",
       )
-      else -> LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        gridItems(current, key = { "${it.addonBaseUrl}-${it.type}-${it.id}" }) { preview ->
-          MetaCard(preview = preview, onClick = { onOpenDetails(preview) })
+      else -> Column(modifier = Modifier.fillMaxSize()) {
+        val types = current.map { it.type }.distinct()
+        if (types.size > 1) {
+          LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            item(key = "all") {
+              FilterChip(
+                selected = typeFilter == null,
+                onClick = { typeFilter = null },
+                label = { Text("All") },
+              )
+            }
+            items(types, key = { it }) { type ->
+              FilterChip(
+                selected = typeFilter == type,
+                onClick = { typeFilter = type },
+                label = { Text(type.replaceFirstChar { it.uppercase() }) },
+              )
+            }
+          }
+        }
+        if (filtered.isNullOrEmpty()) {
+          EmptyState(
+            icon = Icons.Filled.Search,
+            title = "No results",
+            message = "Nothing of this type matched your search.",
+          )
+        } else {
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            gridItems(filtered, key = { "${it.addonBaseUrl}-${it.type}-${it.id}" }) { preview ->
+              MetaCard(preview = preview, onClick = { onOpenDetails(preview) })
+            }
+          }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun SuggestionRow(
+  preview: StremioMetaPreview,
+  onClick: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = MaterialTheme.colorScheme.surface,
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable { onClick() },
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      PosterImage(
+        url = preview.poster,
+        contentDescription = preview.name,
+        modifier = Modifier
+          .size(width = 36.dp, height = 54.dp)
+          .clip(RoundedCornerShape(6.dp)),
+      )
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = preview.name,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.Medium,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val metaLine = listOfNotNull(
+          preview.type.replaceFirstChar { it.uppercase() },
+          preview.releaseInfo,
+          preview.imdbRating?.let { "★ $it" },
+        ).joinToString("  •  ")
+        Text(
+          text = metaLine,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.outline,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Icon(
+        if (preview.type == "series") Icons.Filled.Tv else Icons.Filled.Movie,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.size(20.dp),
+      )
     }
   }
 }

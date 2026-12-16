@@ -554,12 +554,17 @@ object StremioStore {
   private const val PREFS = "stream_stremio"
   private const val KEY_ADDONS = "addons_json"
   private const val KEY_SORT = "stream_sort"
+  private const val KEY_RECENT_SEARCHES = "recent_searches"
+  private const val MAX_RECENT_SEARCHES = 10
 
   private val _addons = MutableStateFlow<List<StremioAddon>>(emptyList())
   val addons: StateFlow<List<StremioAddon>> = _addons
 
   private val _sortOrder = MutableStateFlow(StreamSortOrder.Default)
   val sortOrder: StateFlow<StreamSortOrder> = _sortOrder
+
+  private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+  val recentSearches: StateFlow<List<String>> = _recentSearches
 
   @Volatile
   private var loaded = false
@@ -574,6 +579,9 @@ object StremioStore {
       } catch (e: Exception) {
         StreamSortOrder.Default
       }
+      _recentSearches.value = prefs.getString(KEY_RECENT_SEARCHES, null)
+        ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
+        ?: emptyList()
       val raw = prefs.getString(KEY_ADDONS, null)
       if (!raw.isNullOrBlank()) {
         try {
@@ -655,6 +663,27 @@ object StremioStore {
     persist(context)
   }
 
+  fun addRecentSearch(context: Context, query: String) {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return
+    _recentSearches.value = (listOf(trimmed) +
+      _recentSearches.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+      .take(MAX_RECENT_SEARCHES)
+    persistRecentSearches(context)
+  }
+
+  fun clearRecentSearches(context: Context) {
+    _recentSearches.value = emptyList()
+    persistRecentSearches(context)
+  }
+
+  private fun persistRecentSearches(context: Context) {
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_RECENT_SEARCHES, _recentSearches.value.joinToString("\n"))
+      .apply()
+  }
+
   fun setSortOrder(context: Context, order: StreamSortOrder) {
     _sortOrder.value = order
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -713,4 +742,136 @@ fun formatBytes(bytes: Long): String {
   if (gb >= 1.0) return String.format("%.2f GB", gb)
   val mb = bytes / (1024.0 * 1024)
   return String.format("%.0f MB", mb)
+}
+
+// ------------------------------------------------------------------ search relevance
+
+private fun normalizeSearchText(text: String): String {
+  val decomposed = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
+  return decomposed
+    .replace(Regex("\\p{Mn}+"), "")
+    .lowercase()
+    .replace("&", " and ")
+    .replace(Regex("[^a-z0-9]+"), " ")
+    .trim()
+    .replace(Regex("\\s+"), " ")
+}
+
+private fun searchTokens(text: String): List<String> =
+  normalizeSearchText(text).split(" ").filter { it.isNotEmpty() }
+
+private fun editDistanceAtMostOne(a: String, b: String): Boolean {
+  if (kotlin.math.abs(a.length - b.length) > 1) return false
+  var i = 0
+  var j = 0
+  var edits = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] == b[j]) {
+      i++
+      j++
+    } else {
+      edits++
+      if (edits > 1) return false
+      when {
+        a.length > b.length -> i++
+        b.length > a.length -> j++
+        else -> {
+          i++
+          j++
+        }
+      }
+    }
+  }
+  if (i < a.length || j < b.length) edits++
+  return edits <= 1
+}
+
+private fun tokenMatches(queryToken: String, titleToken: String): Boolean =
+  titleToken == queryToken ||
+    titleToken.startsWith(queryToken) ||
+    (queryToken.startsWith(titleToken) && titleToken.length >= 3) ||
+    (queryToken.length >= 5 && editDistanceAtMostOne(queryToken, titleToken))
+
+/**
+ * Relevance score of a search result for [query], or -1 when the title does
+ * not match the query at all (irrelevant results are dropped, not shown).
+ * Exact title first, then starts-with, phrase contains, then token matches
+ * (every query word must match a title word, allowing prefix and one-letter
+ * spelling differences; a year word may match the release year instead).
+ */
+fun searchRelevance(preview: StremioMetaPreview, query: String): Int {
+  val normalizedQuery = normalizeSearchText(query)
+  if (normalizedQuery.isEmpty()) return -1
+  val title = normalizeSearchText(preview.name)
+  if (title.isEmpty()) return -1
+  if (title == normalizedQuery) return 100
+  if (title.startsWith("$normalizedQuery ")) return 90
+  if (title.contains(" $normalizedQuery ") || title.endsWith(" $normalizedQuery")) return 80
+  val queryTokens = searchTokens(query)
+  val titleTokens = searchTokens(preview.name)
+  val year = preview.releaseInfo?.let { Regex("\\d{4}").find(it)?.value }
+  val matched = queryTokens.count { queryToken ->
+    titleTokens.any { tokenMatches(queryToken, it) } ||
+      (year != null && queryToken == year)
+  }
+  if (matched == 0) return -1
+  // Every word must match, except that one unmatched word is tolerated in
+  // longer queries (e.g. an extra word the addon title does not carry).
+  val required = if (queryTokens.size >= 4) queryTokens.size - 1 else queryTokens.size
+  if (matched < required) return -1
+  val prefixMatches = queryTokens.count { queryToken ->
+    titleTokens.any { it.startsWith(queryToken) }
+  }
+  return 50 + (matched * 20 / queryTokens.size) +
+    if (prefixMatches == queryTokens.size) 10 else 0
+}
+
+private fun previewYear(preview: StremioMetaPreview): String? =
+  preview.releaseInfo?.let { Regex("\\d{4}").find(it)?.value }
+
+private fun previewQuality(preview: StremioMetaPreview): Int =
+  (if (!preview.poster.isNullOrBlank()) 2 else 0) +
+    (if (!preview.imdbRating.isNullOrBlank()) 1 else 0) +
+    (if (!preview.description.isNullOrBlank()) 1 else 0)
+
+/**
+ * Filters irrelevant results, removes duplicates of the same movie/series
+ * coming from different addons (same type+id, or same normalized title+year),
+ * and sorts by relevance, then rating.
+ */
+fun rankSearchResults(
+  results: List<StremioMetaPreview>,
+  query: String,
+): List<StremioMetaPreview> {
+  val scored = results
+    .map { it to searchRelevance(it, query) }
+    .filter { it.second >= 0 }
+  val bestByKey = linkedMapOf<String, Pair<StremioMetaPreview, Int>>()
+  for ((preview, score) in scored) {
+    val year = previewYear(preview)
+    val key = if (year != null) {
+      "${preview.type}|${normalizeSearchText(preview.name)}|$year"
+    } else {
+      "${preview.type}|${preview.id}"
+    }
+    val existing = bestByKey[key]
+    if (existing == null ||
+      previewQuality(preview) > previewQuality(existing.first) ||
+      (previewQuality(preview) == previewQuality(existing.first) && score > existing.second)
+    ) {
+      bestByKey[key] = preview to score
+    }
+  }
+  // Same id under different title spellings also counts as one result.
+  val seenIds = mutableSetOf<String>()
+  val deduped = bestByKey.values.filter { (preview, _) ->
+    seenIds.add("${preview.type}|${preview.id}")
+  }
+  return deduped
+    .sortedWith(
+      compareByDescending<Pair<StremioMetaPreview, Int>> { it.second }
+        .thenByDescending { it.first.imdbRating?.toDoubleOrNull() ?: 0.0 }
+        .thenBy { it.first.name.lowercase() }
+    )
+    .map { it.first }
 }
