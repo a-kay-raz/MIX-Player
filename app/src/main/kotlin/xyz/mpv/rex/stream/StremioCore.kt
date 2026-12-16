@@ -4,9 +4,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
@@ -175,15 +179,15 @@ data class StremioSubtitle(val id: String, val url: String, val lang: String?)
 object StremioClient {
   private val http = OkHttpClient.Builder()
     .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(20, TimeUnit.SECONDS)
-    .callTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(15, TimeUnit.SECONDS)
+    .callTimeout(20, TimeUnit.SECONDS)
     .build()
 
   private val json = Json { ignoreUnknownKeys = true }
 
   /** Normalizes a pasted manifest URL to the addon base URL, or null if invalid. */
   fun normalizeBaseUrl(input: String): String? {
-    var url = input.trim()
+    var url = input.trim().substringBefore('#').substringBefore('?').trim()
     if (url.isEmpty()) return null
     if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
       url = "https://$url"
@@ -228,22 +232,50 @@ object StremioClient {
   private fun encodeSegment(value: String): String =
     URLEncoder.encode(value, "UTF-8").replace("+", "%20").replace("%3A", ":")
 
-  private suspend fun getJson(url: String): JsonObject = withContext(Dispatchers.IO) {
-    val request = Request.Builder()
-      .url(url)
-      .header("Accept", "application/json")
-      .header("User-Agent", "MIX Player (Stremio addon client)")
-      .build()
-    http.newCall(request).execute().use { response ->
-      if (!response.isSuccessful) {
-        throw IllegalStateException("Server returned HTTP ${response.code}")
+  private class HttpStatusException(val code: Int) :
+    IllegalStateException("Server returned HTTP $code")
+
+  /**
+   * One JSON GET with retries for transient failures: connection resets,
+   * timeouts, HTTP 429 and 5xx get up to 3 attempts with a short backoff.
+   * 4xx and bad JSON fail at once. The browser-compatible User-Agent keeps
+   * Cloudflare-fronted addons from blocking an unknown client string.
+   */
+  private suspend fun getJson(url: String): JsonObject {
+    var lastError: Exception? = null
+    repeat(3) { attempt ->
+      if (attempt > 0) delay(if (attempt == 1) 600L else 1500L)
+      try {
+        return withContext(Dispatchers.IO) {
+          val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header(
+              "User-Agent",
+              "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 " +
+                "MIXPlayer/6.0",
+            )
+            .build()
+          http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw HttpStatusException(response.code)
+            val body = response.body?.string()
+              ?: throw IllegalStateException("Empty response from server")
+            val element = json.parseToJsonElement(body)
+            element as? JsonObject
+              ?: throw IllegalStateException("Unexpected response from server")
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: HttpStatusException) {
+        if (e.code != 429 && e.code < 500) throw e
+        lastError = e
+      } catch (e: IOException) {
+        lastError = e
       }
-      val body = response.body?.string()
-        ?: throw IllegalStateException("Empty response from server")
-      val element = json.parseToJsonElement(body)
-      element as? JsonObject
-        ?: throw IllegalStateException("Unexpected response from server")
     }
+    throw lastError ?: IllegalStateException("Could not connect to addon")
   }
 
   suspend fun fetchManifest(baseUrl: String): Pair<StremioManifest, String> {
@@ -340,12 +372,25 @@ object StremioClient {
   ): List<StremioMetaPreview> {
     val url = "${addon.baseUrl}/catalog/${encodeSegment(catalog.type)}/" +
       "${encodeSegment(catalog.id)}${extraPath(extras)}.json"
-    val root = getJson(url)
+    val root = try {
+      getJson(url)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      // Transient addon failure: last good catalog beats an empty screen.
+      catalogCache[url]?.let { return it }
+      throw e
+    }
     val metas = (root["metas"] as? JsonArray) ?: return emptyList()
-    return metas.mapNotNull { element ->
+    val items = metas.mapNotNull { element ->
       (element as? JsonObject)?.let { parseMetaPreview(it, addon) }
     }
+    catalogCache[url] = items
+    return items
   }
+
+  private val catalogCache =
+    ConcurrentHashMap<String, List<StremioMetaPreview>>()
 
   private fun parseMetaPreview(obj: JsonObject, addon: StremioAddon): StremioMetaPreview? {
     val id = obj.str("id") ?: return null
@@ -683,6 +728,7 @@ object StremioStore {
   private const val KEY_ADDONS = "addons_json"
   private const val KEY_RECENT_SEARCHES = "recent_searches"
   private const val KEY_CINEMETA_SEEDED = "cinemeta_seeded"
+  private const val KEY_ADDON_STATUS = "addon_status"
   const val CINEMETA_BASE_URL = "https://v3-cinemeta.strem.io"
   const val CINEMETA_ID = "com.linvo.cinemeta"
 
@@ -692,6 +738,11 @@ object StremioStore {
 
   private val _addons = MutableStateFlow<List<StremioAddon>>(emptyList())
   val addons: StateFlow<List<StremioAddon>> = _addons
+
+  /** Last manifest check per addon base URL: (responded, epoch millis). */
+  private val _addonStatus =
+    MutableStateFlow<Map<String, Pair<Boolean, Long>>>(emptyMap())
+  val addonStatus: StateFlow<Map<String, Pair<Boolean, Long>>> = _addonStatus
 
   private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
   val recentSearches: StateFlow<List<String>> = _recentSearches
@@ -707,6 +758,12 @@ object StremioStore {
       _recentSearches.value = prefs.getString(KEY_RECENT_SEARCHES, null)
         ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
         ?: emptyList()
+      _addonStatus.value = prefs.getString(KEY_ADDON_STATUS, null)
+        ?.lines()?.mapNotNull { line ->
+          val parts = line.split("\t")
+          if (parts.size != 3) null
+          else parts[0] to ((parts[1] == "1") to (parts[2].toLongOrNull() ?: 0L))
+        }?.toMap() ?: emptyMap()
       val raw = prefs.getString(KEY_ADDONS, null)
       if (!raw.isNullOrBlank()) {
         try {
@@ -857,6 +914,16 @@ object StremioStore {
     }
     _addons.value = current
     persist(context)
+  }
+
+  fun recordStatus(context: Context, baseUrl: String, ok: Boolean) {
+    _addonStatus.value = _addonStatus.value +
+      (baseUrl to (ok to System.currentTimeMillis()))
+    val raw = _addonStatus.value.entries.joinToString("\n") { (url, status) ->
+      "$url\t${if (status.first) 1 else 0}\t${status.second}"
+    }
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit().putString(KEY_ADDON_STATUS, raw).apply()
   }
 
   fun setEnabled(context: Context, baseUrl: String, enabled: Boolean) {

@@ -60,6 +60,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import xyz.mpv.rex.ui.browser.states.EmptyState
@@ -512,6 +515,7 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var adding by remember { mutableStateOf(false) }
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
+  val addonStatus by StremioStore.addonStatus.collectAsState()
   val lastStreamError = remember {
     context.getSharedPreferences("stream_diagnostics", Context.MODE_PRIVATE)
       .getString("last_stream_error", null)
@@ -534,6 +538,7 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
           context,
           StremioAddon(baseUrl = baseUrl, manifest = manifest, manifestJson = manifestJson),
         )
+        StremioStore.recordStatus(context, baseUrl, true)
         urlInput = ""
         Toast.makeText(context, "Added ${manifest.name}", Toast.LENGTH_SHORT).show()
         if (manifest.configurationRequired) {
@@ -626,19 +631,27 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
               if (refreshing) return@IconButton
               refreshing = true
               scope.launch {
-                var failed = 0
-                for (addon in addons) {
-                  try {
-                    val (manifest, manifestJson) =
-                      StremioClient.fetchManifest(addon.baseUrl)
-                    StremioStore.addOrReplace(
-                      context,
-                      addon.copy(manifest = manifest, manifestJson = manifestJson),
-                    )
-                  } catch (e: Exception) {
-                    failed++
-                  }
+                // Parallel: one slow addon must not block refreshing the rest.
+                val results = coroutineScope {
+                  addons.map { addon ->
+                    async {
+                      try {
+                        val (manifest, manifestJson) =
+                          StremioClient.fetchManifest(addon.baseUrl)
+                        StremioStore.addOrReplace(
+                          context,
+                          addon.copy(manifest = manifest, manifestJson = manifestJson),
+                        )
+                        StremioStore.recordStatus(context, addon.baseUrl, true)
+                        true
+                      } catch (e: Exception) {
+                        StremioStore.recordStatus(context, addon.baseUrl, false)
+                        false
+                      }
+                    }
+                  }.awaitAll()
                 }
+                val failed = results.count { !it }
                 refreshing = false
                 Toast.makeText(
                   context,
@@ -723,6 +736,20 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
+              addonStatus[addon.baseUrl]?.let { (ok, at) ->
+                val time = java.text.SimpleDateFormat(
+                  "d MMM, h:mm a", java.util.Locale.getDefault(),
+                ).format(java.util.Date(at))
+                Text(
+                  text = if (ok) "Connected • checked $time"
+                  else "Not responding • checked $time",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = if (ok) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.error,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
               if (addon.manifest.configurationRequired) {
                 Text(
                   text = "Needs configuration - tap the gear to set it up",

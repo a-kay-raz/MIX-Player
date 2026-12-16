@@ -627,13 +627,18 @@ private fun StreamHome(
     }
   }
   var rows by remember { mutableStateOf<List<CatalogRow>?>(null) }
+  var pendingRows by remember { mutableIntStateOf(0) }
 
+  // Rows arrive one by one: a slow or dead addon must not hold the whole
+  // home screen on a loading spinner until its timeout.
   LaunchedEffect(catalogPairs, refreshTick) {
     rows = null
-    rows = coroutineScope {
-      catalogPairs.map { (addon, catalog) ->
-        async {
-          try {
+    pendingRows = catalogPairs.size
+    val slots = arrayOfNulls<CatalogRow>(catalogPairs.size)
+    coroutineScope {
+      catalogPairs.forEachIndexed { index, (addon, catalog) ->
+        launch {
+          slots[index] = try {
             CatalogRow(
               addon, catalog,
               StremioClient.fetchCatalog(
@@ -646,12 +651,17 @@ private fun StreamHome(
               ),
               null,
             )
+          } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
           } catch (e: Exception) {
             CatalogRow(addon, catalog, emptyList(), e.message ?: "Failed to load")
           }
+          rows = slots.filterNotNull()
+          pendingRows--
         }
-      }.awaitAll()
+      }
     }
+    if (catalogPairs.isEmpty()) rows = emptyList()
   }
 
   if (addons.isEmpty() && continueItems.isEmpty() && libraryItems.isEmpty()) {
@@ -692,7 +702,9 @@ private fun StreamHome(
   }
 
   val currentRows = rows
-  if (currentRows == null && continueItems.isEmpty() && libraryItems.isEmpty()) {
+  if ((currentRows == null || (currentRows.isEmpty() && pendingRows > 0)) &&
+    continueItems.isEmpty() && libraryItems.isEmpty()
+  ) {
     LoadingState(
       icon = Icons.Filled.Movie,
       title = "Loading catalogs",
@@ -702,7 +714,9 @@ private fun StreamHome(
   }
   val visibleRows = currentRows?.filter { it.items.isNotEmpty() } ?: emptyList()
   val failedRows = currentRows?.filter { it.error != null } ?: emptyList()
-  if (visibleRows.isEmpty() && continueItems.isEmpty() && libraryItems.isEmpty()) {
+  if (visibleRows.isEmpty() && pendingRows == 0 &&
+    continueItems.isEmpty() && libraryItems.isEmpty()
+  ) {
     Column(modifier = Modifier.fillMaxSize()) {
       failedRows.forEach { row ->
         StreamErrorBanner("${row.addon.manifest.name} • ${row.catalog.name}: ${row.error}")
