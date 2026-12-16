@@ -1396,6 +1396,7 @@ private fun TelegramVideoList(
   val scope = rememberCoroutineScope()
   val preferences = koinInject<BrowserPreferences>()
   val fileStates by TelegramManager.fileStates.collectAsState()
+  val explicitDownloadIds by TelegramManager.explicitDownloadIds.collectAsState()
   val layoutMode by preferences.telegramLayoutMode.collectAsState()
   val videoColumnsPortrait by preferences.telegramVideoGridColumnsPortrait.collectAsState()
   val videoColumnsLandscape by preferences.telegramVideoGridColumnsLandscape.collectAsState()
@@ -1471,6 +1472,7 @@ private fun TelegramVideoList(
             item = item,
             fileState = fileStates[item.fileId],
             isDownloading = downloadingIds.contains(item.fileId),
+            isExplicitDownload = explicitDownloadIds.contains(item.fileId),
             showChatTitle = showChatTitle,
             onClick = { TelegramPlayback.playItems(context, displayed, index) },
             onDownload = { startDownload(item) },
@@ -1498,6 +1500,7 @@ private fun TelegramVideoList(
             item = item,
             fileState = fileStates[item.fileId],
             isDownloading = downloadingIds.contains(item.fileId),
+            isExplicitDownload = explicitDownloadIds.contains(item.fileId),
             showChatTitle = showChatTitle,
             onClick = { TelegramPlayback.playItems(context, displayed, index) },
             onDownload = { startDownload(item) },
@@ -1536,13 +1539,17 @@ private fun TelegramVideoRow(
   item: TelegramVideoItem,
   fileState: org.drinkless.tdlib.TdApi.File?,
   isDownloading: Boolean,
+  isExplicitDownload: Boolean,
   showChatTitle: Boolean,
   onClick: () -> Unit,
   onDownload: () -> Unit,
 ) {
   val local = fileState?.local
-  val isDownloaded = local?.isDownloadingCompleted == true
-  val downloading = isDownloading || (local?.isDownloadingActive == true && !isDownloaded)
+  // Play-only streaming must not look like a download: badge and progress
+  // belong to explicit Download-button downloads only.
+  val isDownloaded = isExplicitDownload && local?.isDownloadingCompleted == true
+  val downloading = !isDownloaded &&
+    (isDownloading || (isExplicitDownload && local?.isDownloadingActive == true))
   val progress = if (item.sizeBytes > 0L && local != null) {
     ((local.downloadedSize * 100L) / item.sizeBytes).toInt().coerceIn(0, 100)
   } else {
@@ -1630,13 +1637,17 @@ private fun TelegramVideoGridCard(
   item: TelegramVideoItem,
   fileState: org.drinkless.tdlib.TdApi.File?,
   isDownloading: Boolean,
+  isExplicitDownload: Boolean,
   showChatTitle: Boolean,
   onClick: () -> Unit,
   onDownload: () -> Unit,
 ) {
   val local = fileState?.local
-  val isDownloaded = local?.isDownloadingCompleted == true
-  val downloading = isDownloading || (local?.isDownloadingActive == true && !isDownloaded)
+  // Play-only streaming must not look like a download: badge and progress
+  // belong to explicit Download-button downloads only.
+  val isDownloaded = isExplicitDownload && local?.isDownloadingCompleted == true
+  val downloading = !isDownloaded &&
+    (isDownloading || (isExplicitDownload && local?.isDownloadingActive == true))
   Surface(
     shape = RoundedCornerShape(2.dp),
     color = telegramSheetColor(),

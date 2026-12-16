@@ -10,6 +10,7 @@ import io.github.tdlibandroid.ktx.TdClient
 import io.github.tdlibandroid.ktx.TdException
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +95,12 @@ object TelegramManager {
   private val _cacheSizeBytes = MutableStateFlow<Long?>(null)
   val cacheSizeBytes: StateFlow<Long?> = _cacheSizeBytes.asStateFlow()
 
+  // Files the user explicitly downloaded (persisted) or is downloading now.
+  // Only these may show a Downloaded badge / download progress; bytes
+  // fetched just to play a video never count as a download.
+  private val _explicitDownloadIds = MutableStateFlow<Set<Int>>(emptySet())
+  val explicitDownloadIds: StateFlow<Set<Int>> = _explicitDownloadIds.asStateFlow()
+
   @Volatile
   private var appContext: Context? = null
 
@@ -160,11 +167,25 @@ object TelegramManager {
   private val streamSessions = ConcurrentHashMap<Int, StreamSession>()
   // Files with a user-requested full download; stream close must not cancel.
   private val explicitDownloads = ConcurrentHashMap.newKeySet<Int>()
+  // Files explicitly downloaded in this or an earlier session (persisted).
+  // Playing one of these must never delete its downloaded copy.
+  private val persistedExplicitDownloads = ConcurrentHashMap.newKeySet<Int>()
+  // Files whose bytes were fetched only to play (streaming window). When
+  // the last stream closes, their TDLib cache copy is deleted so playing
+  // never leaves a downloaded file behind. A file that was already fully
+  // downloaded before play starts never enters this set (the window ensure
+  // returns early), so pre-existing downloads are safe.
+  private val streamedFileIds = ConcurrentHashMap.newKeySet<Int>()
+  // Streamed files left over from a previous session (app killed while
+  // playing, so stream close never ran). Cleaned up on next start.
+  private val pendingStreamCleanup = ConcurrentHashMap.newKeySet<Int>()
+  private val pendingCleanupRunning = AtomicBoolean(false)
 
   // ---------------------------------------------------------------- lifecycle
 
   fun ensureStarted(context: Context) {
     appContext = context.applicationContext
+    loadExplicitDownloads(context)
     if (client != null) return
     val store = TelegramCredentialsStore(context)
     val saved = store.load()
@@ -196,6 +217,8 @@ object TelegramManager {
       chatCache.clear()
       streamSessions.clear()
       explicitDownloads.clear()
+      streamedFileIds.clear()
+      clearExplicitDownloads(context)
       thumbnailRequests.clear()
       _folders.value = emptyList()
       scope.launch {
@@ -228,6 +251,8 @@ object TelegramManager {
     chatCache.clear()
     streamSessions.clear()
     explicitDownloads.clear()
+    streamedFileIds.clear()
+    clearExplicitDownloads(context)
     thumbnailRequests.clear()
     _folders.value = emptyList()
     _meName.value = null
@@ -256,6 +281,102 @@ object TelegramManager {
   }
 
   private fun tdlibDir(context: Context): File = File(context.filesDir, "tdlib")
+
+  // ---------------------------------------------------- explicit downloads
+
+  private fun explicitDownloadsPrefs(context: Context) =
+    context.getSharedPreferences("telegram_downloads", Context.MODE_PRIVATE)
+
+  private fun loadExplicitDownloads(context: Context) {
+    val prefs = explicitDownloadsPrefs(context)
+    val saved = prefs.getStringSet("explicit_file_ids", emptySet()) ?: emptySet()
+    persistedExplicitDownloads.addAll(saved.mapNotNull { it.toIntOrNull() })
+    val streamed = prefs.getStringSet("streamed_file_ids", emptySet()) ?: emptySet()
+    pendingStreamCleanup.addAll(
+      streamed.mapNotNull { it.toIntOrNull() }
+        .filter { !streamedFileIds.contains(it) },
+    )
+    publishExplicitDownloadIds()
+    if (pendingStreamCleanup.isNotEmpty() &&
+      pendingCleanupRunning.compareAndSet(false, true)
+    ) {
+      scope.launch {
+        try {
+          cleanupPendingStreamedFiles()
+        } finally {
+          pendingCleanupRunning.set(false)
+        }
+      }
+    }
+  }
+
+  private fun persistStreamedFileIds() {
+    val context = appContext ?: return
+    explicitDownloadsPrefs(context).edit()
+      .putStringSet(
+        "streamed_file_ids",
+        (streamedFileIds + pendingStreamCleanup).map { it.toString() }.toSet(),
+      )
+      .apply()
+  }
+
+  /** Deletes play-only cache left behind when the app died mid-playback. */
+  private suspend fun cleanupPendingStreamedFiles() {
+    if (!awaitReady(30_000L)) return
+    val current = client ?: return
+    pendingStreamCleanup.toList().forEach { fileId ->
+      val mutex = fileMutexes.computeIfAbsent(fileId) { Mutex() }
+      mutex.withLock {
+        val session = streamSessions[fileId]
+        val inUse = session != null && synchronized(session) {
+          session.mainRefCount > 0 || session.probeRefCount > 0 ||
+          session.auxRefCount > 0
+        }
+        // A fresh play of the same file owns cleanup now; explicit
+        // downloads are never deleted.
+        if (!inUse && !streamedFileIds.contains(fileId) &&
+          !explicitDownloads.contains(fileId) &&
+          !persistedExplicitDownloads.contains(fileId)
+        ) {
+          try {
+            current.send(TdApi.CancelDownloadFile(fileId, false))
+            current.send(TdApi.DeleteFile(fileId))
+          } catch (e: Exception) {
+            Log.w(TAG, "pending stream cleanup failed for $fileId", e)
+          }
+        }
+        pendingStreamCleanup.remove(fileId)
+        persistStreamedFileIds()
+      }
+    }
+    refreshCacheSize()
+  }
+
+  private fun publishExplicitDownloadIds() {
+    _explicitDownloadIds.value = persistedExplicitDownloads + explicitDownloads
+  }
+
+  /** Records a completed user-requested download so play never deletes it. */
+  private fun markExplicitDownload(context: Context, fileId: Int) {
+    persistedExplicitDownloads.add(fileId)
+    streamedFileIds.remove(fileId)
+    pendingStreamCleanup.remove(fileId)
+    persistStreamedFileIds()
+    explicitDownloadsPrefs(context).edit()
+      .putStringSet(
+        "explicit_file_ids",
+        persistedExplicitDownloads.map { it.toString() }.toSet(),
+      )
+      .apply()
+    publishExplicitDownloadIds()
+  }
+
+  private fun clearExplicitDownloads(context: Context) {
+    persistedExplicitDownloads.clear()
+    pendingStreamCleanup.clear()
+    explicitDownloadsPrefs(context).edit().clear().apply()
+    publishExplicitDownloadIds()
+  }
 
   private fun startClient(creds: TelegramCredentialsStore.Credentials) {
     val context = appContext ?: return
@@ -397,6 +518,8 @@ object TelegramManager {
         chatCache.clear()
         streamSessions.clear()
         explicitDownloads.clear()
+        streamedFileIds.clear()
+        publishExplicitDownloadIds()
         thumbnailRequests.clear()
         _folders.value = emptyList()
         _meName.value = null
@@ -1240,7 +1363,13 @@ object TelegramManager {
     }
   }
 
-  /** Cancels the streaming download unless a stream/explicit download needs it. */
+  /**
+   * Cancels the streaming download unless a stream/explicit download needs
+   * it, then deletes the bytes fetched only for playback. Play means play:
+   * the TDLib cache copy must not stay behind as a downloaded file. Only
+   * files marked streamed (bytes fetched by the window in this session)
+   * are deleted, and never a file the user explicitly downloaded.
+   */
   private suspend fun cancelStreamDownload(fileId: Int) {
     val current = client ?: return
     val mutex = fileMutexes.computeIfAbsent(fileId) { Mutex() }
@@ -1259,6 +1388,25 @@ object TelegramManager {
         current.send(TdApi.CancelDownloadFile(fileId, false))
       } catch (e: Exception) {
         Log.w(TAG, "CancelDownloadFile failed for $fileId", e)
+      }
+      val wasStreamed = streamedFileIds.remove(fileId)
+      if (wasStreamed) persistStreamedFileIds()
+      if (wasStreamed && !persistedExplicitDownloads.contains(fileId)) {
+        try {
+          // DeleteFile removes the file from the TDLib cache, including a
+          // copy that completed while streaming (watched to the end).
+          current.send(TdApi.DeleteFile(fileId))
+        } catch (e: Exception) {
+          Log.w(TAG, "DeleteFile failed for $fileId", e)
+        }
+        // Refresh the cached state so no Downloaded badge/% lingers in UI.
+        try {
+          val file = current.send(TdApi.GetFile(fileId))
+          _fileStates.value = _fileStates.value + (file.id to file)
+        } catch (e: Exception) {
+          Log.w(TAG, "GetFile after DeleteFile failed for $fileId", e)
+        }
+        refreshCacheSize()
       }
     }
   }
@@ -1288,6 +1436,8 @@ object TelegramManager {
   ): TdApi.File? {
     return try {
       val file = current.send(TdApi.DownloadFile(fileId, 32, offset, limit, false))
+      // Bytes fetched only to play: mark for cache deletion on stream close.
+      if (streamedFileIds.add(fileId)) persistStreamedFileIds()
       _fileStates.value = _fileStates.value + (file.id to file)
       file
     } catch (e: Exception) {
@@ -1568,6 +1718,9 @@ object TelegramManager {
           ),
         )
         thumbnailRequests.clear()
+        streamedFileIds.clear()
+        pendingStreamCleanup.clear()
+        persistStreamedFileIds()
         // Cached bytes are gone; forget window tracking (keep refcounts) so
         // the next read restarts the window instead of trusting stale state.
         streamSessions.values.forEach { session ->
@@ -1596,13 +1749,21 @@ object TelegramManager {
     context: Context,
     item: TelegramVideoItem,
   ): String {
+    appContext = context.applicationContext
+    loadExplicitDownloads(context)
     // Marked explicit so stream close / prefetch timeout never cancels the
     // user-requested full download; streaming ensure also leaves it alone.
     explicitDownloads.add(item.fileId)
+    publishExplicitDownloadIds()
     try {
-      return downloadVideoToDownloadsInternal(context, item)
+      val location = downloadVideoToDownloadsInternal(context, item)
+      // Only a completed explicit download earns the Downloaded badge and
+      // protection from the play-only cache cleanup, across sessions.
+      markExplicitDownload(context, item.fileId)
+      return location
     } finally {
       explicitDownloads.remove(item.fileId)
+      publishExplicitDownloadIds()
     }
   }
 
