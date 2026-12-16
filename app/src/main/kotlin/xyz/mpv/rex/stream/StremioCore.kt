@@ -487,17 +487,52 @@ object StremioClient {
       .filter { it.manifest.hasResource("meta", type, id) }
       .sortedByDescending { it.baseUrl == preferredBaseUrl }
     if (candidates.isEmpty()) return null
+    // Never wait for every addon: one hanging addon used to hold the
+    // details page on "Loading details..." for its full retry budget
+    // (3 attempts x 20s call timeout), even when another addon had
+    // already answered with full meta. Take a rich answer as soon as
+    // one lands (plus a short grace for the merge), cap the whole
+    // fetch at 12s, and cancel whatever is still hanging.
+    fun isRich(meta: StremioMeta): Boolean =
+      if (type == "series") {
+        meta.videos.isNotEmpty()
+      } else {
+        !meta.preview.description.isNullOrBlank() &&
+          (meta.cast.isNotEmpty() || meta.director.isNotEmpty())
+      }
     val results = coroutineScope {
-      candidates.map { addon ->
+      val deferreds = candidates.map { addon ->
         async {
           try {
             fetchMeta(addon, type, id)
+          } catch (e: CancellationException) {
+            throw e
           } catch (e: Exception) {
             null
           }
         }
-      }.awaitAll()
-    }.filterNotNull()
+      }
+      val deadline = System.currentTimeMillis() + 12_000
+      var richSince = 0L
+      while (deferreds.any { !it.isCompleted } &&
+        System.currentTimeMillis() < deadline
+      ) {
+        val done = deferreds
+          .filter { it.isCompleted && it.getCompletionExceptionOrNull() == null }
+          .mapNotNull { it.await() }
+        if (done.any { isRich(it) }) {
+          if (richSince == 0L) richSince = System.currentTimeMillis()
+          // Short grace so a near-simultaneous answer can still fill
+          // fields the rich one lacks, then stop waiting.
+          if (System.currentTimeMillis() - richSince >= 1_500) break
+        }
+        delay(200)
+      }
+      deferreds.forEach { if (!it.isCompleted) it.cancel() }
+      deferreds
+        .filter { it.isCompleted && it.getCompletionExceptionOrNull() == null }
+        .mapNotNull { it.await() }
+    }
     if (results.isEmpty()) return null
     fun score(meta: StremioMeta): Int =
       (if (meta.videos.isNotEmpty()) 100 else 0) +

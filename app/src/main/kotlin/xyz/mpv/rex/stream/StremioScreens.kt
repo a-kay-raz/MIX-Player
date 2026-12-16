@@ -1544,21 +1544,37 @@ private fun StreamDetails(
   }
   val scope = rememberCoroutineScope()
   var meta by remember(preview.type, preview.id) { mutableStateOf<StremioMeta?>(null) }
-  var loading by remember { mutableStateOf(true) }
+  var loading by remember(preview.type, preview.id) { mutableStateOf(true) }
   var selectedSeason by remember { mutableStateOf<Int?>(null) }
 
-  LaunchedEffect(preview.type, preview.id, addons) {
+  // Key on the addon base URLs, not the addon objects: a background
+  // manifest refresh replacing an addon object must not restart the
+  // fetch and put the page back on the loading spinner.
+  val addonKey = addons.joinToString(",") { it.baseUrl }
+  LaunchedEffect(preview.type, preview.id, addonKey) {
+    if (meta != null) {
+      loading = false
+      return@LaunchedEffect
+    }
     loading = true
-    // Ask every meta addon in parallel and merge: the first addon to answer
-    // may be a catalog/stream addon whose meta has no episodes or cast,
-    // while a real meta addon further down the list has both.
-    meta = StremioClient.fetchBestMeta(
-      addons = addons,
-      type = preview.type,
-      id = preview.id,
-      preferredBaseUrl = preview.addonBaseUrl,
-    )
-    loading = false
+    try {
+      // Ask every meta addon in parallel and merge: the first addon to
+      // answer may be a catalog/stream addon whose meta has no episodes
+      // or cast, while a real meta addon further down the list has both.
+      // fetchBestMeta caps the wait, so this always terminates.
+      meta = StremioClient.fetchBestMeta(
+        addons = addons,
+        type = preview.type,
+        id = preview.id,
+        preferredBaseUrl = preview.addonBaseUrl,
+      )
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      meta = null
+    } finally {
+      loading = false
+    }
   }
 
   // Meta wins, but never lose artwork/info the catalog preview already had.
@@ -1867,7 +1883,11 @@ private fun StreamDetails(
       }
     }
 
-    if (!loading && videos.isEmpty()) {
+    // The preview already carries type+id, so a movie's Streams/Resume
+    // button must not wait for meta: a slow addon would otherwise leave
+    // the page with nothing tappable but the spinner. Series still wait,
+    // their streams are per-episode.
+    if (videos.isEmpty() && (!loading || shown.type != "series")) {
       item(key = "streams-button") {
         val lastUsed = lastUsedLinks[lastUsedKey(shown.type, shown.id)]
         if (lastUsed != null) {
