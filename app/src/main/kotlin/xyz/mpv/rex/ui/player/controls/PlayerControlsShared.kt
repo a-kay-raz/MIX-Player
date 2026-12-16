@@ -1536,7 +1536,10 @@ fun RenderPlayerButton(
 
     PlayerButton.MEDIA_PREVIOUS -> {
       val hasPlaylist = viewModel.hasPlaylistSupport()
-      val enabled = if (hasPlaylist) viewModel.hasPrevious() else true
+      // Finished video: Previous restarts it, so keep the button
+      // enabled at EOF even on the first/only playlist item.
+      val eofReached by MPVLib.propBoolean["eof-reached"].collectAsState()
+      val enabled = if (hasPlaylist) viewModel.hasPrevious() || eofReached == true else true
       ControlsButton(
         icon = Icons.Default.SkipPrevious,
         onClick = { viewModel.handleMediaPrevious() },

@@ -117,6 +117,12 @@ class PlayerPlaylistLoader(
    * Play the previous video in the playlist
    */
   fun playPrevious() {
+    // Same finished-state rule as the controls Previous button:
+    // restart the completed video from the beginning.
+    if (activity.viewModel.isPlaybackFinished()) {
+      activity.viewModel.restartCurrentFromBeginning()
+      return
+    }
     val prevIndex = activity.viewModel.playlistManager.getPreviousIndex(activity.viewModel.shouldRepeatPlaylist())
     if (prevIndex != null) {
       loadPlaylistItem(prevIndex)

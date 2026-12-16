@@ -2258,7 +2258,38 @@ class PlayerViewModel(
     }
   }
 
+  /**
+   * True when the current file has played to its end and the player is
+   * sitting in the keep-open finished state (close-after-end off, or
+   * autoplay-next off mid-playlist).
+   */
+  fun isPlaybackFinished(): Boolean {
+    if (runCatching { MPVLib.getPropertyBoolean("eof-reached") }.getOrNull() == true) return true
+    val durationSec = duration ?: return false
+    val posSec = pos ?: return false
+    return durationSec > 0 && posSec >= durationSec - 1 &&
+      runCatching { MPVLib.getPropertyBoolean("pause") }.getOrNull() == true
+  }
+
+  /**
+   * Restart the current video from the beginning. Direct seek + play on
+   * the already-loaded file: no reload, so resume-position logic cannot
+   * seek back to the saved end position.
+   */
+  fun restartCurrentFromBeginning() {
+    MPVLib.command("seek", "0", "absolute")
+    unpause()
+  }
+
   fun playPrevious() {
+    // Finished video: Previous restarts it from the start (KING's
+    // expectation), even when a previous playlist item exists.
+    // Mid-playback keeps official previous-item behaviour; with no
+    // previous item at all it used to be a silent no-op.
+    if (isPlaybackFinished()) {
+      restartCurrentFromBeginning()
+      return
+    }
     val prevIndex = _playlistManager.getPreviousIndex(shouldRepeatPlaylist())
     if (prevIndex != null) {
       (host as? PlayerActivity)?.loadPlaylistItem(prevIndex)
