@@ -365,15 +365,24 @@ object StremioClient {
     val metaObj = root["meta"] as? JsonObject ?: return null
     val preview = parseMetaPreview(metaObj, addon) ?: return null
     val videos = mutableListOf<StremioVideo>()
-    (metaObj["videos"] as? JsonArray)?.forEach { element ->
+    val videosArray = (metaObj["videos"] as? JsonArray)
+      ?: (metaObj["episodes"] as? JsonArray)
+    videosArray?.forEach { element ->
       val obj = element as? JsonObject ?: return@forEach
-      val videoId = obj.str("id") ?: return@forEach
+      // Episode ids are normally "<metaId>:<season>:<episode>"; derive any
+      // missing piece from the others so a sparse addon still lists episodes.
+      val season = obj.int("season")
+        ?: obj.str("id")?.split(":")?.getOrNull(1)?.toIntOrNull()
+      val episode = obj.int("episode") ?: obj.int("number")
+        ?: obj.str("id")?.split(":")?.getOrNull(2)?.toIntOrNull()
+      val videoId = obj.str("id")
+        ?: if (season != null && episode != null) "$id:$season:$episode" else return@forEach
       videos.add(
         StremioVideo(
           id = videoId,
           title = obj.str("title") ?: obj.str("name") ?: videoId,
-          season = obj.int("season"),
-          episode = obj.int("episode") ?: obj.int("number"),
+          season = season,
+          episode = episode,
           released = obj.str("released"),
           thumbnail = obj.str("thumbnail"),
           overview = obj.str("overview") ?: obj.str("description"),
@@ -396,6 +405,80 @@ object StremioClient {
       released = metaObj.str("released") ?: metaObj.str("releaseDate"),
       awards = metaObj.str("awards"),
       trailerYtId = parseTrailerYtId(metaObj),
+    )
+  }
+
+  /**
+   * Fetches meta from every addon that declares the meta resource for this
+   * item, in parallel, and merges the results.
+   *
+   * Stopping at the first addon that answers is wrong: a catalog/stream
+   * addon often also declares meta but returns a preview-only object with
+   * no episodes and no cast, while a real meta addon further down the list
+   * has both. The richest answer wins as the base and any field it lacks
+   * (videos, cast, director, ...) is filled from the other answers.
+   * Returns null when no addon can serve meta for this item at all.
+   */
+  suspend fun fetchBestMeta(
+    addons: List<StremioAddon>,
+    type: String,
+    id: String,
+    preferredBaseUrl: String? = null,
+  ): StremioMeta? {
+    val candidates = addons
+      .filter { it.manifest.hasResource("meta", type, id) }
+      .sortedByDescending { it.baseUrl == preferredBaseUrl }
+    if (candidates.isEmpty()) return null
+    val results = coroutineScope {
+      candidates.map { addon ->
+        async {
+          try {
+            fetchMeta(addon, type, id)
+          } catch (e: Exception) {
+            null
+          }
+        }
+      }.awaitAll()
+    }.filterNotNull()
+    if (results.isEmpty()) return null
+    fun score(meta: StremioMeta): Int =
+      (if (meta.videos.isNotEmpty()) 100 else 0) +
+        (if (meta.cast.isNotEmpty()) 40 else 0) +
+        (if (!meta.preview.description.isNullOrBlank()) 10 else 0) +
+        (if (meta.director.isNotEmpty()) 5 else 0) +
+        (if (!meta.preview.background.isNullOrBlank()) 2 else 0) +
+        (if (!meta.preview.poster.isNullOrBlank()) 2 else 0)
+    val primary = results.maxByOrNull { score(it) } ?: return null
+    fun <T> firstNonEmpty(select: (StremioMeta) -> List<T>): List<T> =
+      results.firstOrNull { select(it).isNotEmpty() }?.let(select) ?: emptyList()
+    fun <T> firstNonNull(select: (StremioMeta) -> T?): T? =
+      results.firstNotNullOfOrNull(select)
+    val preview = primary.preview.copy(
+      poster = primary.preview.poster
+        ?: firstNonNull { it.preview.poster },
+      background = primary.preview.background
+        ?: firstNonNull { it.preview.background },
+      logo = primary.preview.logo ?: firstNonNull { it.preview.logo },
+      description = primary.preview.description
+        ?: firstNonNull { it.preview.description },
+      releaseInfo = primary.preview.releaseInfo
+        ?: firstNonNull { it.preview.releaseInfo },
+      imdbRating = primary.preview.imdbRating
+        ?: firstNonNull { it.preview.imdbRating },
+      genres = primary.preview.genres.ifEmpty { firstNonEmpty { it.preview.genres } },
+    )
+    return primary.copy(
+      preview = preview,
+      runtime = primary.runtime ?: firstNonNull { it.runtime },
+      cast = primary.cast.ifEmpty { firstNonEmpty { it.cast } },
+      director = primary.director.ifEmpty { firstNonEmpty { it.director } },
+      videos = primary.videos.ifEmpty { firstNonEmpty { it.videos } },
+      writer = primary.writer.ifEmpty { firstNonEmpty { it.writer } },
+      country = primary.country ?: firstNonNull { it.country },
+      language = primary.language ?: firstNonNull { it.language },
+      released = primary.released ?: firstNonNull { it.released },
+      awards = primary.awards ?: firstNonNull { it.awards },
+      trailerYtId = primary.trailerYtId ?: firstNonNull { it.trailerYtId },
     )
   }
 

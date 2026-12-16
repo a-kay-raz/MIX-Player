@@ -1334,23 +1334,30 @@ private fun StreamDetails(
 
   LaunchedEffect(preview.type, preview.id, addons) {
     loading = true
-    val candidates = addons
-      .filter { it.manifest.hasResource("meta", preview.type, preview.id) }
-      .sortedByDescending { it.baseUrl == preview.addonBaseUrl }
-    var loaded: StremioMeta? = null
-    for (addon in candidates) {
-      try {
-        loaded = StremioClient.fetchMeta(addon, preview.type, preview.id)
-      } catch (e: Exception) {
-        loaded = null
-      }
-      if (loaded != null) break
-    }
-    meta = loaded
+    // Ask every meta addon in parallel and merge: the first addon to answer
+    // may be a catalog/stream addon whose meta has no episodes or cast,
+    // while a real meta addon further down the list has both.
+    meta = StremioClient.fetchBestMeta(
+      addons = addons,
+      type = preview.type,
+      id = preview.id,
+      preferredBaseUrl = preview.addonBaseUrl,
+    )
     loading = false
   }
 
-  val shown = meta?.preview ?: preview
+  // Meta wins, but never lose artwork/info the catalog preview already had.
+  val shown = meta?.preview?.let { metaPreview ->
+    metaPreview.copy(
+      poster = metaPreview.poster ?: preview.poster,
+      background = metaPreview.background ?: preview.background,
+      logo = metaPreview.logo ?: preview.logo,
+      description = metaPreview.description ?: preview.description,
+      releaseInfo = metaPreview.releaseInfo ?: preview.releaseInfo,
+      imdbRating = metaPreview.imdbRating ?: preview.imdbRating,
+      genres = metaPreview.genres.ifEmpty { preview.genres },
+    )
+  } ?: preview
   val videos = meta?.videos ?: emptyList()
   val seasons = videos.mapNotNull { it.season }.distinct().sorted()
   LaunchedEffect(seasons) {
@@ -1599,6 +1606,43 @@ private fun StreamDetails(
                 }
               }
             }
+          }
+        }
+      }
+    }
+
+    if (!loading && videos.isEmpty() && (shown.type == "series" || meta == null)) {
+      item(key = "no-episodes-hint") {
+        Surface(
+          shape = RoundedCornerShape(2.dp),
+          color = MaterialTheme.colorScheme.surface,
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        ) {
+          Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+              text = if (shown.type == "series") {
+                "No episode list available"
+              } else {
+                "No extra details available"
+              },
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = "Your addons did not provide " +
+                (if (shown.type == "series") {
+                  "seasons, episodes or cast"
+                } else {
+                  "cast and full details"
+                }) +
+                " for this title. Add a meta addon (for example Cinemeta) " +
+                "in StreaM Settings to see them here. Streams still work below.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
           }
         }
       }
