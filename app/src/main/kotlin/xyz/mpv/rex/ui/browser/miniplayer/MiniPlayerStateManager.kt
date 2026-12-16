@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.update
 import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.ui.player.MediaPlaybackService
 import xyz.mpv.rex.ui.player.HeadlessPlaybackController
-import xyz.mpv.rex.ui.player.MPVLifecycleLock
 import xyz.mpv.rex.ui.player.RepeatMode
 import xyz.mpv.rex.preferences.PlayerPreferences
 import org.koin.core.component.KoinComponent
@@ -127,10 +126,8 @@ class MiniPlayerStateManager : KoinComponent {
 
   fun togglePlayPause() {
     val newPaused = !_state.value.isPaused
-    if (MPVLifecycleLock.isNativeInitialized) {
-      runCatching {
-        MPVLib.setPropertyBoolean("pause", newPaused)
-      }
+    runCatching {
+      MPVLib.setPropertyBoolean("pause", newPaused)
     }
     _state.update { it.copy(isPaused = newPaused) }
   }
@@ -154,7 +151,6 @@ class MiniPlayerStateManager : KoinComponent {
     }
     runCatching {
       playerPreferences.repeatMode.set(nextMode)
-      if (!MPVLifecycleLock.isNativeInitialized) return@runCatching
       when (nextMode) {
         RepeatMode.OFF, RepeatMode.ALL -> {
           MPVLib.setPropertyString("loop-playlist", "no")
@@ -173,10 +169,8 @@ class MiniPlayerStateManager : KoinComponent {
   }
 
   fun seekTo(positionMs: Long) {
-    if (MPVLifecycleLock.isNativeInitialized) {
-      runCatching {
-        MPVLib.setPropertyDouble("time-pos", positionMs / 1000.0)
-      }
+    runCatching {
+      MPVLib.setPropertyDouble("time-pos", positionMs / 1000.0)
     }
     _state.update { it.copy(currentPositionMs = positionMs) }
   }
@@ -198,7 +192,7 @@ class MiniPlayerStateManager : KoinComponent {
     val handler = onNextHandler
     if (handler != null) {
       handler.invoke()
-    } else if (MPVLifecycleLock.isNativeInitialized) {
+    } else {
       runCatching {
         MPVLib.command("playlist-next")
       }
@@ -222,7 +216,7 @@ class MiniPlayerStateManager : KoinComponent {
     val handler = onPreviousHandler
     if (handler != null) {
       handler.invoke()
-    } else if (MPVLifecycleLock.isNativeInitialized) {
+    } else {
       runCatching {
         MPVLib.command("playlist-prev")
       }

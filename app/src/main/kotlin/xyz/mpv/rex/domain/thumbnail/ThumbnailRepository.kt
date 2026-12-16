@@ -11,7 +11,6 @@ import xyz.mpv.rex.ui.browser.networkstreaming.proxy.NetworkStreamingProxy
 import xyz.mpv.rex.domain.network.NetworkConnection
 import xyz.mpv.rex.domain.thumbnail.isMostlySolidThumbnail
 import xyz.mpv.rex.domain.thumbnail.scaleToThumbnailMax
-import xyz.mpv.rex.utils.StartupGuard
 import xyz.mpv.rex.utils.storage.FileTypeUtils
 import `is`.xyz.mpv.FastThumbnails
 import kotlinx.coroutines.CoroutineScope
@@ -150,19 +149,6 @@ class ThumbnailRepository(
             }
 
             if (isNetworkUrl(video.path) && !appearancePreferences.showNetworkThumbnails.get()) {
-              return@async null
-            }
-
-            // History entries carry their own poster (http poster URL
-            // or tgthumb://): the poster loader owns them. Running
-            // native extraction on the tg:// / stream URL underneath
-            // is what fed tg:// paths to FastThumbnails in the
-            // build 17/18 crash logs. Safe mode likewise serves
-            // memory/disk only, no native extraction at all.
-            if (!video.posterUrl.isNullOrBlank() ||
-              !isExtractablePath(video.path) ||
-              StartupGuard.safeMode
-            ) {
               return@async null
             }
 
@@ -481,7 +467,6 @@ class ThumbnailRepository(
     widthPx: Int,
     heightPx: Int,
   ) {
-    if (StartupGuard.safeMode) return
     val filteredVideos = if (appearancePreferences.showNetworkThumbnails.get()) {
       videos
     } else {
@@ -654,7 +639,7 @@ class ThumbnailRepository(
     dimension: Int,
     targetOffsetsOverride: List<Double>? = null,
   ): Bitmap? {
-    if (video.isAudio || !isExtractablePath(video.path)) return null
+    if (video.isAudio) return null
     
     // Additional extension-based safety check
     val extension = video.path.substringAfterLast(".", "").lowercase()
@@ -797,7 +782,7 @@ class ThumbnailRepository(
     video: Video,
     dimension: Int,
   ): Bitmap? = withContext(Dispatchers.IO) {
-    if (isNetworkUrl(video.path) || !isExtractablePath(video.path)) return@withContext null
+    if (isNetworkUrl(video.path)) return@withContext null
     android.util.Log.d("ThumbnailRepository", "generateFromEmbeddedPicture: started for path=${video.path}")
 
     val mmrBitmap = runCatching {
@@ -892,7 +877,7 @@ class ThumbnailRepository(
     dimension: Int,
   ): Bitmap? {
     // MediaStore only works for local files, not network URLs
-    if (isNetworkUrl(video.path) || !isExtractablePath(video.path)) {
+    if (isNetworkUrl(video.path)) {
       android.util.Log.w("ThumbnailRepository", "Cannot use MediaStore for network URL: ${video.path}")
       return null
     }
@@ -1015,7 +1000,6 @@ class ThumbnailRepository(
     dimension: Int,
     targetOffsetsOverride: List<Long>? = null,
   ): Bitmap? = withContext(Dispatchers.IO) {
-    if (!isExtractablePath(video.path)) return@withContext null
     val url = video.path.ifBlank { video.uri.toString() }
     val retriever = android.media.MediaMetadataRetriever()
     var lastSolidBitmap: Bitmap? = null
@@ -1098,22 +1082,6 @@ class ThumbnailRepository(
     }
   }
   
-  /**
-   * Only real local files and known network schemes may reach a
-   * native extractor. tg://, tgthumb:// and any other app-internal
-   * scheme are identities, not files: isNetworkUrl() alone treated
-   * tg:// as a local path and handed it to FastThumbnails /
-   * MediaMetadataRetriever / MediaStore.
-   */
-  private fun isExtractablePath(path: String): Boolean {
-    val schemeEnd = path.indexOf("://")
-    if (schemeEnd <= 0) return true // plain filesystem path
-    return when (path.substring(0, schemeEnd).lowercase()) {
-      "file", "content", "http", "https", "rtmp", "rtsp", "ftp", "sftp" -> true
-      else -> false
-    }
-  }
-
   private fun isNetworkUrl(path: String): Boolean {
     return path.startsWith("http://", ignoreCase = true) ||
       path.startsWith("https://", ignoreCase = true) ||
@@ -1176,8 +1144,6 @@ class ThumbnailRepository(
         return@withContext bitmap
       }
     }
-
-    if (StartupGuard.safeMode) return@withContext null
 
     val deferred: Deferred<Bitmap?>
     synchronized(ongoingProxyOperations) {

@@ -76,16 +76,6 @@ class MPVView(
   }
 
   private fun executeOptionedLoad(load: PendingOptionedLoad) {
-    // Only a tearing-down/exiting session must never receive a load.
-    // isNativeInitialized is set from postInitOptions, so treating a
-    // false flag as "no native session" hard-failed every load
-    // whenever the flag lagged the real singleton (build 19: no
-    // online or local video played). A loadfile on a genuinely
-    // uninitialized libmpv is logged by the library, not a crash.
-    if (isExiting || MPVLifecycleLock.isTearingDown.value) {
-      load.onLoadFailure(IllegalStateException("MPV is tearing down"))
-      return
-    }
     runCatching {
       load.beforeLoad {
         MPVLib.command("loadfile", load.filePath, "replace", "-1", load.loadOptions)
@@ -126,7 +116,6 @@ class MPVView(
   }
 
   fun getVideoOutAspect(): Double? {
-    if (!MPVLifecycleLock.isNativeInitialized) return null
     // Try to get aspect from video-params/aspect first
     val rawAspect = MPVLib.getPropertyDouble("video-params/aspect")
     val rotate = MPVLib.getPropertyInt("video-params/rotate") ?: 0
@@ -195,12 +184,11 @@ class MPVView(
       MPVLib.setOptionString("gpu-context", "androidvk")
     }
 
-    // Set hwdec with fallback order: HW+ (mediacodec) -> SW (no)
-    // mediacodec-copy (HW) is omitted as it often causes Surface-related crashes on certain devices
-    MPVLib.setOptionString(
-      "hwdec",
-      if (decoderPreferences.tryHWDecoding.get()) "mediacodec,no" else "no",
-    )
+    // hwdec from the saved decoder choice (see
+    // DecoderPreferences.effectiveHwdec): HW+ -> SW automatically,
+    // mediacodec-copy only as the user's explicit HW choice — the copy
+    // path crashes natively on some devices instead of falling back.
+    MPVLib.setOptionString("hwdec", decoderPreferences.effectiveHwdec())
     MPVLib.setOptionString("hwdec-codecs", "all")
 
     if (decoderPreferences.useYUV420P.get()) {
@@ -252,7 +240,6 @@ class MPVView(
    * view can drive the live session and render video once its surface is created.
    */
   fun attachToExistingSession() {
-    if (!MPVLifecycleLock.isNativeInitialized) return
     // Re-enable the GPU VO the headless controller disabled; surfaceCreated() will attach the
     // surface and flip force-window on.
     setVo(if (decoderPreferences.gpuNext.get()) "gpu-next" else "gpu")

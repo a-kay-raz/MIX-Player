@@ -131,7 +131,6 @@ import xyz.mpv.rex.ui.preferences.BlockedShortsScreen
 import xyz.mpv.rex.ui.utils.LocalBackStack
 import xyz.mpv.rex.ui.utils.navigateBack
 import `is`.xyz.mpv.MPVLib
-import xyz.mpv.rex.ui.player.MPVLifecycleLock
 import org.koin.compose.koinInject
 import xyz.mpv.rex.preferences.PlayerPreferences
 import xyz.mpv.rex.ui.player.PlayerTutorialManager
@@ -319,7 +318,6 @@ data class ShortsScreen(
 
                     val isTopScreen = backstack.lastOrNull() == MainScreen || backstack.lastOrNull() == this@ShortsScreen
                     LaunchedEffect(isTopScreen) {
-                        if (!MPVLifecycleLock.isNativeInitialized) return@LaunchedEffect
                         if (isTopScreen) {
                             if (!isManuallyPaused && pagerState.settledPage < shorts.size) {
                                 MPVLib.setPropertyBoolean("pause", false)
@@ -334,16 +332,12 @@ data class ShortsScreen(
                             when (event) {
                                 Lifecycle.Event.ON_PAUSE -> {
                                     isLifecycleResumed = false
-                                    if (MPVLifecycleLock.isNativeInitialized) {
-                                        MPVLib.setPropertyBoolean("pause", true)
-                                    }
+                                    MPVLib.setPropertyBoolean("pause", true)
                                 }
                                 Lifecycle.Event.ON_RESUME -> {
                                     isLifecycleResumed = true
                                     val isTop = backstack.lastOrNull() == MainScreen || backstack.lastOrNull() == this@ShortsScreen
-                                    if (MPVLifecycleLock.isNativeInitialized &&
-                                        pagerState.settledPage < shorts.size && !isManuallyPaused && isTop
-                                    ) {
+                                    if (pagerState.settledPage < shorts.size && !isManuallyPaused && isTop) {
                                         MPVLib.setPropertyBoolean("pause", false)
                                     }
                                 }
@@ -379,16 +373,14 @@ data class ShortsScreen(
                     }
 
                     LaunchedEffect(autoSwipe, mpvView) {
-                        if (mpvView != null && MPVLifecycleLock.isNativeInitialized) {
+                        if (mpvView != null) {
                             MPVLib.setPropertyString("loop-file", if (autoSwipe) "no" else "inf")
                         }
                     }
 
                     val currentVideoPath = shorts.getOrNull(pagerState.settledPage)?.path
                     LaunchedEffect(pagerState.settledPage, mpvView, currentVideoPath) {
-                        if (mpvView != null && shorts.isNotEmpty() &&
-                            MPVLifecycleLock.isNativeInitialized
-                        ) {
+                        if (mpvView != null && shorts.isNotEmpty()) {
                             if (pagerState.settledPage < shorts.size) {
                                 val video = shorts[pagerState.settledPage]
                                 MPVLib.command("loadfile", video.path)
@@ -418,7 +410,6 @@ data class ShortsScreen(
                         isFreeModeEnabled = isFreeModeEnabled,
                         onFreeModeToggle = { isFreeModeEnabled = !isFreeModeEnabled },
                         onTogglePause = {
-                            if (!MPVLifecycleLock.isNativeInitialized) return@ShortsPager
                             val currentPause = MPVLib.getPropertyBoolean("pause") ?: false
                             val nextPause = !currentPause
                             MPVLib.setPropertyBoolean("pause", nextPause)

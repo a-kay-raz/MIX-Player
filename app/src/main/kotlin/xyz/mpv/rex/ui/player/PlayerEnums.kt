@@ -114,6 +114,7 @@ enum class Decoder(
     fun getDecoderFromValue(value: String): Decoder = Decoder.entries.firstOrNull { it.value == value } ?: Auto
   }
 }
+
 enum class Debanding(
   @StringRes val titleRes: Int,
 ) {

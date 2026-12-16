@@ -157,15 +157,6 @@ object TelegramManager {
   // same database (or deleting it) before Closed arrives overlaps two
   // native clients on one DB — the destroyed-mutex SIGSEGV shape.
   private val closedSignals = ConcurrentHashMap<TdClient, CompletableDeferred<Unit>>()
-  // A client whose close timed out: its native teardown may still be
-  // running. No new client may be created on the same database until
-  // its Closed signal completes, however long that takes.
-  @Volatile
-  private var pendingClose: TdClient? = null
-  // Clients with close() already queued: no request may be sent on
-  // them (sendChecked), a native send racing client destruction is
-  // the destroyed-mutex shape.
-  private val closingClients = ConcurrentHashMap.newKeySet<TdClient>()
   private val ensureQueued = AtomicBoolean(false)
   private val chatCache = ConcurrentHashMap<Long, TdApi.Chat>()
   private val thumbnailRequests = ConcurrentHashMap.newKeySet<Int>()
@@ -253,16 +244,9 @@ object TelegramManager {
     }
   }
 
-  /**
-   * Starts TDLib if needed. In StartupGuard safe mode only an
-   * explicit user action (opening the Telegram tab, tapping
-   * Reconnect) may cold-start TDLib: poster/playback/folder-restore
-   * paths must not re-enter the crash path the safe launch avoided.
-   */
-  fun ensureStarted(context: Context, explicit: Boolean = false) {
+  fun ensureStarted(context: Context) {
     appContext = context.applicationContext
     if (client != null) return
-    if (!explicit && xyz.mpv.rex.utils.StartupGuard.safeMode) return
     // Immediate UI feedback from a cheap prefs check; the heavy work
     // (keystore decrypt, native library load, TdClient init) runs on IO
     // inside the lifecycle block, never on the caller's (UI) thread.
@@ -282,7 +266,7 @@ object TelegramManager {
     }
   }
 
-  private suspend fun ensureStartedLocked(context: Context) {
+  private fun ensureStartedLocked(context: Context) {
     loadExplicitDownloads(context)
     if (client != null) return
     val saved = TelegramCredentialsStore(context).load()
@@ -364,14 +348,9 @@ object TelegramManager {
       }
       _authState.value = TelegramAuthState.NoCredentials
       TelegramStreamServer.clearRegistered()
-      // Collector stays alive until Closed actually arrives: cancelling
-      // it on a close timeout would lose the only completion signal
-      // and let a later start overlap the still-dying native client.
-      val job = collectJob
-      if (closeAndDeleteDatabase(old, context)) {
-        job?.cancel()
-        if (collectJob === job) collectJob = null
-      }
+      closeAndDeleteDatabase(old, context)
+      collectJob?.cancel()
+      collectJob = null
     }
   }
 
@@ -402,13 +381,7 @@ object TelegramManager {
   private suspend fun closeAndWait(old: TdClient?): Boolean {
     if (old == null) return true
     val signal = closedSignals[old]
-    if (signal?.isCompleted == true) {
-      closedSignals.remove(old)
-      closingClients.remove(old)
-      if (pendingClose === old) pendingClose = null
-      return true
-    }
-    closingClients.add(old)
+    if (signal?.isCompleted == true) return true
     try {
       old.close()
     } catch (e: CancellationException) {
@@ -420,36 +393,12 @@ object TelegramManager {
       // Client created before signals existed / already handled: give
       // native teardown a bounded grace period.
       delay(1500)
-      closingClients.remove(old)
-      if (pendingClose === old) pendingClose = null
       return true
     }
     val closed = withTimeoutOrNull(10_000) { signal.await() } != null
-    if (closed) {
-      closedSignals.remove(old)
-      closingClients.remove(old)
-      if (pendingClose === old) pendingClose = null
-    } else {
-      // Native teardown still running: quarantine the database. The
-      // collector must stay alive so the Closed signal can complete,
-      // and startClientLocked refuses a new client until it does.
-      pendingClose = old
-      Log.w(TAG, "TDLib close timed out; database left untouched")
-    }
+    if (closed) closedSignals.remove(old)
+    if (!closed) Log.w(TAG, "TDLib close timed out; database left untouched")
     return closed
-  }
-
-  /**
-   * Every TDLib request goes through here: never send on a client
-   * whose close is queued or whose Closed state already arrived.
-   */
-  private suspend fun <T> sendChecked(current: TdClient, block: suspend () -> T): T {
-    if (closingClients.contains(current) ||
-      closedSignals[current]?.isCompleted == true
-    ) {
-      throw IllegalStateException("Telegram client is closing")
-    }
-    return block()
   }
 
   /** Closes [old] and deletes the TDLib database. False = close timed out, nothing deleted. */
@@ -543,8 +492,8 @@ object TelegramManager {
           !persistedExplicitDownloads.contains(fileId)
         ) {
           try {
-            sendChecked(current) { current.send(TdApi.CancelDownloadFile(fileId, false)) }
-            sendChecked(current) { current.send(TdApi.DeleteFile(fileId)) }
+            current.send(TdApi.CancelDownloadFile(fileId, false))
+            current.send(TdApi.DeleteFile(fileId))
           } catch (e: Exception) {
             Log.w(TAG, "pending stream cleanup failed for $fileId", e)
           }
@@ -610,28 +559,9 @@ object TelegramManager {
    * fully closed. Any failure leaves a terminal Closed state with an
    * error, never a stuck Connecting spinner or a half-started client.
    */
-  private suspend fun startClientLocked(creds: TelegramCredentialsStore.Credentials) {
+  private fun startClientLocked(creds: TelegramCredentialsStore.Credentials) {
     val context = appContext ?: return
     if (client != null) return
-    // Single-client guarantee: a previous client whose close timed
-    // out may still own the database natively. Wait for its Closed
-    // signal; if it never arrives, refuse to start rather than
-    // overlap two native clients on one database.
-    val closing = pendingClose
-    if (closing != null) {
-      val signal = closedSignals[closing]
-      val done = signal == null ||
-        withTimeoutOrNull(10_000) { signal.await() } != null
-      if (!done) {
-        _authState.value = TelegramAuthState.Closed
-        _error.value =
-          "Telegram is still closing. Restart the app, then tap Reconnect."
-        return
-      }
-      closedSignals.remove(closing)
-      closingClients.remove(closing)
-      if (pendingClose === closing) pendingClose = null
-    }
     _authState.value = TelegramAuthState.Connecting
     var newClient: TdClient? = null
     try {
@@ -718,26 +648,17 @@ object TelegramManager {
     } catch (e: Throwable) {
       Log.e(TAG, "startClient failed", e)
       generation.incrementAndGet()
+      collectJob?.cancel()
+      collectJob = null
       if (client === newClient) client = null
       _error.value =
         "Could not start Telegram: ${e.message ?: e.javaClass.simpleName}"
       _authState.value = TelegramAuthState.Closed
       val failed = newClient
-      val job = collectJob
       if (failed != null) {
         // Queued behind the current lifecycle transition so a following
-        // start cannot overlap this close on the same database. The
-        // collector is cancelled only after Closed arrives, or the
-        // close-completion signal would be lost with it.
-        launchLifecycle {
-          if (closeAndWait(failed)) {
-            job?.cancel()
-            if (collectJob === job) collectJob = null
-          }
-        }
-      } else {
-        job?.cancel()
-        if (collectJob === job) collectJob = null
+        // start cannot overlap this close on the same database.
+        launchLifecycle { closeAndWait(failed) }
       }
     }
   }
@@ -749,18 +670,16 @@ object TelegramManager {
     client = null
     clearSessionState()
     _authState.value = TelegramAuthState.Closed
-    val job = collectJob
-    if (closeAndWait(failed)) {
-      job?.cancel()
-      if (collectJob === job) collectJob = null
-    }
+    closeAndWait(failed)
+    collectJob?.cancel()
+    collectJob = null
   }
 
   private suspend fun refreshAuthState() {
     val current = client ?: return
     val refreshGeneration = generation.get()
     try {
-      val state = sendWithTimeout { sendChecked(current) { current.send(TdApi.GetAuthorizationState()) } }
+      val state = sendWithTimeout { current.send(TdApi.GetAuthorizationState()) }
       if (refreshGeneration == generation.get() && client === current) {
         onAuthorizationState(state, refreshGeneration)
       }
@@ -853,11 +772,6 @@ object TelegramManager {
         generation.incrementAndGet()
         val shouldRecreate = recreateAfterClose
         recreateAfterClose = false
-        client?.let { closed ->
-          closedSignals.remove(closed)
-          closingClients.remove(closed)
-          if (pendingClose === closed) pendingClose = null
-        }
         client = null
         collectJob?.cancel()
         collectJob = null
@@ -974,7 +888,7 @@ object TelegramManager {
       _error.value = null
       try {
         sendWithTimeout {
-          sendChecked(current) { current.send(
+          current.send(
             TdApi.SetAuthenticationPhoneNumber(
               phoneNumber.trim(),
               TdApi.PhoneNumberAuthenticationSettings(
@@ -987,7 +901,7 @@ object TelegramManager {
                 emptyArray<String>(),
               ),
             ),
-          ) }
+          )
         }
       } catch (e: CancellationException) {
         throw e
@@ -1005,7 +919,7 @@ object TelegramManager {
       _busy.value = true
       _error.value = null
       try {
-        sendWithTimeout { sendChecked(current) { current.send(TdApi.CheckAuthenticationCode(code.trim())) } }
+        sendWithTimeout { current.send(TdApi.CheckAuthenticationCode(code.trim())) }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1028,9 +942,9 @@ object TelegramManager {
       _error.value = null
       try {
         sendWithTimeout {
-          sendChecked(current) { current.send(
+          current.send(
             TdApi.ResendAuthenticationCode(TdApi.ResendCodeReasonUserRequest()),
-          ) }
+          )
         }
       } catch (e: CancellationException) {
         throw e
@@ -1048,7 +962,7 @@ object TelegramManager {
       _busy.value = true
       _error.value = null
       try {
-        sendWithTimeout { sendChecked(current) { current.send(TdApi.CheckAuthenticationPassword(password)) } }
+        sendWithTimeout { current.send(TdApi.CheckAuthenticationPassword(password)) }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1065,7 +979,7 @@ object TelegramManager {
     _authState.value = TelegramAuthState.LoggingOut
     scope.launch {
       try {
-        sendWithTimeout { sendChecked(current) { current.send(TdApi.LogOut()) } }
+        sendWithTimeout { current.send(TdApi.LogOut()) }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1100,7 +1014,7 @@ object TelegramManager {
   private suspend fun loadMe() {
     val current = client ?: return
     try {
-      val me = sendWithTimeout { sendChecked(current) { current.send(TdApi.GetMe()) } }
+      val me = sendWithTimeout { current.send(TdApi.GetMe()) }
       if (client !== current) return
       meUserId = me.id
       val first = me.firstName ?: ""
@@ -1161,20 +1075,20 @@ object TelegramManager {
           while (guard < 50) {
             guard++
             try {
-              sendWithTimeout { sendChecked(current) { current.send(TdApi.LoadChats(chatList, 100)) } }
+              sendWithTimeout { current.send(TdApi.LoadChats(chatList, 100)) }
             } catch (e: TdException) {
               if (e.code == 404) break
               throw e
             }
           }
           val chats = sendWithTimeout {
-            sendChecked(current) { current.send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT)) }
+            current.send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT))
           }
           val ids = chats.chatIds ?: LongArray(0)
           for (chatId in ids) {
             if (!seenChatIds.add(chatId)) continue
             val chat = chatCache[chatId] ?: try {
-              sendWithTimeout { sendChecked(current) { current.send(TdApi.GetChat(chatId)) } }
+              sendWithTimeout { current.send(TdApi.GetChat(chatId)) }
                 .also { chatCache[chatId] = it }
             } catch (e: TelegramSendTimeoutException) {
               throw e
@@ -1193,7 +1107,7 @@ object TelegramManager {
         if (myId != 0L && result.none { it.kind == TelegramFolderKind.SAVED }) {
           try {
             val savedChat = sendWithTimeout {
-              sendChecked(current) { current.send(TdApi.CreatePrivateChat(myId, true)) }
+              current.send(TdApi.CreatePrivateChat(myId, true))
             }
             chatCache[savedChat.id] = savedChat
             folderFromChat(savedChat)?.let { result.add(it) }
@@ -1323,7 +1237,7 @@ object TelegramManager {
 
     suspend fun searchChat(filter: TdApi.SearchMessagesFilter, from: Long): TdApi.FoundChatMessages =
       sendWithTimeout {
-        sendChecked(current) { current.send(
+        current.send(
           TdApi.SearchChatMessages(
             chatId,
             null,
@@ -1334,7 +1248,7 @@ object TelegramManager {
             PAGE_LIMIT,
             filter,
           ),
-        ) }
+        )
       }
 
     fun collect(found: TdApi.FoundChatMessages) {
@@ -1426,7 +1340,7 @@ object TelegramManager {
       offset: String,
     ): TdApi.FoundMessages =
       sendWithTimeout {
-        sendChecked(current) { current.send(
+        current.send(
           TdApi.SearchMessages(
             if (includeArchived) null else TdApi.ChatListMain(),
             query,
@@ -1437,7 +1351,7 @@ object TelegramManager {
             0,
             0,
           ),
-        ) }
+        )
       }
 
     fun collect(found: TdApi.FoundMessages) {
@@ -1488,7 +1402,7 @@ object TelegramManager {
     val chatTitles = HashMap<Long, String>()
     for (chatId in byKey.values.map { it.chatId }.distinct()) {
       val chat = chatCache[chatId] ?: try {
-        sendWithTimeout { sendChecked(current) { current.send(TdApi.GetChat(chatId)) } }
+        sendWithTimeout { current.send(TdApi.GetChat(chatId)) }
           .also { chatCache[chatId] = it }
       } catch (e: TelegramSendTimeoutException) {
         throw e
@@ -1528,7 +1442,7 @@ object TelegramManager {
 
   suspend fun getVideoItem(chatId: Long, messageId: Long): TelegramVideoItem? {
     val current = client ?: return null
-    val message = sendWithTimeout { sendChecked(current) { current.send(TdApi.GetMessage(chatId, messageId)) } }
+    val message = sendWithTimeout { current.send(TdApi.GetMessage(chatId, messageId)) }
     return videoItemFromMessage(message)
   }
 
@@ -1689,7 +1603,7 @@ object TelegramManager {
     scope.launch {
       try {
         val file = sendWithTimeout {
-          sendChecked(current) { current.send(TdApi.DownloadFile(fileId, 1, 0L, 0L, false)) }
+          current.send(TdApi.DownloadFile(fileId, 1, 0L, 0L, false))
         }
         _fileStates.value = _fileStates.value + (file.id to file)
       } catch (e: CancellationException) {
@@ -1707,7 +1621,7 @@ object TelegramManager {
   suspend fun getFileState(fileId: Int): TdApi.File? {
     val current = client ?: return null
     return try {
-      val file = sendChecked(current) { current.send(TdApi.GetFile(fileId)) }
+      val file = current.send(TdApi.GetFile(fileId))
       _fileStates.value = _fileStates.value + (file.id to file)
       file
     } catch (e: CancellationException) {
@@ -1920,7 +1834,7 @@ object TelegramManager {
       try {
         // CancelDownloadFile(fileId, onlyIfPending): false stops an active
         // download too; a completed file is left alone by TDLib.
-        sendChecked(current) { current.send(TdApi.CancelDownloadFile(fileId, false)) }
+        current.send(TdApi.CancelDownloadFile(fileId, false))
       } catch (e: Exception) {
         Log.w(TAG, "CancelDownloadFile failed for $fileId", e)
       }
@@ -1930,13 +1844,13 @@ object TelegramManager {
         try {
           // DeleteFile removes the file from the TDLib cache, including a
           // copy that completed while streaming (watched to the end).
-          sendChecked(current) { current.send(TdApi.DeleteFile(fileId)) }
+          current.send(TdApi.DeleteFile(fileId))
         } catch (e: Exception) {
           Log.w(TAG, "DeleteFile failed for $fileId", e)
         }
         // Refresh the cached state so no Downloaded badge/% lingers in UI.
         try {
-          val file = sendChecked(current) { current.send(TdApi.GetFile(fileId)) }
+          val file = current.send(TdApi.GetFile(fileId))
           _fileStates.value = _fileStates.value + (file.id to file)
         } catch (e: Exception) {
           Log.w(TAG, "GetFile after DeleteFile failed for $fileId", e)
@@ -1970,7 +1884,7 @@ object TelegramManager {
     limit: Long,
   ): TdApi.File? {
     return try {
-      val file = sendChecked(current) { current.send(TdApi.DownloadFile(fileId, 32, offset, limit, false)) }
+      val file = current.send(TdApi.DownloadFile(fileId, 32, offset, limit, false))
       // Bytes fetched only to play: mark for cache deletion on stream close.
       if (streamedFileIds.add(fileId)) persistStreamedFileIds()
       _fileStates.value = _fileStates.value + (file.id to file)
@@ -2298,7 +2212,7 @@ object TelegramManager {
     val current = client ?: return
     scope.launch {
       try {
-        val stats = sendWithTimeout { sendChecked(current) { current.send(TdApi.GetStorageStatistics(0)) } }
+        val stats = sendWithTimeout { current.send(TdApi.GetStorageStatistics(0)) }
         if (client === current) _cacheSizeBytes.value = stats.size
       } catch (e: CancellationException) {
         throw e
@@ -2326,7 +2240,7 @@ object TelegramManager {
         }.toSet()
         // No send timeout here: optimizing a large cache can
         // legitimately take longer than a normal request.
-        val stats = sendChecked(current) { current.send(
+        val stats = current.send(
           TdApi.OptimizeStorage(
             0L,
             0,
@@ -2338,7 +2252,7 @@ object TelegramManager {
             true,
             0,
           ),
-        ) }
+        )
         thumbnailRequests.clear()
         // Cached copies are gone: persisted explicit downloads no longer
         // exist in the cache, so their Downloaded badge must go too (the
@@ -2475,7 +2389,7 @@ object TelegramManager {
       val local = file?.local
       if (local == null || !local.isDownloadingCompleted) {
         val started = sendWithTimeout {
-          sendChecked(current) { current.send(TdApi.DownloadFile(item.fileId, 16, 0L, 0L, false)) }
+          current.send(TdApi.DownloadFile(item.fileId, 16, 0L, 0L, false))
         }
         _fileStates.value = _fileStates.value + (started.id to started)
       }
@@ -2504,7 +2418,7 @@ object TelegramManager {
       attempts++
       if (attempts > 3600) {
         try {
-          sendChecked(current) { current.send(TdApi.CancelDownloadFile(item.fileId, false)) }
+          current.send(TdApi.CancelDownloadFile(item.fileId, false))
         } catch (e: Exception) {
           Log.w(TAG, "CancelDownloadFile after download timeout failed", e)
         }

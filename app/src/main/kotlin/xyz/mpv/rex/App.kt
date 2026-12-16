@@ -55,11 +55,6 @@ class App : Application() {
   override fun onCreate() {
     super.onCreate()
 
-    // Crash-loop breaker first, before any other startup work: its
-    // counter must be persisted even if this launch dies immediately.
-    xyz.mpv.rex.utils.StartupGuard.onAppStart(this)
-    val safeMode = xyz.mpv.rex.utils.StartupGuard.safeMode
-
     // Initialize Koin
     startKoin {
       androidContext(this@App)
@@ -73,19 +68,13 @@ class App : Application() {
 
     Thread.setDefaultUncaughtExceptionHandler(GlobalExceptionHandler(applicationContext, CrashActivity::class.java))
 
-    if (!safeMode) {
+    xyz.mpv.rex.utils.StartupGuard.onAppStart(this)
+    if (!xyz.mpv.rex.utils.StartupGuard.safeMode) {
       FastThumbnails.initialize(this)
     }
 
     // Sync MediaInfoActivity status with user preference
     advancedPreferences.syncMediaInfoActivityStatus(this)
-
-    // Safe mode: no eager native/index work at all. The restart-loop
-    // logs show VideoMetadataCache + HybridMediaIndex running in
-    // every ~140 ms process; skipping them (plus FastThumbnails
-    // above) is what lets a safe launch reach the UI. Normal launch
-    // behaviour is unchanged.
-    if (safeMode) return
 
     registerHybridIndexObservers()
 

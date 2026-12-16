@@ -108,6 +108,7 @@ import androidx.constraintlayout.compose.Dimension
 import xyz.mpv.rex.R
 import xyz.mpv.rex.preferences.AppearancePreferences
 import xyz.mpv.rex.preferences.AudioPreferences
+import xyz.mpv.rex.preferences.DecoderPreferences
 import xyz.mpv.rex.preferences.GesturePreferences
 import xyz.mpv.rex.preferences.LayoutNode
 import xyz.mpv.rex.preferences.LayoutRegion
@@ -231,6 +232,7 @@ fun PlayerControls(
   val controlStyle = rememberControlStyle(appearancePreferences)
   val showNextPreviousButtons by appearancePreferences.showNextPreviousButtons.collectAsState()
   val playerPreferences = koinInject<PlayerPreferences>()
+  val decoderPreferences = koinInject<DecoderPreferences>()
   val audioPreferences = koinInject<AudioPreferences>()
   val gesturePreferences = koinInject<GesturePreferences>()
   val playerTutorialManager = koinInject<PlayerTutorialManager>()
@@ -2052,7 +2054,12 @@ fun PlayerControls(
       onRenameBookmark = viewModel::renameBookmark,
       onDeleteBookmark = viewModel::deleteBookmark,
       decoder = decoder,
-      onUpdateDecoder = { MPVLib.setPropertyString("hwdec", it.value) },
+      onUpdateDecoder = {
+        // Explicit sheet choice is saved and applied with its fallback chain;
+        // an automatic per-file fallback never writes this preference.
+        decoderPreferences.decoderMode.set(it.value)
+        MPVLib.setPropertyString("hwdec", decoderPreferences.effectiveHwdec())
+      },
       speed = playbackSpeed ?: playerPreferences.defaultSpeed.get(),
       onSpeedChange = { MPVLib.setPropertyFloat("speed", it.toFixed(2)) },
       onMakeDefaultSpeed = { playerPreferences.defaultSpeed.set(it.toFixed(2)) },

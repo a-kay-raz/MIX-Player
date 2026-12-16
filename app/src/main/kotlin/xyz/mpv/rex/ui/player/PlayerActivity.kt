@@ -48,6 +48,7 @@ import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import xyz.mpv.rex.ui.browser.networkstreaming.proxy.NetworkStreamingProxy
 import xyz.mpv.rex.preferences.AdvancedPreferences
+import xyz.mpv.rex.preferences.DecoderPreferences
 import xyz.mpv.rex.domain.hdr.HdrToysManager
 import xyz.mpv.rex.preferences.AppearancePreferences
 import xyz.mpv.rex.preferences.AudioPreferences
@@ -487,6 +488,7 @@ class PlayerActivity :
   /**
    * Preferences for decoder settings (hardware dec, gpu-next, shaders).
    */
+  private val decoderPreferences: DecoderPreferences by inject()
 
   /**
    * Manager for hdr-toys shaders.
@@ -1070,7 +1072,7 @@ class PlayerActivity :
       // natively during decoder init (black screen, no Java stack), this
       // breadcrumb is the only evidence of which decoder path was active.
       recordStreamEvent(
-        "Stream started, hwdec=" + runCatching { MPVLib.getPropertyString("hwdec") }
+        "Stream started, hwdec=" + runCatching { decoderPreferences.effectiveHwdec() }
           .getOrDefault("unknown"),
       )
     }
@@ -1830,32 +1832,16 @@ class PlayerActivity :
       } else {
         runCatching {
           player.initialize(filesDir.path, cacheDir.path)
-          // initialize() returning normally means create+init ran;
-          // do not gate the observer/load paths on the lifecycle
-          // flag, which is set from postInitOptions and can lag the
-          // real singleton (build 19: gating on it left every load
-          // unplayed). Log the mismatch for Dump logs instead.
           mpvInitialized = true
-          if (!MPVLifecycleLock.isNativeInitialized) {
-            Log.w(TAG, "MPV initialize returned but lifecycle flag not set")
-          }
-          // The surface may have been created before async init
-          // finished; surfaceCreated's guard then skipped attaching
-          // it to native mpv and nothing re-fired it. Re-registering
-          // the callback makes Android deliver surfaceCreated
-          // immediately for an already-created surface.
-          runCatching { player.holder.addCallback(player) }
         }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
       }
       Log.d(TAG, "MPV initialized")
 
       // Configure initial OSD level based on preference
-      if (mpvInitialized) {
-        runCatching {
-          MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
-        }.onFailure { e ->
-          Log.e(TAG, "Error setting initial osd-level", e)
-        }
+      runCatching {
+        MPVLib.setPropertyInt("osd-level", if (playerPreferences.hideOsdText.get()) 0 else 1)
+      }.onFailure { e ->
+        Log.e(TAG, "Error setting initial osd-level", e)
       }
 
       // Add observer only after successful initialization; on failure
@@ -1877,14 +1863,6 @@ class PlayerActivity :
    * callback and observers, so playback continues seamlessly with video re-enabled.
    */
   private fun setupMPVForHandoff() {
-    if (!MPVLifecycleLock.isNativeInitialized) {
-      // Ownership flag without a live native session (init failed or
-      // teardown raced us): fall back to a fresh init instead of
-      // attaching to a dead singleton.
-      headlessPlaybackController.detachForHandoff()
-      setupMPV()
-      return
-    }
     if (MPVLifecycleLock.isTearingDown.value) {
       kotlinx.coroutines.runBlocking(Dispatchers.IO) {
         withTimeoutOrNull(2_000) { MPVLifecycleLock.awaitTeardown() }

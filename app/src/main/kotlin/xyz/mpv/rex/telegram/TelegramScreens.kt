@@ -449,7 +449,7 @@ fun TelegramTabContent() {
   var showSortDialog by rememberSaveable { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
-    TelegramManager.ensureStarted(context, explicit = true)
+    TelegramManager.ensureStarted(context)
   }
 
   val topAppBarState = rememberTopAppBarState()
@@ -668,7 +668,7 @@ private fun TelegramClosedContent() {
     )
     Spacer(modifier = Modifier.height(16.dp))
     Button(
-      onClick = { TelegramManager.ensureStarted(context, explicit = true) },
+      onClick = { TelegramManager.ensureStarted(context) },
       modifier = Modifier.height(56.dp),
       shape = MaterialTheme.shapes.large,
     ) {
