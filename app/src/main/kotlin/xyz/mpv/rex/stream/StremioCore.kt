@@ -162,12 +162,17 @@ data class StremioStream(
   val title: String?,
   val description: String?,
   val addonName: String,
+  /** Identity of the addon that returned this stream; name is display only. */
+  val addonBaseUrl: String = "",
   val videoSizeBytes: Long?,
   val requestHeaders: Map<String, String>,
   val filename: String? = null,
 ) {
-  val isTorrent: Boolean get() = url == null && infoHash != null
-  val isPlayable: Boolean get() = !url.isNullOrBlank()
+  /** Magnet links are torrents, never playable HTTP streams. */
+  val isMagnet: Boolean
+    get() = url?.trim()?.startsWith("magnet:", ignoreCase = true) == true
+  val isTorrent: Boolean get() = isMagnet || (url.isNullOrBlank() && infoHash != null)
+  val isPlayable: Boolean get() = !url.isNullOrBlank() && !isMagnet
   val displayName: String
     get() = name?.takeIf { it.isNotBlank() } ?: addonName
   val displayTitle: String?
@@ -185,9 +190,25 @@ object StremioClient {
 
   private val json = Json { ignoreUnknownKeys = true }
 
-  /** Normalizes a pasted manifest URL to the addon base URL, or null if invalid. */
+  private const val MAX_JSON_BYTES = 20L * 1024 * 1024
+  private const val MAX_POSTER_BYTES = 10L * 1024 * 1024
+  private const val MAX_POSTER_DIMENSION = 2048
+
+  /**
+   * Normalizes a pasted manifest URL to the addon base URL, or null if
+   * invalid. Accepts stremio:// install links. A query string is kept:
+   * some configured addons carry their token there
+   * (https://host/manifest.json?token=...), and dropping it would
+   * silently un-configure the addon. [addonUrl] inserts resource paths
+   * before the query, so the token rides along on every request.
+   */
   fun normalizeBaseUrl(input: String): String? {
-    var url = input.trim().substringBefore('#').substringBefore('?').trim()
+    var raw = input.trim().substringBefore('#').trim()
+    if (raw.startsWith("stremio://", true)) {
+      raw = "https://" + raw.drop("stremio://".length)
+    }
+    val query = raw.substringAfter('?', "").trim()
+    var url = raw.substringBefore('?').trim()
     if (url.isEmpty()) return null
     if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
       url = "https://$url"
@@ -197,16 +218,26 @@ object StremioClient {
       url = url.dropLast("/manifest.json".length).trimEnd('/')
     }
     val parsed = try {
-      java.net.URI(url)
+      java.net.URI(if (query.isEmpty()) url else "$url?$query")
     } catch (e: Exception) {
       return null
     }
     if (parsed.host.isNullOrBlank()) return null
-    return url
+    return if (query.isEmpty()) url else "$url?$query"
+  }
+
+  /** [baseUrl] + resource [path], keeping any query token after the path. */
+  fun addonUrl(baseUrl: String, path: String): String {
+    val queryStart = baseUrl.indexOf('?')
+    return if (queryStart < 0) {
+      baseUrl + path
+    } else {
+      baseUrl.substring(0, queryStart) + path + baseUrl.substring(queryStart)
+    }
   }
 
   /** Configuration page of an addon: the manifest base with /configure. */
-  fun configureUrl(baseUrl: String): String = "$baseUrl/configure"
+  fun configureUrl(baseUrl: String): String = addonUrl(baseUrl, "/configure")
 
   /**
    * Turns a configuration result link into a manifest base URL, or null when
@@ -223,7 +254,8 @@ object StremioClient {
       else -> return null
     }
     if (!https.contains("manifest.json", true)) return null
-    return normalizeBaseUrl(https.substringBefore('?').substringBefore('#'))
+    // Query kept: a configured link may carry its token there.
+    return normalizeBaseUrl(https)
   }
 
   // Colons stay literal: episode ids are "tt1234567:1:2" and some addons
@@ -234,6 +266,25 @@ object StremioClient {
 
   private class HttpStatusException(val code: Int) :
     IllegalStateException("Server returned HTTP $code")
+
+  /** Reads [input] fully, or null when it exceeds [maxBytes]. */
+  private fun readBytesCapped(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+      val read = input.read(buffer)
+      if (read < 0) break
+      total += read
+      if (total > maxBytes) return null
+      output.write(buffer, 0, read)
+    }
+    return output.toByteArray()
+  }
+
+  /** Reads [input] fully as UTF-8, or null when it exceeds [maxBytes]. */
+  private fun readBodyCapped(input: java.io.InputStream, maxBytes: Long): String? =
+    readBytesCapped(input, maxBytes)?.toString(Charsets.UTF_8)
 
   /**
    * One JSON GET with retries for transient failures: connection resets,
@@ -259,9 +310,16 @@ object StremioClient {
             .build()
           http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code)
-            val body = response.body?.string()
+            val body = response.body
               ?: throw IllegalStateException("Empty response from server")
-            val element = json.parseToJsonElement(body)
+            // Streamed with a hard cap: a broken or hostile addon
+            // returning an endless/huge body must fail cleanly, not OOM.
+            if (body.contentLength() > MAX_JSON_BYTES) {
+              throw IllegalStateException("Addon response is too large")
+            }
+            val text = readBodyCapped(body.byteStream(), MAX_JSON_BYTES)
+              ?: throw IllegalStateException("Addon response is too large")
+            val element = json.parseToJsonElement(text)
             element as? JsonObject
               ?: throw IllegalStateException("Unexpected response from server")
           }
@@ -279,7 +337,7 @@ object StremioClient {
   }
 
   suspend fun fetchManifest(baseUrl: String): Pair<StremioManifest, String> {
-    val root = getJson("$baseUrl/manifest.json")
+    val root = getJson(addonUrl(baseUrl, "/manifest.json"))
     val manifest = parseManifest(root)
       ?: throw IllegalStateException("That URL did not return a valid Stremio addon manifest")
     return manifest to root.toString()
@@ -289,11 +347,17 @@ object StremioClient {
     val id = root.str("id") ?: return null
     val name = root.str("name") ?: return null
     val types = root.strList("types")
+    // Top-level idPrefixes apply to every resource; the string-array
+    // resources shape ("resources":["catalog","meta"]) relies on it.
+    // Without this, hasResource never gated those addons by id prefix.
+    val topLevelPrefixes = (root["idPrefixes"] as? JsonArray)?.let { arr ->
+      arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    }
     val resources = mutableListOf<StremioResourceDef>()
     (root["resources"] as? JsonArray)?.forEach { element ->
       when (element) {
         is JsonPrimitive -> element.contentOrNull?.let {
-          resources.add(StremioResourceDef(it, types, null))
+          resources.add(StremioResourceDef(it, types, topLevelPrefixes))
         }
         is JsonObject -> {
           val resName = element.str("name") ?: return@forEach
@@ -301,7 +365,9 @@ object StremioClient {
           val prefixes = (element["idPrefixes"] as? JsonArray)?.let { arr ->
             arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
           }
-          resources.add(StremioResourceDef(resName, resTypes, prefixes))
+          resources.add(
+            StremioResourceDef(resName, resTypes, prefixes ?: topLevelPrefixes)
+          )
         }
         else -> Unit
       }
@@ -338,7 +404,7 @@ object StremioClient {
       )
     }
     if (catalogs.isNotEmpty() && resources.none { it.name == "catalog" }) {
-      resources.add(StremioResourceDef("catalog", types, null))
+      resources.add(StremioResourceDef("catalog", types, topLevelPrefixes))
     }
     val behaviorHints = root["behaviorHints"] as? JsonObject
     return StremioManifest(
@@ -372,8 +438,11 @@ object StremioClient {
     catalog: StremioCatalogDef,
     extras: Map<String, String> = emptyMap(),
   ): List<StremioMetaPreview> {
-    val url = "${addon.baseUrl}/catalog/${encodeSegment(catalog.type)}/" +
-      "${encodeSegment(catalog.id)}${extraPath(extras)}.json"
+    val url = addonUrl(
+      addon.baseUrl,
+      "/catalog/${encodeSegment(catalog.type)}/" +
+        "${encodeSegment(catalog.id)}${extraPath(extras)}.json",
+    )
     val root = try {
       getJson(url)
     } catch (e: CancellationException) {
@@ -390,9 +459,16 @@ object StremioClient {
     val items = metas.mapNotNull { element ->
       (element as? JsonObject)?.let { parseMetaPreview(it, addon) }
     }.distinctBy { "${it.type}|${it.id}" }
+    // Bounded: search/skip/genre URLs are unbounded keys, so clear at
+    // the cap instead of growing for the life of the process.
+    if (url !in catalogCache && catalogCache.size >= MAX_CATALOG_CACHE_ENTRIES) {
+      catalogCache.clear()
+    }
     catalogCache[url] = items
     return items
   }
+
+  private const val MAX_CATALOG_CACHE_ENTRIES = 64
 
   private val catalogCache =
     ConcurrentHashMap<String, List<StremioMetaPreview>>()
@@ -417,7 +493,10 @@ object StremioClient {
   }
 
   suspend fun fetchMeta(addon: StremioAddon, type: String, id: String): StremioMeta? {
-    val url = "${addon.baseUrl}/meta/${encodeSegment(type)}/${encodeSegment(id)}.json"
+    val url = addonUrl(
+      addon.baseUrl,
+      "/meta/${encodeSegment(type)}/${encodeSegment(id)}.json",
+    )
     val root = getJson(url)
     val metaObj = root["meta"] as? JsonObject ?: return null
     val preview = parseMetaPreview(metaObj, addon) ?: return null
@@ -646,7 +725,10 @@ object StremioClient {
   }
 
   suspend fun fetchStreams(addon: StremioAddon, type: String, id: String): List<StremioStream> {
-    val url = "${addon.baseUrl}/stream/${encodeSegment(type)}/${encodeSegment(id)}.json"
+    val url = addonUrl(
+      addon.baseUrl,
+      "/stream/${encodeSegment(type)}/${encodeSegment(id)}.json",
+    )
     val root = getJson(url)
     val streams = (root["streams"] as? JsonArray) ?: return emptyList()
     return streams.mapNotNull { element ->
@@ -661,12 +743,17 @@ object StremioClient {
       StremioStream(
         url = obj.str("url"),
         ytId = obj.str("ytId"),
-        externalUrl = obj.str("externalUrl"),
+        // Only http(s) may leave the app; other schemes (intent://,
+        // market://, file://, ...) from an addon are dropped here.
+        externalUrl = obj.str("externalUrl")?.takeIf {
+          it.startsWith("http://", true) || it.startsWith("https://", true)
+        },
         infoHash = obj.str("infoHash"),
         name = obj.str("name"),
         title = obj.str("title"),
         description = obj.str("description"),
         addonName = addon.manifest.name,
+        addonBaseUrl = addon.baseUrl,
         videoSizeBytes = hints?.long("videoSize"),
         requestHeaders = requestHeaders,
         filename = hints?.str("filename"),
@@ -679,7 +766,10 @@ object StremioClient {
     type: String,
     id: String,
   ): List<StremioSubtitle> {
-    val url = "${addon.baseUrl}/subtitles/${encodeSegment(type)}/${encodeSegment(id)}.json"
+    val url = addonUrl(
+      addon.baseUrl,
+      "/subtitles/${encodeSegment(type)}/${encodeSegment(id)}.json",
+    )
     val root = getJson(url)
     val subtitles = (root["subtitles"] as? JsonArray) ?: return emptyList()
     return subtitles.mapNotNull { element ->
@@ -702,6 +792,8 @@ object StremioClient {
       async {
         try {
           block(addon)
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
           emptyList()
         }
@@ -722,11 +814,23 @@ object StremioClient {
         val request = Request.Builder().url(url).build()
         http.newCall(request).execute().use { response ->
           if (!response.isSuccessful) return@use null
-          val bytes = response.body?.bytes() ?: return@use null
+          val body = response.body ?: return@use null
+          // Streamed with a hard cap: one huge "poster" must not OOM.
+          if (body.contentLength() > MAX_POSTER_BYTES) return@use null
+          val bytes = readBytesCapped(body.byteStream(), MAX_POSTER_BYTES)
+            ?: return@use null
           val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
           BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+          if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
           var sample = 1
           while (bounds.outWidth / (sample * 2) >= 360 && bounds.outHeight / (sample * 2) >= 360) {
+            sample *= 2
+          }
+          // Extreme aspect ratios (wide banners) keep sample=1 above;
+          // cap the longest decoded side as well.
+          while (maxOf(bounds.outWidth, bounds.outHeight) / sample >
+            MAX_POSTER_DIMENSION
+          ) {
             sample *= 2
           }
           val options = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -734,6 +838,8 @@ object StremioClient {
           if (bitmap != null) posterCache.put(url, bitmap)
           bitmap
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         null
       }
@@ -924,39 +1030,63 @@ object StremioStore {
   }
 
   fun addOrReplace(context: Context, addon: StremioAddon) {
-    val current = _addons.value.toMutableList()
-    val index = current.indexOfFirst { it.baseUrl == addon.baseUrl }
-    if (index >= 0) {
-      current[index] = addon.copy(enabled = current[index].enabled)
-    } else {
-      current.add(addon)
+    synchronized(this) {
+      val current = _addons.value.toMutableList()
+      val index = current.indexOfFirst { it.baseUrl == addon.baseUrl }
+      if (index >= 0) {
+        current[index] = addon.copy(enabled = current[index].enabled)
+      } else {
+        current.add(addon)
+      }
+      _addons.value = current
+      persist(context)
     }
-    _addons.value = current
-    persist(context)
   }
+
+  /**
+   * Refresh completion: updates the addon only when it is still in the
+   * list. An addon removed while its manifest was fetching must not be
+   * resurrected by the late result. Returns false when it is gone.
+   */
+  fun updateIfPresent(context: Context, addon: StremioAddon): Boolean =
+    synchronized(this) {
+      val current = _addons.value.toMutableList()
+      val index = current.indexOfFirst { it.baseUrl == addon.baseUrl }
+      if (index < 0) {
+        false
+      } else {
+        current[index] = addon.copy(enabled = current[index].enabled)
+        _addons.value = current
+        persist(context)
+        true
+      }
+    }
 
   /**
    * Replaces the addon at [oldBaseUrl] with [addon] (the configured manifest
    * URL), keeping its position and enabled state. If the configured URL is
    * already in the list, that entry is refreshed and the old one removed.
    */
-  fun replace(context: Context, oldBaseUrl: String, addon: StremioAddon) {
-    val current = _addons.value.toMutableList()
-    val oldIndex = current.indexOfFirst { it.baseUrl == oldBaseUrl }
-    if (oldIndex < 0) {
-      addOrReplace(context, addon)
-      return
+  fun replace(context: Context, oldBaseUrl: String, addon: StremioAddon): Boolean =
+    synchronized(this) {
+      val current = _addons.value.toMutableList()
+      val oldIndex = current.indexOfFirst { it.baseUrl == oldBaseUrl }
+      if (oldIndex < 0) {
+        // Removed while configuring: do not resurrect it.
+        false
+      } else {
+        val existingIndex = current.indexOfFirst { it.baseUrl == addon.baseUrl }
+        if (existingIndex >= 0 && existingIndex != oldIndex) {
+          current[existingIndex] = addon.copy(enabled = current[existingIndex].enabled)
+          current.removeAt(oldIndex)
+        } else {
+          current[oldIndex] = addon.copy(enabled = current[oldIndex].enabled)
+        }
+        _addons.value = current
+        persist(context)
+        true
+      }
     }
-    val existingIndex = current.indexOfFirst { it.baseUrl == addon.baseUrl }
-    if (existingIndex >= 0 && existingIndex != oldIndex) {
-      current[existingIndex] = addon.copy(enabled = current[existingIndex].enabled)
-      current.removeAt(oldIndex)
-    } else {
-      current[oldIndex] = addon.copy(enabled = current[oldIndex].enabled)
-    }
-    _addons.value = current
-    persist(context)
-  }
 
   fun recordStatus(context: Context, baseUrl: String, ok: Boolean) {
     _addonStatus.value = _addonStatus.value +
@@ -1124,11 +1254,27 @@ fun formatBytes(bytes: Long): String {
 
 private fun normalizeSearchText(text: String): String {
   val decomposed = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD)
-  return decomposed
-    .replace(Regex("\\p{Mn}+"), "")
-    .lowercase()
+  // Strip combining marks only after a Latin base letter (e + accent
+  // -> e). Indic marks (virama, anusvara, u-sign, ...) are part of the
+  // word and must stay, or distinct titles collapse into one another.
+  val stripped = buildString(decomposed.length) {
+    var lastBase: Char? = null
+    for (ch in decomposed) {
+      val isMark =
+        Character.getType(ch) == Character.NON_SPACING_MARK.toInt()
+      if (isMark && lastBase != null && lastBase.code < 0x250) continue
+      append(ch)
+      if (!isMark) lastBase = ch
+    }
+  }
+  return stripped
+    .lowercase(java.util.Locale.ROOT)
     .replace("&", " and ")
-    .replace(Regex("[^a-z0-9]+"), " ")
+    // Unicode letters/numbers/marks, not just a-z0-9: Devanagari and
+    // other non-Latin titles/queries must survive normalization.
+    // Marks (\p{M}) stay because Indic vowel signs are marks; dropping
+    // them would split every word. ZWJ/ZWNJ keep conjuncts intact.
+    .replace(Regex("[^\\p{L}\\p{N}\\p{M}\\u200C\\u200D]+"), " ")
     .trim()
     .replace(Regex("\\s+"), " ")
 }

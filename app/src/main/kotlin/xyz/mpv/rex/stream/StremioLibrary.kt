@@ -84,6 +84,7 @@ data class LastUsedStream(
   val url: String,
   val requestHeaders: Map<String, String> = emptyMap(),
   val addonName: String = "",
+  val addonBaseUrl: String = "",
   val streamName: String? = null,
   val streamTitle: String? = null,
   val filename: String? = null,
@@ -94,7 +95,8 @@ data class LastUsedStream(
   fun toStream(): StremioStream = StremioStream(
     url = url, ytId = null, externalUrl = null, infoHash = null,
     name = streamName, title = streamTitle, description = null,
-    addonName = addonName, videoSizeBytes = videoSizeBytes,
+    addonName = addonName, addonBaseUrl = addonBaseUrl,
+    videoSizeBytes = videoSizeBytes,
     requestHeaders = requestHeaders, filename = filename,
   )
 }
@@ -110,7 +112,12 @@ fun lastUsedKey(type: String, videoId: String): String = "$type|$videoId"
 fun isLastUsedStream(stream: StremioStream, last: LastUsedStream?): Boolean {
   if (last == null || !stream.isPlayable) return false
   if (stream.url == last.url) return true
-  if (last.addonName.isBlank() || stream.addonName != last.addonName) return false
+  // Same display name is not identity: two addons can share a name.
+  if (last.addonBaseUrl.isNotBlank() && stream.addonBaseUrl.isNotBlank()) {
+    if (stream.addonBaseUrl != last.addonBaseUrl) return false
+  } else if (last.addonName.isBlank() || stream.addonName != last.addonName) {
+    return false
+  }
   val sameFile = when {
     !last.filename.isNullOrBlank() && !stream.filename.isNullOrBlank() ->
       stream.filename == last.filename
@@ -198,13 +205,19 @@ private val LANGUAGE_ALIASES: Map<String, Set<String>> = mapOf(
   "zho" to setOf("zho", "chi", "zh", "chinese"),
 )
 
-/** True when a subtitle addon's lang tag matches the preferred language. */
+/**
+ * True when a subtitle addon's lang tag matches the preferred language.
+ * Tags arrive in many shapes - "hi", "hin", "hi-IN", "Hindi (hi)",
+ * "English [SDH]", "en_US" - so every word/code token in the tag is
+ * checked against the aliases, not just the whole string.
+ */
 fun subtitleMatchesLanguage(lang: String?, preferredCode: String): Boolean {
   if (preferredCode.isBlank() || lang.isNullOrBlank()) return false
-  val normalized = lang.trim().lowercase()
-    .substringBefore('-').substringBefore('_')
   val aliases = LANGUAGE_ALIASES[preferredCode] ?: setOf(preferredCode)
-  return normalized in aliases || lang.trim().lowercase() in aliases
+  val tokens = lang.lowercase(java.util.Locale.ROOT)
+    .split(Regex("[^\\p{L}]+"))
+    .filter { it.isNotEmpty() }
+  return tokens.any { it in aliases }
 }
 
 /** Preferred-language subtitles first, the rest in addon order. */
@@ -225,6 +238,7 @@ object StreamLibraryStore {
   private const val KEY_REMOVED_CONTINUE = "continue_watching_removed"
   private const val KEY_LIBRARY = "library_json"
   private const val KEY_WATCHED = "watched_keys"
+  private const val KEY_MANUAL_UNWATCHED = "manual_unwatched_keys"
   private const val KEY_HIDDEN_CATALOGS = "hidden_catalogs"
   private const val KEY_SUBTITLE_LANG = "subtitle_language"
   private const val KEY_LAST_USED = "last_used_streams_json"
@@ -249,6 +263,13 @@ object StreamLibraryStore {
   private val _watched = MutableStateFlow<Set<String>>(emptySet())
   val watched: StateFlow<Set<String>> = _watched
 
+  /**
+   * Keys the user explicitly marked unwatched. The auto-watched effect
+   * (finished playback) must not re-mark these; only a manual mark
+   * watched clears the override.
+   */
+  private var manualUnwatched: Set<String> = emptySet()
+
   private val _hiddenCatalogs = MutableStateFlow<Set<String>>(emptySet())
   val hiddenCatalogs: StateFlow<Set<String>> = _hiddenCatalogs
 
@@ -270,6 +291,8 @@ object StreamLibraryStore {
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       _subtitleLanguage.value = prefs.getString(KEY_SUBTITLE_LANG, "") ?: ""
       _watched.value = prefs.getStringSet(KEY_WATCHED, emptySet())?.toSet() ?: emptySet()
+      manualUnwatched =
+        prefs.getStringSet(KEY_MANUAL_UNWATCHED, emptySet())?.toSet() ?: emptySet()
       _hiddenCatalogs.value =
         prefs.getStringSet(KEY_HIDDEN_CATALOGS, emptySet())?.toSet() ?: emptySet()
       _continueWatching.value = parseContinue(prefs.getString(KEY_CONTINUE, null))
@@ -413,6 +436,7 @@ object StreamLibraryStore {
       url = url,
       requestHeaders = stream.requestHeaders,
       addonName = stream.addonName,
+      addonBaseUrl = stream.addonBaseUrl,
       streamName = stream.displayName,
       streamTitle = stream.displayTitle,
       filename = stream.filename,
@@ -441,6 +465,7 @@ object StreamLibraryStore {
               })
             }
             put("addonName", last.addonName)
+            if (last.addonBaseUrl.isNotBlank()) put("addonBaseUrl", last.addonBaseUrl)
             last.streamName?.let { put("streamName", it) }
             last.streamTitle?.let { put("streamTitle", it) }
             last.filename?.let { put("filename", it) }
@@ -468,6 +493,7 @@ object StreamLibraryStore {
               (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
             }?.toMap() ?: emptyMap(),
           addonName = obj.text("addonName") ?: "",
+          addonBaseUrl = obj.text("addonBaseUrl") ?: "",
           streamName = obj.text("streamName"),
           streamTitle = obj.text("streamTitle"),
           filename = obj.text("filename"),
@@ -560,9 +586,30 @@ object StreamLibraryStore {
   fun isWatched(type: String, id: String): Boolean =
     watchedKey(type, id) in _watched.value
 
-  fun setWatched(context: Context, type: String, id: String, watched: Boolean) {
+  /**
+   * [manual] marks come from the user's own watched/unwatched toggle;
+   * auto marks (manual = false) come from finished playback. A manual
+   * unwatch is remembered and blocks later auto marks for that key
+   * until the user manually marks it watched again.
+   */
+  fun setWatched(
+    context: Context,
+    type: String,
+    id: String,
+    watched: Boolean,
+    manual: Boolean = true,
+  ) {
     ensureLoaded(context)
     val key = watchedKey(type, id)
+    if (!manual && watched && key in manualUnwatched) return
+    if (manual) {
+      val updated = if (watched) manualUnwatched - key else manualUnwatched + key
+      if (updated != manualUnwatched) {
+        manualUnwatched = updated
+        prefs(context).edit()
+          .putStringSet(KEY_MANUAL_UNWATCHED, manualUnwatched).apply()
+      }
+    }
     _watched.value = if (watched) _watched.value + key else _watched.value - key
     prefs(context).edit().putStringSet(KEY_WATCHED, _watched.value).apply()
   }

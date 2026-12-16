@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import xyz.mpv.rex.ui.browser.states.EmptyState
 
@@ -80,17 +81,24 @@ internal fun StreamConfigure(addon: StremioAddon, onDone: () -> Unit) {
     scope.launch {
       try {
         val (manifest, manifestJson) = StremioClient.fetchManifest(baseUrl)
-        StremioStore.replace(
+        // Removed while configuring: replace() does not resurrect it.
+        val applied = StremioStore.replace(
           context,
           addon.baseUrl,
           StremioAddon(baseUrl = baseUrl, manifest = manifest, manifestJson = manifestJson),
         )
         Toast.makeText(
           context,
-          "${manifest.name} configured",
+          if (applied) {
+            "${manifest.name} configured"
+          } else {
+            "${addon.manifest.name} was removed, configuration not applied"
+          },
           Toast.LENGTH_SHORT,
         ).show()
         onDone()
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         Toast.makeText(
           context,
@@ -248,7 +256,7 @@ internal fun StreamConfigure(addon: StremioAddon, onDone: () -> Unit) {
       text = {
         Text(
           "Use the configured ${addon.manifest.name} from:\n\n" +
-            "$baseUrl/manifest.json\n\n" +
+            "${StremioClient.addonUrl(baseUrl, "/manifest.json")}\n\n" +
             "This replaces the current addon entry, keeping its position " +
             "and on/off state.",
         )

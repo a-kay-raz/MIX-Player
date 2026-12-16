@@ -613,9 +613,10 @@ private fun StreamHome(
       val finished = state.hasBeenWatched && state.timeRemaining <= 0 ||
         (total > 0 && state.lastPosition.toFloat() / total >= 0.9f && state.timeRemaining <= 60)
       if (finished && !StreamLibraryStore.isWatched(item.type, item.videoId)) {
-        StreamLibraryStore.setWatched(context, item.type, item.videoId, true)
+        // Auto mark: a manual unwatch by the user blocks this.
+        StreamLibraryStore.setWatched(context, item.type, item.videoId, true, manual = false)
         if (item.type != "series") {
-          StreamLibraryStore.setWatched(context, item.type, item.metaId, true)
+          StreamLibraryStore.setWatched(context, item.type, item.metaId, true, manual = false)
         }
       }
     }
@@ -783,7 +784,9 @@ private fun StreamHome(
                         lastUsed?.toStream() ?: StremioStream(
                           url = url, ytId = null, externalUrl = null, infoHash = null,
                           name = item.streamName, title = null, description = null,
-                          addonName = item.addonName, videoSizeBytes = null,
+                          addonName = item.addonName,
+                          addonBaseUrl = item.addonBaseUrl,
+                          videoSizeBytes = null,
                           requestHeaders = item.requestHeaders,
                         ),
                         item.type, item.videoId, item.title,
@@ -1027,6 +1030,8 @@ private fun StreamCatalogAll(
       val first = StremioClient.fetchCatalog(addon, catalog, catalogExtras())
       items = first
       canLoadMore = catalog.supportsSkip && first.isNotEmpty()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
     } catch (e: Exception) {
       error = e.message ?: "Failed to load catalog"
       items = emptyList()
@@ -1090,6 +1095,7 @@ private fun StreamCatalogAll(
             onClick = {
               if (loadingMore) return@Button
               loadingMore = true
+              val genreAtStart = selectedGenre
               scope.launch {
                 try {
                   val more = StremioClient.fetchCatalog(
@@ -1097,11 +1103,19 @@ private fun StreamCatalogAll(
                     catalog,
                     catalogExtras(skip = current.size),
                   )
-                  val merged = (current + more).distinctBy { "${it.type}-${it.id}" }
-                  items = merged
-                  canLoadMore = more.isNotEmpty() && merged.size > current.size
+                  // Genre changed (or list reloaded) meanwhile: the
+                  // stale page must not append to the new list.
+                  if (selectedGenre == genreAtStart && items == current) {
+                    val merged = (current + more).distinctBy { "${it.type}-${it.id}" }
+                    items = merged
+                    canLoadMore = more.isNotEmpty() && merged.size > current.size
+                  }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                  throw e
                 } catch (e: Exception) {
-                  error = e.message ?: "Failed to load more"
+                  if (selectedGenre == genreAtStart) {
+                    error = e.message ?: "Failed to load more"
+                  }
                 } finally {
                   loadingMore = false
                 }
@@ -1141,6 +1155,7 @@ private fun StreamSearch(
   var suggesting by remember { mutableStateOf(false) }
   var suggestions by remember { mutableStateOf<List<StremioMetaPreview>>(emptyList()) }
   var results by remember { mutableStateOf<List<StremioMetaPreview>?>(null) }
+  var searchError by remember { mutableStateOf<String?>(null) }
   var submittedQuery by remember { mutableStateOf("") }
   var typeFilter by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
@@ -1152,20 +1167,35 @@ private fun StreamSearch(
     }
   }
 
-  suspend fun fetchRanked(searchQuery: String): List<StremioMetaPreview> {
-    val found = coroutineScope {
+  /** Ranked results plus whether every search catalog failed. */
+  suspend fun fetchRanked(
+    searchQuery: String,
+  ): Pair<List<StremioMetaPreview>, Boolean> {
+    val outcomes = coroutineScope {
       searchCatalogs.map { (addon, catalog) ->
         async {
           try {
-            StremioClient.fetchCatalog(addon, catalog, mapOf("search" to searchQuery))
+            StremioClient.fetchCatalog(
+              addon, catalog, mapOf("search" to searchQuery),
+            ) to true
+          } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
           } catch (e: Exception) {
-            emptyList()
+            emptyList<StremioMetaPreview>() to false
           }
         }
-      }.awaitAll().flatten()
+      }.awaitAll()
     }
-    return rankSearchResults(found, searchQuery)
+    val allFailed = outcomes.isNotEmpty() && outcomes.none { it.second }
+    return rankSearchResults(outcomes.flatMap { it.first }, searchQuery) to allFailed
   }
+
+  // Generation + job guards: a slow earlier search/suggestion must
+  // never overwrite a newer one's state.
+  var searchJob by remember { mutableStateOf<Job?>(null) }
+  var searchGeneration by remember { mutableStateOf(0) }
+  var suggestionJob by remember { mutableStateOf<Job?>(null) }
+  var suggestionGeneration by remember { mutableStateOf(0) }
 
   fun runSearch(searchQuery: String) {
     val trimmed = searchQuery.trim()
@@ -1182,20 +1212,34 @@ private fun StreamSearch(
     submittedQuery = trimmed
     typeFilter = null
     searching = true
+    searchError = null
     suggestions = emptyList()
+    suggestionJob?.cancel()
+    suggestionGeneration++
     StremioStore.addRecentSearch(context, trimmed)
-    scope.launch {
-      results = fetchRanked(trimmed)
-      searching = false
+    val generation = ++searchGeneration
+    searchJob?.cancel()
+    searchJob = scope.launch {
+      val (ranked, allFailed) = fetchRanked(trimmed)
+      if (generation == searchGeneration) {
+        results = ranked
+        searchError = if (allFailed) {
+          "None of your addons responded. Check your connection and try again."
+        } else {
+          null
+        }
+        searching = false
+      }
     }
   }
 
   // Live suggestions while typing: debounced, ranked the same way as full
   // results, and cancelled as soon as the query changes again.
-  var suggestionJob by remember { mutableStateOf<Job?>(null) }
   LaunchedEffect(query) {
     val trimmed = query.trim()
     if (trimmed.length < 2 || trimmed == submittedQuery || searchCatalogs.isEmpty()) {
+      suggestionJob?.cancel()
+      suggestionGeneration++
       suggestions = emptyList()
       suggesting = false
       return@LaunchedEffect
@@ -1203,14 +1247,14 @@ private fun StreamSearch(
     suggesting = true
     delay(350)
     suggestionJob?.cancel()
-    val job = scope.launch {
-      val ranked = fetchRanked(trimmed)
-      if (query.trim() == trimmed) {
+    val generation = ++suggestionGeneration
+    suggestionJob = scope.launch {
+      val (ranked, _) = fetchRanked(trimmed)
+      if (generation == suggestionGeneration && query.trim() == trimmed) {
         suggestions = ranked.take(8)
+        suggesting = false
       }
-      suggesting = false
     }
-    suggestionJob = job
   }
 
   val showSuggestions = query.trim().length >= 2 && query.trim() != submittedQuery
@@ -1226,6 +1270,13 @@ private fun StreamSearch(
       trailingIcon = if (query.isNotEmpty()) {
         {
           IconButton(onClick = {
+            searchJob?.cancel()
+            searchGeneration++
+            suggestionJob?.cancel()
+            suggestionGeneration++
+            searching = false
+            suggesting = false
+            searchError = null
             query = ""
             submittedQuery = ""
             results = null
@@ -1363,8 +1414,8 @@ private fun StreamSearch(
       )
       current.isEmpty() -> EmptyState(
         icon = Icons.Filled.Search,
-        title = "No results",
-        message = "Nothing matched your search in your addons.",
+        title = if (searchError != null) "Search failed" else "No results",
+        message = searchError ?: "Nothing matched your search in your addons.",
       )
       else -> Column(modifier = Modifier.fillMaxSize()) {
         val types = current.map { it.type }.distinct()

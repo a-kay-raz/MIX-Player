@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -86,7 +87,12 @@ internal fun StreamStreams(
   val scope = rememberCoroutineScope()
   var streams by remember(type, id) { mutableStateOf<List<StremioStream>>(emptyList()) }
   var pendingAddons by remember(type, id) { mutableStateOf(0) }
-  var failedAddons by remember(type, id) { mutableStateOf<List<String>>(emptyList()) }
+  // (baseUrl, display name): identity is the baseUrl, two addons may
+  // share one display name.
+  var failedAddons by remember(type, id) {
+    mutableStateOf<List<Pair<String, String>>>(emptyList())
+  }
+  var fetchGeneration by remember(type, id) { mutableStateOf(0) }
   var reloadKey by remember(type, id) { mutableStateOf(0) }
   var starting by remember { mutableStateOf(false) }
 
@@ -118,6 +124,9 @@ internal fun StreamStreams(
   // slow addon neither blocks the list nor loses its streams to a timeout
   // of the whole batch. Failures are named, with a retry.
   LaunchedEffect(type, id, streamAddons, reloadKey) {
+    // Generation guard: a cancelled/superseded fetch must not write
+    // into the new run's state (streams, failures, pending count).
+    val generation = ++fetchGeneration
     streams = emptyList()
     failedAddons = emptyList()
     pendingAddons = streamAddons.size
@@ -125,11 +134,19 @@ internal fun StreamStreams(
       launch {
         try {
           val found = StremioClient.fetchStreams(addon, type, id)
-          if (found.isNotEmpty()) streams = streams + found
+          if (generation == fetchGeneration && found.isNotEmpty()) {
+            streams = streams + found
+          }
+        } catch (e: CancellationException) {
+          throw e
         } catch (e: Exception) {
-          failedAddons = failedAddons + addon.manifest.name
+          if (generation == fetchGeneration &&
+            failedAddons.none { it.first == addon.baseUrl }
+          ) {
+            failedAddons = failedAddons + (addon.baseUrl to addon.manifest.name)
+          }
         } finally {
-          pendingAddons -= 1
+          if (generation == fetchGeneration) pendingAddons -= 1
         }
       }
     }
@@ -158,7 +175,8 @@ internal fun StreamStreams(
         message = if (failedAddons.isEmpty()) {
           "Your addons returned no streams for this title."
         } else {
-          "No streams came back. Did not respond: ${failedAddons.joinToString(", ")}."
+          "No streams came back. Did not respond: " +
+            "${failedAddons.joinToString(", ") { it.second }}."
         },
       )
       OutlinedButton(onClick = { reloadKey += 1 }) {
@@ -177,34 +195,55 @@ internal fun StreamStreams(
         else current.filter { matchOf(it).first != EpisodeMatch.OTHER }
       }
 
-      // Addons that actually returned visible streams, in the user's order.
+      // Addons that actually returned visible streams, in the user's
+      // order. Identity is baseUrl (names can repeat); the name is
+      // carried along for display only.
       val addonCounts = remember(visible, streamAddons) {
-        val counts = visible.groupingBy { it.addonName }.eachCount()
-        val ordered = streamAddons.map { it.manifest.name }.distinct()
+        val counts = visible.groupingBy { it.addonBaseUrl }.eachCount()
+        val nameByBaseUrl = visible.associate { it.addonBaseUrl to it.addonName }
+        val ordered = streamAddons.map { it.baseUrl }.distinct()
           .filter { counts.containsKey(it) }
         (ordered + counts.keys.filterNot { it in ordered })
-          .map { it to (counts[it] ?: 0) }
+          .map { baseUrl ->
+            Triple(baseUrl, nameByBaseUrl[baseUrl] ?: baseUrl, counts[baseUrl] ?: 0)
+          }
       }
+      // Same-name addons get a host suffix so chips/groups stay tellable.
+      val duplicateNames = remember(addonCounts) {
+        addonCounts.groupingBy { it.second }.eachCount()
+          .filterValues { it > 1 }.keys
+      }
+      fun addonLabel(baseUrl: String, name: String): String =
+        if (name in duplicateNames) {
+          val host = try {
+            java.net.URI(baseUrl).host
+          } catch (e: Exception) {
+            null
+          }
+          if (host.isNullOrBlank()) name else "$name ($host)"
+        } else {
+          name
+        }
       val qualities = remember(visible) {
         visible.map { qualityScore(it) }.distinct().sortedDescending()
       }
       val filtered = remember(visible, addonFilter, qualityFilter) {
         visible.filter { stream ->
-          (addonFilter == null || stream.addonName == addonFilter) &&
+          (addonFilter == null || stream.addonBaseUrl == addonFilter) &&
             (qualityFilter == null || qualityScore(stream) == qualityFilter)
         }
       }
       // All view groups by addon, streams in addon order inside each group.
       val groups = remember(filtered, addonCounts, episode, lastUsed) {
-        val byAddon = filtered.groupBy { it.addonName }
-        addonCounts.map { it.first }
-          .filter { byAddon.containsKey(it) }
-          .map { name ->
-            name to sortStreams(byAddon.getValue(name))
+        val byAddon = filtered.groupBy { it.addonBaseUrl }
+        addonCounts
+          .filter { byAddon.containsKey(it.first) }
+          .map { (baseUrl, name, _) ->
+            Triple(baseUrl, name, sortStreams(byAddon.getValue(baseUrl))
               .sortedWith(
                 compareBy<StremioStream> { matchOf(it).first.ordinal }
                   .thenBy { if (isLastUsedStream(it, lastUsed)) 0 else 1 }
-              )
+              ))
           }
       }
       Column(modifier = Modifier.fillMaxSize()) {
@@ -246,7 +285,7 @@ internal fun StreamStreams(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
-              text = "Did not respond: ${failedAddons.joinToString(", ")}",
+              text = "Did not respond: ${failedAddons.joinToString(", ") { it.second }}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.error,
               modifier = Modifier.weight(1f),
@@ -273,11 +312,13 @@ internal fun StreamStreams(
                 label = { Text("All (${visible.size})") },
               )
             }
-            items(addonCounts, key = { it.first }) { (name, count) ->
+            items(addonCounts, key = { it.first }) { (baseUrl, name, count) ->
               FilterChip(
-                selected = addonFilter == name,
-                onClick = { addonFilter = if (addonFilter == name) null else name },
-                label = { Text("$name ($count)") },
+                selected = addonFilter == baseUrl,
+                onClick = {
+                  addonFilter = if (addonFilter == baseUrl) null else baseUrl
+                },
+                label = { Text("${addonLabel(baseUrl, name)} ($count)") },
               )
             }
           }
@@ -333,14 +374,18 @@ internal fun StreamStreams(
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
           ) {
-            groups.forEach { (addonName, groupStreams) ->
+            groups.forEach { (addonBaseUrl, addonName, groupStreams) ->
               if (addonFilter == null && groups.size > 1) {
-                item(key = "group-$addonName") {
-                  StreamSectionHeader(title = "$addonName (${groupStreams.size})")
+                item(key = "group-$addonBaseUrl") {
+                  StreamSectionHeader(
+                    title = "${addonLabel(addonBaseUrl, addonName)} " +
+                      "(${groupStreams.size})",
+                  )
                 }
               }
               itemsIndexed(groupStreams, key = { index, stream ->
-                "$addonName-$index-${stream.url ?: stream.infoHash ?: stream.ytId ?: ""}"
+                "$addonBaseUrl-$index-" +
+                  "${stream.url ?: stream.infoHash ?: stream.ytId ?: ""}"
               }) { _, stream ->
                 StreamRow(
                   stream = stream,
@@ -363,7 +408,10 @@ internal fun StreamStreams(
                         context,
                         "https://www.youtube.com/watch?v=${stream.ytId}",
                       )
-                      stream.externalUrl != null -> openExternal(context, stream.externalUrl)
+                      stream.externalUrl != null &&
+                        (stream.externalUrl.startsWith("http://", true) ||
+                          stream.externalUrl.startsWith("https://", true)) ->
+                        openExternal(context, stream.externalUrl)
                       stream.isTorrent -> Toast.makeText(
                         context,
                         "Torrent streams are not supported",
@@ -539,10 +587,15 @@ internal suspend fun playStream(
   if (orderedSubtitles.isNotEmpty()) {
     val subUris = orderedSubtitles.map { Uri.parse(it.url) }.distinct().toTypedArray()
     intent.putExtra("subs", subUris)
-    // When the user picked a subtitle language, enable the best match
-    // explicitly: "auto" subs race the player's track selector and an
-    // embedded track can win over the preferred-language addon sub.
-    if (StreamLibraryStore.subtitleLanguage.value.isNotBlank()) {
+    // When the user picked a subtitle language and a matching sub
+    // actually exists, enable it explicitly: "auto" subs race the
+    // player's track selector and an embedded track can win over the
+    // preferred-language addon sub. No match = do not force-enable an
+    // unrelated language.
+    val preferredLanguage = StreamLibraryStore.subtitleLanguage.value
+    if (preferredLanguage.isNotBlank() &&
+      orderedSubtitles.any { subtitleMatchesLanguage(it.lang, preferredLanguage) }
+    ) {
       intent.putExtra("subs.enable", arrayOf(subUris.first()))
     }
   }
@@ -602,6 +655,8 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
             Toast.LENGTH_LONG,
           ).show()
         }
+      } catch (e: CancellationException) {
+        throw e
       } catch (e: Exception) {
         addError = "Could not add addon: ${e.message ?: "unknown error"}"
       } finally {
@@ -691,12 +746,17 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
                       try {
                         val (manifest, manifestJson) =
                           StremioClient.fetchManifest(addon.baseUrl)
-                        StremioStore.addOrReplace(
+                        // Removed while refreshing: do not resurrect it.
+                        val updated = StremioStore.updateIfPresent(
                           context,
                           addon.copy(manifest = manifest, manifestJson = manifestJson),
                         )
-                        StremioStore.recordStatus(context, addon.baseUrl, true)
+                        if (updated) {
+                          StremioStore.recordStatus(context, addon.baseUrl, true)
+                        }
                         true
+                      } catch (e: CancellationException) {
+                        throw e
                       } catch (e: Exception) {
                         StremioStore.recordStatus(context, addon.baseUrl, false)
                         false
