@@ -369,11 +369,6 @@
 	<string name="pref_about_donate_paypal_summary">Підтримати розробника на PayPal</string>
 	<string name="pref_about_donate_upi">UPI</string>
 
-	<string name="pref_about_telegram_title">Telegram</string>
-	<string name="pref_about_telegram_channel">Канал Telegram</string>
-	<string name="pref_about_telegram_channel_summary">Приєднуйтесь до нашого каналу для новин та оновлень</string>
-	<string name="pref_about_telegram_group">Група чату Telegram</string>
-	<string name="pref_about_telegram_group_summary">Обговорюйте та спілкуйтеся зі спільнотою</string>
 
 	<string name="player_sheets_add_ext_sub">Додати зовнішні субтитри</string>
 	<string name="player_sheets_add_ext_audio">Додати зовнішні аудіодоріжки</string>
@@ -896,13 +891,6 @@
 	<string name="folders_count">Теки (%1$d)</string>
 	<string name="media_count">Медіа (%1$d)</string>
 	<string name="drag_to_reorder">Перетягніть для зміни порядку</string>
-	<string name="community_links">Посилання спільноти</string>
-	<string name="community_hub">Хаб спільноти</string>
-	<string name="connect_social_media">З\'єднайтеся з нами в соціальних мережах</string>
-	<string name="community_already_joined">Вже приєднано</string>
-	<string name="community_never_show_again">Більше не показувати</string>
-	<string name="community_not_now">Не зараз</string>
-	<string name="community_already_joined_message">Ви також можете знайти ці посилання спільноти в Налаштування → Про програму.</string>
 
 	<!-- Sort Dialog Strings -->
 	<string name="sort_and_view_options">Сортування та параметри перегляду</string>

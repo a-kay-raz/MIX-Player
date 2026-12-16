@@ -480,13 +480,6 @@
     <string name="pref_about_donate_upi">UPI</string>
     <string name="pref_about_donate_upi_id" translatable="false">aadiinarvekar@upi</string>
 
-    <string name="pref_about_telegram_title">Telegram</string>
-    <string name="pref_about_telegram_channel">Telegram Channel</string>
-    <string name="pref_about_telegram_channel_summary">Join our channel for updates and news</string>
-    <string name="pref_about_telegram_group">Telegram Chat Group</string>
-    <string name="pref_about_telegram_group_summary">Discuss and chat with the community</string>
-    <string name="pref_about_telegram_url" translatable="false">https://t.me/mpvRex</string>
-    <string name="pref_about_telegram_chat_url" translatable="false">https://t.me/mpvRex_chat</string>
 
     <string name="player_sheets_add_ext_sub">Add external subtitles</string>
     <string name="player_sheets_add_ext_audio">Add external audio tracks</string>
@@ -1072,13 +1065,6 @@
     <string name="pref_pins_isolate_title">Separate pins per view</string>
     <string name="pref_pins_isolate_summary">Keep a separate set of pinned folders and files for the tree view and the folder view. When off, both views share the same pins.</string>
     <string name="drag_to_reorder">Drag to reorder</string>
-    <string name="community_links">Community Links</string>
-    <string name="community_hub">Community Hub</string>
-    <string name="connect_social_media">Connect with us on social media</string>
-    <string name="community_already_joined">Already joined</string>
-    <string name="community_never_show_again">Never show again</string>
-    <string name="community_not_now">Not now</string>
-    <string name="community_already_joined_message">You can also find these community links in Preferences → About.</string>
 
     <!-- Sort Dialog Strings -->
     <string name="sort_and_view_options">Sort &amp; View Options</string>

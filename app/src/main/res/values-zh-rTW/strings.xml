@@ -442,11 +442,6 @@
     <string name="pref_about_donate_paypal">PayPal</string>
     <string name="pref_about_donate_paypal_summary">在 PayPal 上支持開發者</string>
     <string name="pref_about_donate_upi">UPI</string>
-    <string name="pref_about_telegram_title">Telegram</string>
-    <string name="pref_about_telegram_channel">Telegram 頻道</string>
-    <string name="pref_about_telegram_channel_summary">加入我們的頻道以取得更新與最新消息</string>
-    <string name="pref_about_telegram_group">Telegram 聊天群組</string>
-    <string name="pref_about_telegram_group_summary">與社群成員交流討論</string>
     <string name="player_sheets_add_ext_sub">新增外部字幕</string>
     <string name="player_sheets_add_ext_audio">新增外部音軌</string>
     <string name="player_sheets_tracks_off">關閉</string>
@@ -993,13 +988,6 @@
     <string name="pref_pins_isolate_title">依檢視模式分開釘選</string>
     <string name="pref_pins_isolate_summary">為樹狀檢視與資料夾檢視各自保留獨立的釘選資料夾與檔案。關閉時，兩種檢視會共用相同的釘選項目。</string>
     <string name="drag_to_reorder">拖曳以重新排序</string>
-    <string name="community_links">社群連結</string>
-    <string name="community_hub">社群中心</string>
-    <string name="connect_social_media">透過社群媒體與我們聯繫</string>
-    <string name="community_already_joined">已經加入</string>
-    <string name="community_never_show_again">不再顯示</string>
-    <string name="community_not_now">稍後再說</string>
-    <string name="community_already_joined_message">您也可以在「偏好設定 → 關於」中找到這些社群連結。</string>
 
     <!-- Sort Dialog Strings -->
     <string name="sort_and_view_options">排序與檢視選項</string>
