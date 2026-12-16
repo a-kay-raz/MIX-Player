@@ -4,7 +4,9 @@ import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,11 +52,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -337,6 +342,7 @@ private fun sortedTelegramFolders(
   folders: List<TelegramFolder>,
   sortType: VideoSortType,
   ascending: Boolean,
+  locallyPinnedIds: Set<Long> = emptySet(),
 ): List<TelegramFolder> {
   val comparator = when (sortType) {
     VideoSortType.Title ->
@@ -352,8 +358,12 @@ private fun sortedTelegramFolders(
         compareByDescending<TelegramFolder> { it.order }.thenBy { it.title.lowercase() }
       }
   }
+  // Pinned first (Telegram-account pin or app-local pin); the chosen sort
+  // applies inside the pinned group and inside the rest.
   return folders.sortedWith(
-    compareByDescending<TelegramFolder> { it.isPinned }.then(comparator),
+    compareByDescending<TelegramFolder> {
+      it.isPinned || locallyPinnedIds.contains(it.chatId)
+    }.then(comparator),
   )
 }
 
@@ -881,6 +891,20 @@ private fun TelegramFolderList() {
   val folderColumnsLandscape by preferences.telegramFolderGridColumnsLandscape.collectAsState()
   var query by rememberSaveable { mutableStateOf("") }
   var showSettings by rememberSaveable { mutableStateOf(false) }
+  val pinnedChatIdStrings by preferences.telegramPinnedChatIds.collectAsState()
+  val locallyPinnedIds = remember(pinnedChatIdStrings) {
+    pinnedChatIdStrings.mapNotNull { it.toLongOrNull() }.toSet()
+  }
+
+  fun toggleLocalPin(folder: TelegramFolder) {
+    val id = folder.chatId.toString()
+    val updated = if (pinnedChatIdStrings.contains(id)) {
+      pinnedChatIdStrings - id
+    } else {
+      pinnedChatIdStrings + id
+    }
+    preferences.telegramPinnedChatIds.set(updated)
+  }
 
   LaunchedEffect(showArchived) {
     TelegramManager.setIncludeArchivedChats(showArchived)
@@ -890,14 +914,15 @@ private fun TelegramFolderList() {
     android.content.res.Configuration.ORIENTATION_LANDSCAPE
   val folderColumns = if (isLandscape) folderColumnsLandscape else folderColumnsPortrait
 
-  val visibleFolders = remember(folders, query, showArchived, showMuted, sortType, sortOrder) {
-    val filtered = folders.filter { folder ->
-      (showArchived || !folder.isArchived) &&
-        (showMuted || !folder.isMuted) &&
-        (query.isBlank() || folder.title.contains(query.trim(), ignoreCase = true))
+  val visibleFolders =
+    remember(folders, query, showArchived, showMuted, sortType, sortOrder, locallyPinnedIds) {
+      val filtered = folders.filter { folder ->
+        (showArchived || !folder.isArchived) &&
+          (showMuted || !folder.isMuted) &&
+          (query.isBlank() || folder.title.contains(query.trim(), ignoreCase = true))
+      }
+      sortedTelegramFolders(filtered, sortType, sortOrder.isAscending, locallyPinnedIds)
     }
-    sortedTelegramFolders(filtered, sortType, sortOrder.isAscending)
-  }
 
   Column(modifier = Modifier.fillMaxSize()) {
     Row(
@@ -1045,7 +1070,12 @@ private fun TelegramFolderList() {
                 }
               }
               gridItems(sectionFolders, key = { it.chatId }) { folder ->
-                TelegramFolderGridCard(folder) {
+                TelegramFolderGridCard(
+                  folder = folder,
+                  isPinned = folder.isPinned || locallyPinnedIds.contains(folder.chatId),
+                  isLocallyPinned = locallyPinnedIds.contains(folder.chatId),
+                  onTogglePin = { toggleLocalPin(folder) },
+                ) {
                   backStack.add(TelegramFolderScreen(folder.chatId, folder.title))
                 }
               }
@@ -1064,7 +1094,12 @@ private fun TelegramFolderList() {
                 }
               }
               items(sectionFolders, key = { it.chatId }) { folder ->
-                TelegramFolderRow(folder) {
+                TelegramFolderRow(
+                  folder = folder,
+                  isPinned = folder.isPinned || locallyPinnedIds.contains(folder.chatId),
+                  isLocallyPinned = locallyPinnedIds.contains(folder.chatId),
+                  onTogglePin = { toggleLocalPin(folder) },
+                ) {
                   backStack.add(TelegramFolderScreen(folder.chatId, folder.title))
                 }
               }
@@ -1076,27 +1111,65 @@ private fun TelegramFolderList() {
   }
 }
 
-private fun telegramFolderKindLabel(folder: TelegramFolder): String {
+private fun telegramFolderKindLabel(folder: TelegramFolder, isPinned: Boolean = false): String {
   val kind = when (folder.kind) {
     TelegramFolderKind.CHANNEL -> "Channel"
     TelegramFolderKind.GROUP -> "Group"
     TelegramFolderKind.SAVED -> "Saved Messages"
   }
   val flags = ArrayList<String>()
+  if (isPinned) flags.add("Pinned")
   if (folder.isArchived) flags.add("Archived")
   if (folder.isMuted) flags.add("Muted")
   return if (flags.isEmpty()) kind else "$kind  •  ${flags.joinToString("  •  ")}"
 }
 
+/**
+ * Long-press Pin/Unpin menu for a folder. The pin is app-local only; it
+ * never changes the Telegram account's pinned chats.
+ */
 @Composable
-private fun TelegramFolderRow(folder: TelegramFolder, onClick: () -> Unit) {
-  Surface(
-    shape = RoundedCornerShape(2.dp),
-    color = telegramSheetColor(),
-    modifier = Modifier
-      .fillMaxWidth()
-      .clickable { onClick() },
-  ) {
+private fun TelegramFolderPinMenu(
+  expanded: Boolean,
+  isLocallyPinned: Boolean,
+  onDismiss: () -> Unit,
+  onTogglePin: () -> Unit,
+) {
+  DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    DropdownMenuItem(
+      text = { Text(if (isLocallyPinned) "Unpin" else "Pin to top") },
+      leadingIcon = {
+        Icon(Icons.Filled.PushPin, contentDescription = null)
+      },
+      onClick = {
+        onDismiss()
+        onTogglePin()
+      },
+    )
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TelegramFolderRow(
+  folder: TelegramFolder,
+  isPinned: Boolean,
+  isLocallyPinned: Boolean,
+  onTogglePin: () -> Unit,
+  onClick: () -> Unit,
+) {
+  var menuExpanded by remember { mutableStateOf(false) }
+  Box {
+    Surface(
+      shape = RoundedCornerShape(2.dp),
+      color = telegramSheetColor(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .combinedClickable(
+          onClick = onClick,
+          onLongClick = { menuExpanded = true },
+        ),
+    ) {
     Row(
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -1118,38 +1191,80 @@ private fun TelegramFolderRow(folder: TelegramFolder, onClick: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-          text = telegramFolderKindLabel(folder),
+          text = telegramFolderKindLabel(folder, isPinned),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
       Icon(
-        imageVector = Icons.Filled.Folder,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Filled.Folder,
+        contentDescription = if (isPinned) "Pinned" else null,
+        tint = if (isPinned) {
+          MaterialTheme.colorScheme.primary
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier.size(20.dp),
       )
     }
+    }
+    TelegramFolderPinMenu(
+      expanded = menuExpanded,
+      isLocallyPinned = isLocallyPinned,
+      onDismiss = { menuExpanded = false },
+      onTogglePin = onTogglePin,
+    )
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TelegramFolderGridCard(folder: TelegramFolder, onClick: () -> Unit) {
-  Surface(
-    shape = RoundedCornerShape(2.dp),
-    color = telegramSheetColor(),
-    modifier = Modifier
-      .fillMaxWidth()
-      .clickable { onClick() },
-  ) {
+private fun TelegramFolderGridCard(
+  folder: TelegramFolder,
+  isPinned: Boolean,
+  isLocallyPinned: Boolean,
+  onTogglePin: () -> Unit,
+  onClick: () -> Unit,
+) {
+  var menuExpanded by remember { mutableStateOf(false) }
+  Box {
+    Surface(
+      shape = RoundedCornerShape(2.dp),
+      color = telegramSheetColor(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .combinedClickable(
+          onClick = onClick,
+          onLongClick = { menuExpanded = true },
+        ),
+    ) {
     Column {
-      TelegramThumbnail(
-        fileId = folder.photoFileId,
-        minithumbnail = folder.minithumbnail,
-        modifier = Modifier
-          .fillMaxWidth()
-          .aspectRatio(1f)
-          .clip(RoundedCornerShape(14.dp)),
-      )
+      Box {
+        TelegramThumbnail(
+          fileId = folder.photoFileId,
+          minithumbnail = folder.minithumbnail,
+          modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(14.dp)),
+        )
+        if (isPinned) {
+          Icon(
+            imageVector = Icons.Filled.PushPin,
+            contentDescription = "Pinned",
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier
+              .align(Alignment.TopEnd)
+              .padding(6.dp)
+              .size(22.dp)
+              .background(
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                RoundedCornerShape(50),
+              )
+              .padding(4.dp),
+          )
+        }
+      }
       Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
         Text(
           text = folder.title,
@@ -1159,7 +1274,7 @@ private fun TelegramFolderGridCard(folder: TelegramFolder, onClick: () -> Unit) 
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-          text = telegramFolderKindLabel(folder),
+          text = telegramFolderKindLabel(folder, isPinned),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
@@ -1167,6 +1282,13 @@ private fun TelegramFolderGridCard(folder: TelegramFolder, onClick: () -> Unit) 
         )
       }
     }
+    }
+    TelegramFolderPinMenu(
+      expanded = menuExpanded,
+      isLocallyPinned = isLocallyPinned,
+      onDismiss = { menuExpanded = false },
+      onTogglePin = onTogglePin,
+    )
   }
 }
 

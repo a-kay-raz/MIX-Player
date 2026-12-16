@@ -187,6 +187,9 @@ class BrowserPreferences(
   val telegramShowAudioFiles = preferenceStore.getBoolean("telegram_show_audio_files", false)
   val telegramShowArchivedChats = preferenceStore.getBoolean("telegram_show_archived_chats", false)
   val telegramShowMutedChats = preferenceStore.getBoolean("telegram_show_muted_chats", true)
+  // App-local pinned Telegram folders (chat ids as strings). Local only:
+  // pinning here never changes the Telegram account's pinned chats.
+  val telegramPinnedChatIds = preferenceStore.getStringSet("telegram_pinned_chat_ids", emptySet())
 
   // Media visibility preferences
   val showAudioFiles = preferenceStore.getBoolean("show_audio_files", false)
