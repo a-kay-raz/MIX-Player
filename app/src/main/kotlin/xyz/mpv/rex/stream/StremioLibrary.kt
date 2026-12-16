@@ -153,14 +153,19 @@ fun orderSubtitles(
 object StreamLibraryStore {
   private const val PREFS = "stream_stremio"
   private const val KEY_CONTINUE = "continue_watching_json"
+  private const val KEY_REMOVED_CONTINUE = "continue_watching_removed"
   private const val KEY_LIBRARY = "library_json"
   private const val KEY_WATCHED = "watched_keys"
   private const val KEY_HIDDEN_CATALOGS = "hidden_catalogs"
   private const val KEY_SUBTITLE_LANG = "subtitle_language"
-  private const val MAX_CONTINUE = 30
+  private const val MAX_CONTINUE = 100
 
   private val _continueWatching = MutableStateFlow<List<ContinueWatchingItem>>(emptyList())
   val continueWatching: StateFlow<List<ContinueWatchingItem>> = _continueWatching
+
+  /** Keys the user removed from Continue Watching; history backfill must
+   *  not resurrect them. Playing the title again clears its key. */
+  private var removedContinueKeys: Set<String> = emptySet()
 
   private val _library = MutableStateFlow<List<StremioMetaPreview>>(emptyList())
   val library: StateFlow<List<StremioMetaPreview>> = _library
@@ -192,6 +197,8 @@ object StreamLibraryStore {
       _hiddenCatalogs.value =
         prefs.getStringSet(KEY_HIDDEN_CATALOGS, emptySet())?.toSet() ?: emptySet()
       _continueWatching.value = parseContinue(prefs.getString(KEY_CONTINUE, null))
+      removedContinueKeys =
+        prefs.getStringSet(KEY_REMOVED_CONTINUE, emptySet())?.toSet() ?: emptySet()
       _library.value = parseLibrary(prefs.getString(KEY_LIBRARY, null))
       loaded = true
     }
@@ -204,6 +211,10 @@ object StreamLibraryStore {
 
   fun recordPlayed(context: Context, item: ContinueWatchingItem) {
     ensureLoaded(context)
+    if (item.key in removedContinueKeys) {
+      removedContinueKeys = removedContinueKeys - item.key
+      prefs(context).edit().putStringSet(KEY_REMOVED_CONTINUE, removedContinueKeys).apply()
+    }
     _continueWatching.value = (listOf(item) +
       _continueWatching.value.filterNot { it.key == item.key })
       .sortedByDescending { it.updatedAt }
@@ -212,7 +223,28 @@ object StreamLibraryStore {
   }
 
   fun removeContinue(context: Context, item: ContinueWatchingItem) {
+    ensureLoaded(context)
     _continueWatching.value = _continueWatching.value.filterNot { it.key == item.key }
+    removedContinueKeys = removedContinueKeys + item.key
+    prefs(context).edit().putStringSet(KEY_REMOVED_CONTINUE, removedContinueKeys).apply()
+    persistContinue(context)
+  }
+
+  /**
+   * Adds played titles recovered from history (e.g. played before Continue
+   * Watching existed, or removed when finished by older builds) without
+   * duplicating existing entries or resurrecting user-removed ones.
+   */
+  fun backfillContinue(context: Context, items: List<ContinueWatchingItem>) {
+    ensureLoaded(context)
+    val existing = _continueWatching.value.map { it.key }.toSet()
+    val fresh = items
+      .filterNot { it.key in existing || it.key in removedContinueKeys }
+      .distinctBy { it.key }
+    if (fresh.isEmpty()) return
+    _continueWatching.value = (_continueWatching.value + fresh)
+      .sortedByDescending { it.updatedAt }
+      .take(MAX_CONTINUE)
     persistContinue(context)
   }
 

@@ -95,6 +95,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
+import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
 import xyz.mpv.rex.ui.browser.LocalNavigationBarHeight
 import xyz.mpv.rex.ui.browser.components.BrowserTopBar
 import xyz.mpv.rex.ui.browser.components.ContentSurfaceContainer
@@ -553,19 +554,67 @@ private fun StreamHome(
   val progressByIdentity = remember(playbackStates) {
     playbackStates.associateBy { it.mediaTitle }
   }
-  // Finished titles leave Continue Watching and get a watched mark.
+  val watchedKeys by StreamLibraryStore.watched.collectAsState()
+  // Everything played in StreaM belongs in Continue Watching: recover
+  // titles that only exist in history (played before this row existed,
+  // or auto-removed when finished by older builds) from their saved
+  // poster/title/playback identity.
+  val recentlyPlayedRepository = koinInject<RecentlyPlayedRepository>()
+  val historyEntries by recentlyPlayedRepository.observeRecentlyPlayed(100)
+    .collectAsState(initial = emptyList())
+  LaunchedEffect(historyEntries) {
+    val recovered = historyEntries.mapNotNull { entry ->
+      val key = entry.playbackKey ?: return@mapNotNull null
+      if (!key.startsWith("stream_")) return@mapNotNull null
+      val rest = key.removePrefix("stream_")
+      val type = rest.substringBefore('_')
+      val videoId = rest.substringAfter('_', "")
+      if (type.isBlank() || videoId.isBlank()) return@mapNotNull null
+      // Episode ids look like tt1234567:1:2; the series id drops the
+      // season/episode tail. Movie ids are used as-is.
+      val parts = videoId.split(':')
+      val metaId = if (parts.size >= 3 &&
+        parts[parts.size - 1].toIntOrNull() != null &&
+        parts[parts.size - 2].toIntOrNull() != null
+      ) {
+        parts.dropLast(2).joinToString(":")
+      } else {
+        videoId
+      }
+      ContinueWatchingItem(
+        metaId = metaId,
+        type = type,
+        videoId = videoId,
+        title = entry.videoTitle?.takeIf { it.isNotBlank() } ?: entry.fileName,
+        episodeLabel = entry.videoTitle?.takeIf { type == "series" && it.isNotBlank() },
+        poster = entry.posterUrl,
+        background = entry.posterUrl,
+        streamUrl = entry.filePath.takeIf {
+          it.startsWith("http://") || it.startsWith("https://")
+        },
+        streamName = null,
+        addonBaseUrl = "",
+        addonName = "",
+        updatedAt = entry.timestamp,
+      )
+    }
+    if (recovered.isNotEmpty()) {
+      StreamLibraryStore.backfillContinue(context, recovered)
+    }
+  }
+  // Finished titles stay in Continue Watching with a Watched mark;
+  // only the user's long-press Remove takes them out.
   LaunchedEffect(continueItems, progressByIdentity) {
     continueItems.forEach { item ->
       val state = progressByIdentity[item.identity] ?: return@forEach
       val total = state.lastPosition + state.timeRemaining
       val finished = state.hasBeenWatched && state.timeRemaining <= 0 ||
         (total > 0 && state.lastPosition.toFloat() / total >= 0.9f && state.timeRemaining <= 60)
-      if (finished) {
+      if (finished && !StreamLibraryStore.isWatched(item.type, item.videoId)) {
         StreamLibraryStore.setWatched(context, item.type, item.videoId, true)
         if (item.type != "series") {
           StreamLibraryStore.setWatched(context, item.type, item.metaId, true)
         }
-        StreamLibraryStore.removeContinue(context, item)
       }
     }
   }
@@ -690,10 +739,15 @@ private fun StreamHome(
               } else {
                 0f
               }
+              val finished = (state != null && state.hasBeenWatched &&
+                state.timeRemaining <= 0) ||
+                (total > 0 && progress >= 0.9f && (state?.timeRemaining ?: 0) <= 60) ||
+                StreamLibraryStore.watchedKey(item.type, item.videoId) in watchedKeys
               ContinueCard(
                 item = item,
-                progress = progress,
-                remainingSeconds = state?.timeRemaining ?: 0,
+                progress = if (finished) 1f else progress,
+                remainingSeconds = if (finished) 0 else state?.timeRemaining ?: 0,
+                watched = finished,
                 onClick = {
                   val url = item.streamUrl
                   if (url.isNullOrBlank()) {
@@ -793,6 +847,7 @@ private fun ContinueCard(
   item: ContinueWatchingItem,
   progress: Float,
   remainingSeconds: Int,
+  watched: Boolean = false,
   onClick: () -> Unit,
   onRemove: () -> Unit,
   onOpenStreams: () -> Unit,
@@ -828,6 +883,24 @@ private fun ContinueCard(
           modifier = Modifier.size(22.dp),
         )
       }
+      if (watched) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(6.dp)
+            .size(24.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            Icons.Filled.Check,
+            contentDescription = "Watched",
+            tint = Color.White,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
       if (progress > 0f) {
         LinearProgressIndicator(
           progress = { progress.coerceIn(0f, 1f) },
@@ -846,7 +919,14 @@ private fun ContinueCard(
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
     )
-    if (remainingSeconds > 0) {
+    if (watched) {
+      Text(
+        text = "Watched",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.outline,
+        maxLines = 1,
+      )
+    } else if (remainingSeconds > 0) {
       Text(
         text = "${formatRemaining(remainingSeconds)} left",
         style = MaterialTheme.typography.bodySmall,
