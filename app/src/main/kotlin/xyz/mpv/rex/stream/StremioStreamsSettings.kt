@@ -72,6 +72,8 @@ internal fun StreamStreams(
   id: String,
   title: String,
   addons: List<StremioAddon>,
+  preview: StremioMetaPreview? = null,
+  episodeLabel: String? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -211,7 +213,7 @@ internal fun StreamStreams(
                         starting = true
                         scope.launch {
                           try {
-                            playStream(context, stream, type, id, title, addons)
+                            playStream(context, stream, type, id, title, addons, preview, episodeLabel)
                           } finally {
                             starting = false
                           }
@@ -327,13 +329,15 @@ internal fun openExternal(context: Context, url: String) {
  * player through its existing "subs" intent extra; stream request headers
  * (behaviorHints.proxyHeaders) go through the "headers" extra.
  */
-private suspend fun playStream(
+internal suspend fun playStream(
   context: Context,
   stream: StremioStream,
   type: String,
   id: String,
   title: String,
   addons: List<StremioAddon>,
+  preview: StremioMetaPreview? = null,
+  episodeLabel: String? = null,
 ) {
   val url = stream.url ?: return
   val subtitleAddons = addons.filter { it.manifest.hasResource("subtitles", type, id) }
@@ -347,12 +351,28 @@ private suspend fun playStream(
     } ?: emptyList()
   }
 
+  StreamLibraryStore.ensureLoaded(context)
+  val orderedSubtitles = orderSubtitles(subtitles, StreamLibraryStore.subtitleLanguage.value)
+  if (preview != null) {
+    StreamLibraryStore.recordPlayed(
+      context,
+      preview.toContinueItem(
+        videoId = id,
+        title = title,
+        episodeLabel = episodeLabel,
+        streamUrl = url,
+        streamName = stream.displayName,
+      ),
+    )
+  }
+
   val uri = Uri.parse(url)
   val intent = Intent(Intent.ACTION_VIEW, uri)
   intent.setClass(context, PlayerActivity::class.java)
   intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
   intent.putExtra("internal_launch", true)
   intent.putExtra("launch_source", "stream")
+  intent.putExtra("stream_identity", streamIdentity(type, id))
   intent.putExtra("title", title)
   if (stream.requestHeaders.isNotEmpty()) {
     val flattened = stream.requestHeaders.entries
@@ -360,8 +380,8 @@ private suspend fun playStream(
       .toTypedArray()
     intent.putExtra("headers", flattened)
   }
-  if (subtitles.isNotEmpty()) {
-    val subUris = subtitles.map { Uri.parse(it.url) }.distinct().toTypedArray()
+  if (orderedSubtitles.isNotEmpty()) {
+    val subUris = orderedSubtitles.map { Uri.parse(it.url) }.distinct().toTypedArray()
     intent.putExtra("subs", subUris)
   }
   intent.setDataAndType(uri, "video/*")

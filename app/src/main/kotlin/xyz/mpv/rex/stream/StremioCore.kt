@@ -43,11 +43,19 @@ data class StremioCatalogDef(
   val name: String,
   val extraNames: List<String>,
   val requiredExtraNames: List<String>,
+  val genreOptions: List<String> = emptyList(),
 ) {
   val supportsSearch: Boolean get() = "search" in extraNames
   val supportsSkip: Boolean get() = "skip" in extraNames
-  /** Catalogs that need a required extra (genre/search/...) cannot be browsed as-is. */
-  val isBrowsable: Boolean get() = requiredExtraNames.isEmpty()
+  val supportsGenre: Boolean get() = genreOptions.isNotEmpty()
+  /**
+   * Catalogs that need a required extra cannot be browsed as-is, except a
+   * required genre with known options: those browse with the first genre
+   * and offer genre chips on the catalog page.
+   */
+  val isBrowsable: Boolean
+    get() = requiredExtraNames.isEmpty() ||
+      (requiredExtraNames == listOf("genre") && genreOptions.isNotEmpty())
 }
 
 data class StremioResourceDef(
@@ -266,11 +274,13 @@ object StremioClient {
       val catalogId = obj.str("id") ?: return@forEach
       val extraNames = mutableListOf<String>()
       val required = mutableListOf<String>()
+      var genreOptions = emptyList<String>()
       (obj["extra"] as? JsonArray)?.forEach { extraEl ->
         val extraObj = extraEl as? JsonObject ?: return@forEach
         val extraName = extraObj.str("name") ?: return@forEach
         extraNames.add(extraName)
         if (extraObj.bool("isRequired") == true) required.add(extraName)
+        if (extraName == "genre") genreOptions = extraObj.strList("options")
       }
       obj.strList("extraSupported").forEach { if (it !in extraNames) extraNames.add(it) }
       obj.strList("extraRequired").forEach {
@@ -284,6 +294,7 @@ object StremioClient {
           name = obj.str("name") ?: catalogId,
           extraNames = extraNames,
           requiredExtraNames = required,
+          genreOptions = genreOptions,
         )
       )
     }

@@ -532,6 +532,12 @@ class PlayerPlaylistLoader(
       return it
     }
 
+    // StreaM streams: stable per title/episode identity so resume and
+    // Continue Watching survive changing stream URLs.
+    intent.getStringExtra("stream_identity")?.takeIf { it.isNotBlank() }?.let {
+      return it
+    }
+
     // Check if this is a network file played via proxy (SMB/WebDAV/FTP)
     // Use the stable network file path instead of the temporary proxy URL
     val networkFilePath = intent.getStringExtra("network_file_path")
