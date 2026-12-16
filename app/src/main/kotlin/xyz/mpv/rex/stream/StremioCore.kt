@@ -923,8 +923,8 @@ internal fun requestedEpisode(id: String): Pair<Int, Int>? {
 /**
  * Classifies a stream against the requested episode by the S01E02-style
  * markers in its filename/title. Some addons ignore the episode in the
- * request and return links for every episode; those land in OTHER so the
- * UI can hide them by default. Season packs (whole season in one
+ * request and return links for every episode; those land in OTHER and
+ * the UI drops them. Season packs (whole season in one
  * file, or an episode range covering the request) stay visible as PACK.
  * Returns the match plus a short badge label when there is one.
  */
@@ -951,8 +951,7 @@ internal fun episodeMatch(
     return EpisodeMatch.PACK to "Season pack"
   }
   if (singles.isNotEmpty() || ranges.isNotEmpty()) {
-    val other = singles.firstOrNull() ?: ranges.first().let { it.first to it.second }
-    return EpisodeMatch.OTHER to "Other episode S${other.first}E${other.second}"
+    return EpisodeMatch.OTHER to null
   }
   // Season-only marker (S01, Season 1, Complete Season) = season pack.
   val seasonRegex = Regex("""(?i)(?:\bS(\d{1,2})\b|\bseason[\s._-]?(\d{1,2})\b)""")
@@ -962,7 +961,7 @@ internal fun episodeMatch(
       return if (found == season) {
         EpisodeMatch.PACK to "Season pack"
       } else {
-        EpisodeMatch.OTHER to "Other season S$found"
+        EpisodeMatch.OTHER to null
       }
     }
   }
@@ -972,7 +971,7 @@ internal fun episodeMatch(
     return if (found == episode) {
       EpisodeMatch.MATCH to "S${season}E$episode"
     } else {
-      EpisodeMatch.OTHER to "Other episode E$found"
+      EpisodeMatch.OTHER to null
     }
   }
   return EpisodeMatch.UNKNOWN to null
