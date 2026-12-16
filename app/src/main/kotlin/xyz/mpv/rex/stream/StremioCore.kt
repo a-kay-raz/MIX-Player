@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -33,8 +35,9 @@ import okhttp3.Request
  *
  * Addons are plain HTTP services: the user pastes a manifest URL, the app
  * fetches {base}/manifest.json and then talks to the catalog/meta/stream/
- * subtitles resources the manifest declares. No Stremio account, no
- * preinstalled addons.
+ * subtitles resources the manifest declares. No Stremio account. Cinemeta
+ * (the official catalog/meta addon) is built in once; it can be disabled or
+ * removed like any other addon and is never force-added again.
  */
 
 data class StremioCatalogDef(
@@ -674,6 +677,12 @@ object StremioStore {
   private const val PREFS = "stream_stremio"
   private const val KEY_ADDONS = "addons_json"
   private const val KEY_RECENT_SEARCHES = "recent_searches"
+  private const val KEY_CINEMETA_SEEDED = "cinemeta_seeded"
+  const val CINEMETA_BASE_URL = "https://v3-cinemeta.strem.io"
+  const val CINEMETA_ID = "com.linvo.cinemeta"
+
+  fun isBuiltIn(addon: StremioAddon): Boolean =
+    addon.baseUrl == CINEMETA_BASE_URL || addon.manifest.id == CINEMETA_ID
   private const val MAX_RECENT_SEARCHES = 10
 
   private val _addons = MutableStateFlow<List<StremioAddon>>(emptyList())
@@ -717,9 +726,80 @@ object StremioStore {
           _addons.value = emptyList()
         }
       }
+      seedCinemetaOnce(context.applicationContext, prefs)
       loaded = true
     }
   }
+
+  /**
+   * Built-in Cinemeta: seeded once (fresh and existing installs), enabled,
+   * at the top of the list. The flag is set before seeding so removing it
+   * later never brings it back. A user-added Cinemeta is left untouched.
+   * The embedded manifest keeps the entry usable offline; a background
+   * refresh replaces it with the live manifest when the network allows.
+   */
+  private fun seedCinemetaOnce(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+  ) {
+    if (prefs.getBoolean(KEY_CINEMETA_SEEDED, false)) return
+    prefs.edit().putBoolean(KEY_CINEMETA_SEEDED, true).apply()
+    if (_addons.value.any { isBuiltIn(it) }) return
+    val manifest = try {
+      StremioClient.parseManifest(
+        Json.parseToJsonElement(CINEMETA_MANIFEST_JSON).jsonObject
+      )
+    } catch (e: Exception) {
+      null
+    } ?: return
+    _addons.value = listOf(
+      StremioAddon(
+        baseUrl = CINEMETA_BASE_URL,
+        manifest = manifest,
+        manifestJson = CINEMETA_MANIFEST_JSON,
+        enabled = true,
+      )
+    ) + _addons.value
+    persist(context)
+    CoroutineScope(Dispatchers.IO).launch {
+      try {
+        val (liveManifest, liveJson) = StremioClient.fetchManifest(CINEMETA_BASE_URL)
+        synchronized(this@StremioStore) {
+          val current = _addons.value.toMutableList()
+          val index = current.indexOfFirst { it.baseUrl == CINEMETA_BASE_URL }
+          if (index >= 0) {
+            current[index] = current[index].copy(
+              manifest = liveManifest,
+              manifestJson = liveJson,
+            )
+            _addons.value = current
+            persist(context)
+          }
+        }
+      } catch (e: Exception) {
+        // Offline first open: embedded manifest stays, refresh fixes it later.
+      }
+    }
+  }
+
+  private const val CINEMETA_MANIFEST_JSON = """
+    {"id":"com.linvo.cinemeta","version":"3.0.14",
+     "description":"The official addon for movie and series catalogs",
+     "name":"Cinemeta","resources":["catalog","meta","addon_catalog"],
+     "types":["movie","series"],"idPrefixes":["tt"],
+     "catalogs":[
+       {"type":"movie","id":"top","name":"Popular",
+        "extra":[{"name":"genre","options":["Action","Adventure","Animation",
+          "Biography","Comedy","Crime","Documentary","Drama","Family","Fantasy",
+          "History","Horror","Mystery","Romance","Sci-Fi","Sport","Thriller",
+          "War","Western"]},{"name":"search"},{"name":"skip"}]},
+       {"type":"series","id":"top","name":"Popular",
+        "extra":[{"name":"genre","options":["Action","Adventure","Animation",
+          "Biography","Comedy","Crime","Documentary","Drama","Family","Fantasy",
+          "History","Horror","Mystery","Romance","Sci-Fi","Sport","Thriller",
+          "War","Western","Reality-TV","Talk-Show","Game-Show"]},
+          {"name":"search"},{"name":"skip"}]}]}
+    """
 
   private fun persist(context: Context) {
     val array = buildJsonArray {

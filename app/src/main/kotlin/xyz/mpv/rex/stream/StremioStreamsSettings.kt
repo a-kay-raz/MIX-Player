@@ -582,6 +582,9 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
                 overflow = TextOverflow.Ellipsis,
               )
               val summary = buildList {
+                if (StremioStore.isBuiltIn(addon)) {
+                  add("Built-in")
+                }
                 if (addon.manifest.version.isNotBlank()) {
                   add("v${addon.manifest.version}")
                 }
