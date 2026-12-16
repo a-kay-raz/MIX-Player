@@ -156,8 +156,6 @@ data class StremioStream(
 
 data class StremioSubtitle(val id: String, val url: String, val lang: String?)
 
-enum class StreamSortOrder { Default, Quality, Size }
-
 object StremioClient {
   private val http = OkHttpClient.Builder()
     .connectTimeout(10, TimeUnit.SECONDS)
@@ -549,19 +547,15 @@ private fun JsonObject.strList(key: String): List<String> =
   (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
     ?: emptyList()
 
-/** On-device store: addon list (with cached manifests) + stream sort preference. */
+/** On-device store: addon list (with cached manifests) + recent searches. */
 object StremioStore {
   private const val PREFS = "stream_stremio"
   private const val KEY_ADDONS = "addons_json"
-  private const val KEY_SORT = "stream_sort"
   private const val KEY_RECENT_SEARCHES = "recent_searches"
   private const val MAX_RECENT_SEARCHES = 10
 
   private val _addons = MutableStateFlow<List<StremioAddon>>(emptyList())
   val addons: StateFlow<List<StremioAddon>> = _addons
-
-  private val _sortOrder = MutableStateFlow(StreamSortOrder.Default)
-  val sortOrder: StateFlow<StreamSortOrder> = _sortOrder
 
   private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
   val recentSearches: StateFlow<List<String>> = _recentSearches
@@ -574,11 +568,6 @@ object StremioStore {
     synchronized(this) {
       if (loaded) return
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      _sortOrder.value = try {
-        StreamSortOrder.valueOf(prefs.getString(KEY_SORT, null) ?: StreamSortOrder.Default.name)
-      } catch (e: Exception) {
-        StreamSortOrder.Default
-      }
       _recentSearches.value = prefs.getString(KEY_RECENT_SEARCHES, null)
         ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
         ?: emptyList()
@@ -683,31 +672,11 @@ object StremioStore {
       .putString(KEY_RECENT_SEARCHES, _recentSearches.value.joinToString("\n"))
       .apply()
   }
-
-  fun setSortOrder(context: Context, order: StreamSortOrder) {
-    _sortOrder.value = order
-    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .edit()
-      .putString(KEY_SORT, order.name)
-      .apply()
-  }
 }
 
-/** Sorts streams per the user's preference; playable HTTP streams always first. */
-fun sortStreams(streams: List<StremioStream>, order: StreamSortOrder): List<StremioStream> {
-  val playableFirst = streams.sortedByDescending { it.isPlayable }
-  return when (order) {
-    StreamSortOrder.Default -> playableFirst
-    StreamSortOrder.Quality -> playableFirst.sortedWith(
-      compareByDescending<StremioStream> { it.isPlayable }
-        .thenByDescending { qualityScore(it) }
-    )
-    StreamSortOrder.Size -> playableFirst.sortedWith(
-      compareByDescending<StremioStream> { it.isPlayable }
-        .thenByDescending { sizeBytes(it) }
-    )
-  }
-}
+/** Streams stay in addon order; playable HTTP streams always first. */
+fun sortStreams(streams: List<StremioStream>): List<StremioStream> =
+  streams.sortedByDescending { it.isPlayable }
 
 internal fun qualityScore(stream: StremioStream): Int {
   val text = "${stream.name ?: ""} ${stream.title ?: ""} ${stream.description ?: ""}"
@@ -720,19 +689,6 @@ internal fun qualityScore(stream: StremioStream): Int {
     text.contains("480") -> 480
     text.contains("360") -> 360
     else -> 0
-  }
-}
-
-private fun sizeBytes(stream: StremioStream): Long {
-  stream.videoSizeBytes?.let { return it }
-  val text = "${stream.title ?: ""} ${stream.description ?: ""}"
-  val match = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB)""", RegexOption.IGNORE_CASE).find(text)
-    ?: return 0L
-  val value = match.groupValues[1].toDoubleOrNull() ?: return 0L
-  return if (match.groupValues[2].equals("GB", true)) {
-    (value * 1024 * 1024 * 1024).toLong()
-  } else {
-    (value * 1024 * 1024).toLong()
   }
 }
 

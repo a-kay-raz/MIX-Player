@@ -39,13 +39,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +74,6 @@ internal fun StreamStreams(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val sortOrder by StremioStore.sortOrder.collectAsState()
   var streams by remember(type, id) { mutableStateOf<List<StremioStream>?>(null) }
   var starting by remember { mutableStateOf(false) }
 
@@ -129,13 +126,12 @@ internal fun StreamStreams(
             (qualityFilter == null || qualityScore(stream) == qualityFilter)
         }
       }
-      // All view groups by addon; the stream order setting applies inside
-      // each group (and to the whole list when one addon is selected).
-      val groups = remember(filtered, sortOrder, addonCounts) {
+      // All view groups by addon, streams in addon order inside each group.
+      val groups = remember(filtered, addonCounts) {
         val byAddon = filtered.groupBy { it.addonName }
         addonCounts.map { it.first }
           .filter { byAddon.containsKey(it) }
-          .map { name -> name to sortStreams(byAddon.getValue(name), sortOrder) }
+          .map { name -> name to sortStreams(byAddon.getValue(name)) }
       }
 
       Column(modifier = Modifier.fillMaxSize()) {
@@ -380,7 +376,6 @@ private suspend fun playStream(
 internal fun StreamSettings(addons: List<StremioAddon>) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val sortOrder by StremioStore.sortOrder.collectAsState()
 
   var urlInput by remember { mutableStateOf("") }
   var adding by remember { mutableStateOf(false) }
@@ -621,50 +616,6 @@ internal fun StreamSettings(addons: List<StremioAddon>) {
                 tint = MaterialTheme.colorScheme.error,
               )
             }
-          }
-        }
-      }
-    }
-
-    item(key = "sort-header") {
-      StreamSectionHeader(title = "Stream order")
-    }
-    items(StreamSortOrder.entries, key = { it.name }) { order ->
-      Surface(
-        shape = RoundedCornerShape(2.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable { StremioStore.setSortOrder(context, order) },
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          RadioButton(
-            selected = sortOrder == order,
-            onClick = { StremioStore.setSortOrder(context, order) },
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Column {
-            Text(
-              text = when (order) {
-                StreamSortOrder.Default -> "Addon order"
-                StreamSortOrder.Quality -> "Highest quality first"
-                StreamSortOrder.Size -> "Largest size first"
-              },
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.Medium,
-            )
-            Text(
-              text = when (order) {
-                StreamSortOrder.Default -> "Streams in the order your addons return them"
-                StreamSortOrder.Quality -> "2160p, 1080p, 720p and so on, from stream titles"
-                StreamSortOrder.Size -> "By file size when the addon reports it"
-              },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.outline,
-            )
           }
         }
       }
