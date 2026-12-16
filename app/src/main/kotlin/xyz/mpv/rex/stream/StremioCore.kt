@@ -319,7 +319,7 @@ object StremioClient {
         val extraName = extraObj.str("name") ?: return@forEach
         extraNames.add(extraName)
         if (extraObj.bool("isRequired") == true) required.add(extraName)
-        if (extraName == "genre") genreOptions = extraObj.strList("options")
+        if (extraName == "genre") genreOptions = extraObj.strList("options").distinct()
       }
       obj.strList("extraSupported").forEach { if (it !in extraNames) extraNames.add(it) }
       obj.strList("extraRequired").forEach {
@@ -349,7 +349,9 @@ object StremioClient {
       logo = root.str("logo"),
       types = types,
       resources = resources,
-      catalogs = catalogs,
+      // A manifest listing the same catalog twice would duplicate home
+      // rows and their lazy keys.
+      catalogs = catalogs.distinctBy { "${it.type}|${it.id}" },
       configurationRequired = behaviorHints?.bool("configurationRequired") == true,
       // behaviorHints.configurable, or a declared config form in the manifest.
       configurable = behaviorHints?.bool("configurable") == true ||
@@ -382,9 +384,12 @@ object StremioClient {
       throw e
     }
     val metas = (root["metas"] as? JsonArray) ?: return emptyList()
+    // Addons sometimes return the same title twice in one catalog; a
+    // duplicate type+id crashes the lazy row/grid (duplicate key), and a
+    // second identical card has no meaning anyway.
     val items = metas.mapNotNull { element ->
       (element as? JsonObject)?.let { parseMetaPreview(it, addon) }
-    }
+    }.distinctBy { "${it.type}|${it.id}" }
     catalogCache[url] = items
     return items
   }
@@ -447,7 +452,8 @@ object StremioClient {
       runtime = metaObj.str("runtime") ?: metaObj.int("runtime")?.let { "$it min" },
       cast = parseCast(metaObj),
       director = parseNames(metaObj, "director"),
-      videos = videos,
+      // Duplicate episode ids from a sloppy addon crash the episode list.
+      videos = videos.distinctBy { it.id },
       writer = parseNames(metaObj, "writer"),
       country = metaObj.str("country")
         ?: metaObj.strList("productionCountries").joinToString(", ").takeIf { it.isNotBlank() },
@@ -757,6 +763,7 @@ object StremioStore {
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       _recentSearches.value = prefs.getString(KEY_RECENT_SEARCHES, null)
         ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
+        ?.distinctBy { it.lowercase() }
         ?: emptyList()
       _addonStatus.value = prefs.getString(KEY_ADDON_STATUS, null)
         ?.lines()?.mapNotNull { line ->
@@ -783,7 +790,7 @@ object StremioStore {
               manifestJson = manifestJson,
               enabled = obj.bool("enabled") ?: true,
             )
-          }
+          }.distinctBy { it.baseUrl }
         } catch (e: Exception) {
           _addons.value = emptyList()
         }

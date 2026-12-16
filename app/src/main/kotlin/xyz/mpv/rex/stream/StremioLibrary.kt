@@ -291,7 +291,7 @@ object StreamLibraryStore {
           addonName = obj.text("addonName") ?: "",
           updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0L,
         )
-      }.sortedByDescending { it.updatedAt }
+      }.distinctBy { it.key }.sortedByDescending { it.updatedAt }
     } catch (e: Exception) {
       emptyList()
     }
@@ -364,7 +364,7 @@ object StreamLibraryStore {
           addonBaseUrl = obj.text("addonBaseUrl") ?: "",
           addonName = obj.text("addonName") ?: "",
         )
-      }
+      }.distinctBy { "${it.type}|${it.id}" }
     } catch (e: Exception) {
       emptyList()
     }
