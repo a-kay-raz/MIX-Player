@@ -27,7 +27,12 @@ object StartupGuard {
   var safeMode: Boolean = false
     private set
 
+  @Volatile
+  private var started = false
+
   fun onAppStart(context: Context) {
+    if (started) return
+    started = true
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val now = System.currentTimeMillis()
     val last = prefs.getLong(KEY_LAST_START, 0L)
@@ -40,12 +45,18 @@ object StartupGuard {
     if (safeMode) {
       Log.w(TAG, "Repeated rapid starts ($rapid): safe mode for this launch")
     }
+    // commit(), never apply(): a process dying ~140 ms after start
+    // (the build 17/18 restart loop) loses apply()'s async disk write,
+    // so the counter never reached the limit and safe mode took
+    // dozens of starts to trigger. The count is also NOT reset when
+    // safe mode engages: if the safe launch crashes too, the next
+    // launch must stay in safe mode. Only surviving clears it.
     prefs.edit()
       .putLong(KEY_LAST_START, now)
-      .putInt(KEY_RAPID_COUNT, if (safeMode) 0 else rapid)
-      .apply()
+      .putInt(KEY_RAPID_COUNT, rapid)
+      .commit()
     Handler(Looper.getMainLooper()).postDelayed({
-      prefs.edit().putInt(KEY_RAPID_COUNT, 0).apply()
+      prefs.edit().putInt(KEY_RAPID_COUNT, 0).commit()
     }, SURVIVE_MS)
   }
 }
