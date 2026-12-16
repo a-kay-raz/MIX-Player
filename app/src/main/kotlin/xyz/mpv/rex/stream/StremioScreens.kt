@@ -631,12 +631,16 @@ private fun StreamHome(
       }
     }
   }
-  val catalogPairs = remember(enabledAddons, hiddenCatalogs) {
-    enabledAddons.flatMap { addon ->
+  val catalogOrder by StreamLibraryStore.catalogOrder.collectAsState()
+  val catalogPairs = remember(enabledAddons, hiddenCatalogs, catalogOrder) {
+    val pairs = enabledAddons.flatMap { addon ->
       addon.manifest.catalogs
         .filter { it.isBrowsable }
         .filterNot { StreamLibraryStore.catalogKey(addon.baseUrl, it) in hiddenCatalogs }
         .map { addon to it }
+    }
+    StreamLibraryStore.sortByCatalogOrder(pairs, catalogOrder) { (addon, catalog) ->
+      StreamLibraryStore.catalogKey(addon.baseUrl, catalog)
     }
   }
   var rows by remember { mutableStateOf<List<CatalogRow>?>(null) }

@@ -689,7 +689,10 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var adding by remember { mutableStateOf(false) }
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
+  var catalogsExpanded by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
+  val catalogOrder by StreamLibraryStore.catalogOrder.collectAsState()
+  val hiddenCatalogs by StreamLibraryStore.hiddenCatalogs.collectAsState()
   fun addAddon() {
     val baseUrl = StremioClient.normalizeBaseUrl(urlInput)
     if (baseUrl == null) {
@@ -1014,67 +1017,130 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
       }
     }
 
-    item(key = "catalogs-header") {
-      StreamSectionHeader(title = "Catalog rows")
+    // All catalogs grouped under one option: tap to expand the list,
+    // switch rows on/off and move them up/down. Order and switches are
+    // persisted and drive the StreaM home rows.
+    val catalogEntries = StreamLibraryStore.sortByCatalogOrder(
+      addons.filter { it.enabled }.flatMap { addon ->
+        addon.manifest.catalogs.filter { it.isBrowsable }.map { addon to it }
+      },
+      catalogOrder,
+    ) { (addon, catalog) -> StreamLibraryStore.catalogKey(addon.baseUrl, catalog) }
+    val catalogKeys = catalogEntries.map { (addon, catalog) ->
+      StreamLibraryStore.catalogKey(addon.baseUrl, catalog)
     }
-    item(key = "catalogs-hint") {
-      Text(
-        text = "Choose which catalog rows appear on the StreaM home screen.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.outline,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-      )
-    }
-    val catalogEntries = addons.filter { it.enabled }.flatMap { addon ->
-      addon.manifest.catalogs.filter { it.isBrowsable }.map { addon to it }
-    }
-    if (catalogEntries.isEmpty()) {
-      item(key = "catalogs-empty") {
-        Text(
-          text = "No catalogs from enabled addons.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.outline,
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-        )
-      }
-    }
-    items(
-      catalogEntries,
-      key = { (addon, catalog) -> StreamLibraryStore.catalogKey(addon.baseUrl, catalog) },
-    ) { (addon, catalog) ->
-      val hiddenCatalogs by StreamLibraryStore.hiddenCatalogs.collectAsState()
-      val hidden = StreamLibraryStore.catalogKey(addon.baseUrl, catalog) in hiddenCatalogs
+    item(key = "catalogs-option") {
+      val shownCount = catalogKeys.count { it !in hiddenCatalogs }
       Surface(
         shape = RoundedCornerShape(2.dp),
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .clickable { catalogsExpanded = !catalogsExpanded },
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = catalog.name,
+              text = "Catalogs",
               style = MaterialTheme.typography.bodyMedium,
               fontWeight = FontWeight.Medium,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
             )
             Text(
-              text = "${addon.manifest.name}  •  ${catalog.type}",
+              text = if (catalogEntries.isEmpty()) {
+                "No catalogs from enabled addons"
+              } else {
+                "${catalogEntries.size} catalogs  \u2022  $shownCount shown on home"
+              },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.outline,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
             )
           }
-          Switch(
-            checked = !hidden,
-            onCheckedChange = { show ->
-              StreamLibraryStore.setCatalogHidden(context, addon.baseUrl, catalog, !show)
+          Icon(
+            if (catalogsExpanded) {
+              Icons.Filled.KeyboardArrowUp
+            } else {
+              Icons.Filled.KeyboardArrowDown
             },
+            contentDescription = if (catalogsExpanded) "Collapse catalogs" else "Expand catalogs",
           )
+        }
+      }
+    }
+    if (catalogsExpanded) {
+      item(key = "catalogs-hint") {
+        Text(
+          text = "Choose which catalog rows appear on the StreaM home " +
+            "screen and move them up or down to reorder.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.outline,
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+      }
+      if (catalogEntries.isEmpty()) {
+        item(key = "catalogs-empty") {
+          Text(
+            text = "No catalogs from enabled addons.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+          )
+        }
+      }
+      itemsIndexed(
+        catalogEntries,
+        key = { _, (addon, catalog) ->
+          StreamLibraryStore.catalogKey(addon.baseUrl, catalog)
+        },
+      ) { index, (addon, catalog) ->
+        val key = StreamLibraryStore.catalogKey(addon.baseUrl, catalog)
+        val hidden = key in hiddenCatalogs
+        Surface(
+          shape = RoundedCornerShape(2.dp),
+          color = MaterialTheme.colorScheme.surface,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = catalog.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "${addon.manifest.name}  \u2022  ${catalog.type}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            IconButton(
+              onClick = { StreamLibraryStore.moveCatalog(context, catalogKeys, key, -1) },
+              enabled = index > 0,
+            ) {
+              Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
+            }
+            IconButton(
+              onClick = { StreamLibraryStore.moveCatalog(context, catalogKeys, key, 1) },
+              enabled = index < catalogEntries.lastIndex,
+            ) {
+              Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+            }
+            Switch(
+              checked = !hidden,
+              onCheckedChange = { show ->
+                StreamLibraryStore.setCatalogHidden(context, addon.baseUrl, catalog, !show)
+              },
+            )
+          }
         }
       }
     }

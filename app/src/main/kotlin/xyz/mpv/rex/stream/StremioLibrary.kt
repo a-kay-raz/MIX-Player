@@ -275,6 +275,7 @@ object StreamLibraryStore {
   private const val KEY_WATCHED = "watched_keys"
   private const val KEY_MANUAL_UNWATCHED = "manual_unwatched_keys"
   private const val KEY_HIDDEN_CATALOGS = "hidden_catalogs"
+  private const val KEY_CATALOG_ORDER = "catalog_order"
   private const val KEY_SUBTITLE_LANG = "subtitle_language"
   private const val KEY_LAST_USED = "last_used_streams_json"
   private const val MAX_LAST_USED = 300
@@ -307,6 +308,15 @@ object StreamLibraryStore {
 
   private val _hiddenCatalogs = MutableStateFlow<Set<String>>(emptySet())
   val hiddenCatalogs: StateFlow<Set<String>> = _hiddenCatalogs
+
+  /**
+   * User-chosen catalog row order as [catalogKey]s, front first. Catalogs
+   * missing from this list (new addon, manifest change) sort after the
+   * listed ones in their natural addon/manifest order; keys for removed
+   * catalogs are ignored and dropped on the next move.
+   */
+  private val _catalogOrder = MutableStateFlow<List<String>>(emptyList())
+  val catalogOrder: StateFlow<List<String>> = _catalogOrder
 
   private val _subtitleLanguage = MutableStateFlow("")
   val subtitleLanguage: StateFlow<String> = _subtitleLanguage
@@ -352,6 +362,7 @@ object StreamLibraryStore {
       _watched.value = prefsStringSet(prefs, KEY_WATCHED)
       manualUnwatched = prefsStringSet(prefs, KEY_MANUAL_UNWATCHED)
       _hiddenCatalogs.value = prefsStringSet(prefs, KEY_HIDDEN_CATALOGS)
+      _catalogOrder.value = parseCatalogOrder(prefsString(prefs, KEY_CATALOG_ORDER))
       _continueWatching.value = parseContinue(prefsString(prefs, KEY_CONTINUE))
       _lastUsedStreams.value = parseLastUsed(prefsString(prefs, KEY_LAST_USED))
       // Titles played before last-used links were stored separately only
@@ -728,6 +739,53 @@ object StreamLibraryStore {
       _hiddenCatalogs.value = updated
       prefs(context).edit().putStringSet(KEY_HIDDEN_CATALOGS, updated).apply()
     }
+  }
+
+  /**
+   * [entries] in the user's catalog order: listed keys first in stored
+   * order, unlisted ones after in their incoming (addon/manifest) order.
+   * Stable, so equal/unknown keys never shuffle between opens.
+   */
+  fun <T> sortByCatalogOrder(
+    entries: List<T>,
+    order: List<String> = _catalogOrder.value,
+    keyOf: (T) -> String,
+  ): List<T> {
+    if (order.isEmpty()) return entries
+    val rank = HashMap<String, Int>(order.size)
+    order.forEachIndexed { index, key -> rank.putIfAbsent(key, index) }
+    return entries.sortedBy { rank[keyOf(it)] ?: Int.MAX_VALUE }
+  }
+
+  /**
+   * Move [key] one step ([delta] -1 up, +1 down) within [currentKeys],
+   * the catalog keys in current display order, and persist the result.
+   * Persisting the full current list bakes new catalogs in at their
+   * displayed (end) position and drops keys of removed catalogs.
+   */
+  fun moveCatalog(context: Context, currentKeys: List<String>, key: String, delta: Int) {
+    ensureLoaded(context)
+    synchronized(this) {
+      val keys = currentKeys.distinct().toMutableList()
+      val index = keys.indexOf(key)
+      val target = index + delta
+      if (index < 0 || target !in keys.indices) return
+      keys[index] = keys[target].also { keys[target] = keys[index] }
+      _catalogOrder.value = keys
+      val json = buildJsonArray { keys.forEach { add(JsonPrimitive(it)) } }
+      prefs(context).edit().putString(KEY_CATALOG_ORDER, json.toString()).apply()
+    }
+  }
+
+  private fun parseCatalogOrder(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+      (Json.parseToJsonElement(raw) as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        ?.filter { it.isNotBlank() }
+        ?.distinct()
+        ?: emptyList()
+    }.getOrDefault(emptyList())
   }
 
   fun setSubtitleLanguage(context: Context, code: String) {
