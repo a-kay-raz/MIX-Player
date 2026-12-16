@@ -123,6 +123,7 @@ object TelegramManager {
   // Only the newest loadFolders run may clear _foldersLoading; an older
   // run finishing while a newer one is queued must not hide its spinner.
   private val foldersLoadGeneration = AtomicInteger(0)
+  private var foldersReloadJob: Job? = null
 
   // Archived chats are only fetched when the Archived Chats filter is on.
   @Volatile
@@ -468,19 +469,19 @@ object TelegramManager {
         val chat = chatCache[update.chatId]
         if (chat != null) chat.title = update.title
         if (_authState.value == TelegramAuthState.Ready) {
-          scope.launch { loadFolders() }
+          scheduleFoldersReload()
         }
       }
       is TdApi.UpdateChatPhoto -> {
         val chat = chatCache[update.chatId]
         if (chat != null) chat.photo = update.photo
         if (_authState.value == TelegramAuthState.Ready) {
-          scope.launch { loadFolders() }
+          scheduleFoldersReload()
         }
       }
       is TdApi.UpdateChatPosition -> {
         if (_authState.value == TelegramAuthState.Ready) {
-          scope.launch { loadFolders() }
+          scheduleFoldersReload()
         }
       }
       is TdApi.UpdateFile -> {
@@ -756,7 +757,23 @@ object TelegramManager {
 
   fun refreshFolders() {
     if (_authState.value != TelegramAuthState.Ready) return
+    foldersReloadJob?.cancel()
     scope.launch { loadFolders() }
+  }
+
+  /**
+   * Chat position/title/photo updates arrive in bursts (every new message
+   * in any chat moves its position). Reloading the whole folder list per
+   * update kept CPU and network awake in the background; coalesce a burst
+   * into one reload after a short quiet period.
+   */
+  private fun scheduleFoldersReload() {
+    if (_authState.value != TelegramAuthState.Ready) return
+    foldersReloadJob?.cancel()
+    foldersReloadJob = scope.launch {
+      delay(2_000L)
+      loadFolders()
+    }
   }
 
   private suspend fun loadFolders() {
@@ -1970,10 +1987,18 @@ object TelegramManager {
     }
     var attempts = 0
     while (true) {
-      val state = getFileState(item.fileId)
-      val stateLocal = state?.local
-      if (stateLocal != null && stateLocal.isDownloadingCompleted) {
+      // UpdateFile already maintains fileStates; polling TDLib with GetFile
+      // twice a second for up to 30 minutes was pure wakeup waste. Read the
+      // local map and only round-trip every 5s as a safety net.
+      val cached = _fileStates.value[item.fileId]?.local
+      if (cached != null && cached.isDownloadingCompleted) {
         break
+      }
+      if (attempts % 10 == 0) {
+        val stateLocal = getFileState(item.fileId)?.local
+        if (stateLocal != null && stateLocal.isDownloadingCompleted) {
+          break
+        }
       }
       attempts++
       if (attempts > 3600) {
