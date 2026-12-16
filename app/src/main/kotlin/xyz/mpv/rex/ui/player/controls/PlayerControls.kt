@@ -286,6 +286,9 @@ fun PlayerControls(
   // is suppressed so seeking to the beginning always starts playback from the start.
   val EDGE_EPSILON_SECONDS = 2f
   var dragStartValue by remember { mutableStateOf(-1f) }
+  // Telegram streams seek only on drag release (see onValueChange below).
+  var dragIsTelegram by remember { mutableStateOf(false) }
+  var lastDragValue by remember { mutableStateOf(-1f) }
   var isCloseToStart by remember { mutableStateOf(false) }
   var changeCount by remember { mutableStateOf(0) }
   var resetControlsTimestamp by remember { mutableStateOf(0L) }
@@ -1394,6 +1397,9 @@ fun PlayerControls(
               onValueChange = { newValue ->
                 if (dragStartValue == -1f) {
                   dragStartValue = precisePosition
+                  dragIsTelegram = runCatching {
+                    MPVLib.getPropertyString("path")?.contains("/tg/") == true
+                  }.getOrDefault(false)
                   changeCount = 0
                   wasPlayingBeforeSeek = (paused == false)
                   if (wasPlayingBeforeSeek) {
@@ -1421,19 +1427,35 @@ fun PlayerControls(
                     viewModel.playerUpdate.value = PlayerUpdates.None
                   }
                 }
-                viewModel.seekTo(newValue.toInt())
+                lastDragValue = newValue
+                // Telegram: do not seek while dragging. Every intermediate
+                // seek re-aimed the bounded TDLib download window and
+                // restarted the download at a position the user was only
+                // passing through, so the final position's download started
+                // late and seek loading dragged on. One seek on release.
+                if (!dragIsTelegram) {
+                  viewModel.seekTo(newValue.toInt())
+                }
                 viewModel.autoHideControls()
               },
               onValueChangeFinished = {
                 if (isCloseToStart) {
-                  viewModel.seekTo(dragStartValue.toInt())
+                  // Telegram never seeked during the drag, so cancelling
+                  // needs no seek back; other streams already moved.
+                  if (!dragIsTelegram) {
+                    viewModel.seekTo(dragStartValue.toInt())
+                  }
                   viewModel.playerUpdate.value = PlayerUpdates.None
+                } else if (dragIsTelegram && lastDragValue >= 0f) {
+                  viewModel.seekTo(lastDragValue.toInt())
                 }
                 if (wasPlayingBeforeSeek) {
                   runCatching { MPVLib.setPropertyBoolean("pause", false) }
                 }
                 isSeeking = false
                 dragStartValue = -1f
+                dragIsTelegram = false
+                lastDragValue = -1f
                 isCloseToStart = false
                 changeCount = 0
                 wasPlayingBeforeSeek = false

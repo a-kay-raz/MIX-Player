@@ -120,6 +120,9 @@ class TelegramStreamServer private constructor() : NanoHTTPD("127.0.0.1", 0) {
     }
 
     val handle = TelegramManager.acquireStream(item.fileId, start, end, openEnded)
+    // Aim the download window now, in parallel with mpv reading headers,
+    // instead of only when the first body read arrives.
+    TelegramManager.kickStream(handle, size)
     val stream = TelegramRangeInputStream(item, start, end, handle)
     val response = newFixedLengthResponse(status, item.mimeType, stream, length)
     addStreamHeaders(response, item, start, end, size, length, partial)
@@ -207,7 +210,6 @@ private class TelegramRangeInputStream(
 ) : InputStream() {
 
   private var position: Long = start
-  private var firstRead: Boolean = true
   private var lastNotedPosition: Long = start
   private var randomAccessFile: RandomAccessFile? = null
   private var currentPath: String? = null
@@ -224,11 +226,10 @@ private class TelegramRangeInputStream(
     if (length == 0) return 0
     if (position > end) return -1
     val wanted = minOf(length.toLong(), end - position + 1)
-    // First read of a stream (start/seek) waits for only a small chunk so the
-    // demuxer gets bytes and playback can begin as soon as data arrives,
-    // instead of waiting for a full 1 MiB at Telegram download speed.
-    val waitBytes = minOf(wanted, if (firstRead) FIRST_CHUNK_BYTES else WAIT_CHUNK_BYTES)
-    firstRead = false
+    // Wait for only a small chunk, then serve whatever is available: at
+    // the download frontier, holding a read until the whole requested
+    // buffer fills delays bytes the demuxer could already be decoding.
+    val waitBytes = minOf(wanted, WAIT_CHUNK_BYTES)
     if (position - lastNotedPosition >= NOTE_POSITION_STEP_BYTES) {
       lastNotedPosition = position
       TelegramManager.noteStreamPosition(handle, position)
@@ -298,8 +299,7 @@ private class TelegramRangeInputStream(
   }
 
   companion object {
-    private const val WAIT_CHUNK_BYTES = 1024L * 1024L
-    private const val FIRST_CHUNK_BYTES = 64L * 1024L
+    private const val WAIT_CHUNK_BYTES = 64L * 1024L
     private const val NOTE_POSITION_STEP_BYTES = 1L * 1024L * 1024L
     private const val WAIT_TIMEOUT_MS = 60_000L
   }

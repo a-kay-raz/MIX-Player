@@ -54,8 +54,9 @@ object TelegramManager {
   private const val STREAM_EXTEND_THRESHOLD_BYTES = 8L * 1024L * 1024L
   // Kept behind the playhead on a window shift so demuxer back-reads work.
   private const val STREAM_BACK_BUFFER_BYTES = 4L * 1024L * 1024L
-  // Bounded far-away range requests up to this size are metadata probes.
-  private const val PROBE_MAX_BYTES = 4L * 1024L * 1024L
+  // Bounded far-away ranges up to this size are metadata probes; larger
+  // ones stay main streams so a probe fetch never exceeds the window cap.
+  private const val PROBE_MAX_BYTES = 16L * 1024L * 1024L
   // A probe may hold the single TDLib window at most this long before the
   // main stream is allowed to take it back (deadlock escape).
   private const val PROBE_HOLD_TIMEOUT_MS = 4_000L
@@ -123,6 +124,12 @@ object TelegramManager {
   private class StreamSession {
     var mainRefCount: Int = 0
     var probeRefCount: Int = 0
+    var auxRefCount: Int = 0
+    // Bumped when a new main stream starts far from the current main
+    // position (a seek jump). Main handles from an older epoch are stale:
+    // mpv has abandoned that connection, so it must never re-aim the
+    // download window back to the pre-seek position.
+    var mainEpoch: Int = 0
     var mainPosition: Long = 0L
     var windowStart: Long = -1L
     var windowEnd: Long = -1L
@@ -136,6 +143,10 @@ object TelegramManager {
     val isProbe: Boolean,
     val start: Long,
     val end: Long,
+    // Bounded range inside the current window (demuxer back-read): served
+    // from the main window, never re-aims it and is not a new main stream.
+    val isAuxiliary: Boolean = false,
+    val epoch: Int = 0,
   ) {
     @Volatile
     var released: Boolean = false
@@ -1036,27 +1047,85 @@ object TelegramManager {
    */
   fun acquireStream(fileId: Int, start: Long, end: Long, openEnded: Boolean): StreamHandle {
     val session = sessionFor(fileId)
-    val length = end - start + 1
-    val isProbe = synchronized(session) {
+    return synchronized(session) {
       val mainPos = session.mainPosition
       val farFromMain = end < mainPos - STREAM_BACK_BUFFER_BYTES ||
         start > mainPos + STREAM_WINDOW_BYTES
-      val probe = !openEnded && length <= PROBE_MAX_BYTES &&
-        session.mainRefCount > 0 && farFromMain
-      if (probe) {
-        session.probeRefCount++
-      } else {
-        session.mainRefCount++
-        session.mainPosition = start
+      when {
+        // Bounded far-away range (moov/index tail): a probe up to the
+        // window cap. Classifying a large index read as the main stream stole
+        // the window and moved mainPosition to the index, so the real
+        // main stream then fought it for the window after every seek.
+        !openEnded && session.mainRefCount > 0 && farFromMain &&
+          end - start + 1 <= PROBE_MAX_BYTES -> {
+          session.probeRefCount++
+          StreamHandle(fileId, isProbe = true, start, end, epoch = session.mainEpoch)
+        }
+        // Bounded range fully inside the window (demuxer back-read):
+        // auxiliary. It must not become a new main stream or move
+        // mainPosition. One reaching past the window end is not auxiliary:
+        // nothing would download its tail.
+        !openEnded && session.mainRefCount > 0 &&
+          session.windowEnd > 0L && end < session.windowEnd -> {
+          session.auxRefCount++
+          StreamHandle(
+            fileId, isProbe = false, start, end,
+            isAuxiliary = true, epoch = session.mainEpoch,
+          )
+        }
+        else -> {
+          // Open-ended main stream. A start far from the current main
+          // position is a seek jump: bump the epoch so the previous main
+          // connection (which mpv may not have closed yet) goes stale and
+          // can no longer re-aim the window back to the old position --
+          // that ping-pong restarted the TDLib download repeatedly and
+          // was a large part of the seek loading time.
+          if (session.mainRefCount > 0 &&
+            (start < mainPos - STREAM_BACK_BUFFER_BYTES ||
+              start > mainPos + STREAM_WINDOW_BYTES)
+          ) {
+            session.mainEpoch++
+          }
+          session.mainRefCount++
+          session.mainPosition = start
+          StreamHandle(fileId, isProbe = false, start, end, epoch = session.mainEpoch)
+        }
       }
-      probe
     }
-    return StreamHandle(fileId, isProbe, start, end)
+  }
+
+  /** True when [handle] is a main stream abandoned by a later seek jump. */
+  private fun isStaleMain(handle: StreamHandle): Boolean {
+    if (handle.isProbe || handle.isAuxiliary) return false
+    val session = streamSessions[handle.fileId] ?: return false
+    return synchronized(session) { handle.epoch != session.mainEpoch }
+  }
+
+  /**
+   * Starts aiming the download window as soon as the HTTP request arrives,
+   * in parallel with mpv reading the response headers, instead of waiting
+   * for the first body read to trigger it.
+   */
+  fun kickStream(handle: StreamHandle, fileSize: Long) {
+    if (handle.isAuxiliary || isStaleMain(handle)) return
+    scope.launch {
+      if (handle.isProbe) {
+        ensureProbeWindow(handle, fileSize)
+      } else {
+        val session = streamSessions[handle.fileId]
+        val outsideWindow = session == null || synchronized(session) {
+          session.windowStart < 0L || handle.start < session.windowStart ||
+            handle.start >= session.windowEnd
+        }
+        ensureMainWindow(handle.fileId, handle.start, force = outsideWindow, fileSize = fileSize)
+      }
+    }
   }
 
   /** Tracks the main playhead so probe restore/extension aim at the right place. */
   fun noteStreamPosition(handle: StreamHandle, position: Long) {
-    if (handle.isProbe || handle.released) return
+    if (handle.isProbe || handle.isAuxiliary || handle.released) return
+    if (isStaleMain(handle)) return
     val session = streamSessions[handle.fileId] ?: return
     synchronized(session) {
       if (position > session.mainPosition) session.mainPosition = position
@@ -1077,12 +1146,22 @@ object TelegramManager {
     synchronized(session) {
       if (handle.isProbe) {
         session.probeRefCount = maxOf(0, session.probeRefCount - 1)
-        if (session.probeRefCount == 0) session.probeActive = false
-        if (session.mainRefCount > 0) restoreMainAt = session.mainPosition
+        if (session.probeRefCount == 0) {
+          // Only restore when the probe actually borrowed the window;
+          // otherwise this was a needless ensure/GetFile round trip.
+          if (session.probeActive && session.mainRefCount > 0) {
+            restoreMainAt = session.mainPosition
+          }
+          session.probeActive = false
+        }
+      } else if (handle.isAuxiliary) {
+        session.auxRefCount = maxOf(0, session.auxRefCount - 1)
       } else {
         session.mainRefCount = maxOf(0, session.mainRefCount - 1)
       }
-      if (session.mainRefCount == 0 && session.probeRefCount == 0) {
+      if (session.mainRefCount == 0 && session.probeRefCount == 0 &&
+        session.auxRefCount == 0
+      ) {
         restoreMainAt = null
         cancel = true
         session.windowStart = -1L
@@ -1124,7 +1203,8 @@ object TelegramManager {
       )
       delay(PREFETCH_CANCEL_DELAY_MS)
       val stillIdle = synchronized(session) {
-        session.mainRefCount == 0 && session.probeRefCount == 0
+        session.mainRefCount == 0 && session.probeRefCount == 0 &&
+          session.auxRefCount == 0
       }
       if (stillIdle) cancelStreamDownload(item.fileId)
     }
@@ -1139,7 +1219,8 @@ object TelegramManager {
       // this cancel was queued, and it must not lose its download.
       val session = streamSessions[fileId]
       val inUse = session != null && synchronized(session) {
-        session.mainRefCount > 0 || session.probeRefCount > 0
+        session.mainRefCount > 0 || session.probeRefCount > 0 ||
+        session.auxRefCount > 0
       }
       if (inUse || explicitDownloads.contains(fileId)) return@withLock
       try {
@@ -1208,7 +1289,8 @@ object TelegramManager {
       // A queued ensure must not restart the download after the last stream
       // closed and cancelled it (prefetch is the only idle caller).
       val idle = synchronized(session) {
-        session.mainRefCount == 0 && session.probeRefCount == 0
+        session.mainRefCount == 0 && session.probeRefCount == 0 &&
+          session.auxRefCount == 0
       }
       if (idle && !allowIdle) return@withLock _fileStates.value[fileId]
       val file = getFileState(fileId) ?: return@withLock null
@@ -1267,10 +1349,18 @@ object TelegramManager {
       var newEnd = offset + STREAM_WINDOW_BYTES
       if (size > 0L) newEnd = minOf(newEnd, size)
       if (newEnd <= offset) newEnd = offset + 1
-      synchronized(session) {
+      val alreadyIssued = synchronized(session) {
+        val same = session.windowStart == newStart && session.windowEnd == newEnd &&
+          !session.probeActive
         session.windowStart = newStart
         session.windowEnd = newEnd
         session.probeActive = false
+        same
+      }
+      if (alreadyIssued && active && local?.downloadOffset == newStart) {
+        // This exact stretch is already downloading (fallback re-ensure):
+        // re-issuing DownloadFile restarts the TDLib download for nothing.
+        return@withLock file
       }
       startWindowDownload(current, fileId, newStart, newEnd - newStart)
     }
@@ -1327,7 +1417,7 @@ object TelegramManager {
     val fileId = handle.fileId
     val cached = _fileStates.value[fileId]
     if (bytesAvailable(cached, offset, minBytes, fileSize)) {
-      if (!handle.isProbe) {
+      if (!handle.isProbe && !handle.isAuxiliary && !isStaleMain(handle)) {
         // Kick window extension early, before the playhead reaches the end.
         val session = streamSessions[fileId]
         val needsExtend = session != null && synchronized(session) {
@@ -1336,6 +1426,13 @@ object TelegramManager {
         }
         if (needsExtend) ensureMainWindow(fileId, offset, force = false, fileSize = fileSize)
       }
+      return cached
+    }
+
+    if (isStaleMain(handle)) {
+      // Abandoned by a seek jump and the bytes are not already here: fail
+      // this read at once so the old connection closes instead of waiting
+      // (and, via the fallback below, re-aiming the window back here).
       return cached
     }
 
@@ -1349,10 +1446,12 @@ object TelegramManager {
         session.windowStart < 0L || offset < session.windowStart || offset >= session.windowEnd
       }
     }
-    var latest = if (handle.isProbe) {
-      ensureProbeWindow(handle, fileSize)
-    } else {
-      ensureMainWindow(fileId, offset, force = seekOutsideWindow, fileSize = fileSize)
+    var latest = when {
+      handle.isProbe -> ensureProbeWindow(handle, fileSize)
+      // Auxiliary back-read inside the window: the main window download
+      // already covers it, just wait for the frontier to arrive.
+      handle.isAuxiliary -> cached
+      else -> ensureMainWindow(fileId, offset, force = seekOutsideWindow, fileSize = fileSize)
     }
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
@@ -1365,17 +1464,31 @@ object TelegramManager {
         }[fileId]
       }
       if (updated != null) return updated
-      // Fallback: refresh state and re-ensure if the download went inactive
-      // or a probe is still holding the window past its timeout.
+      if (isStaleMain(handle)) return latest
+      // Fallback: refresh state, and re-ensure only when the download is
+      // not already running towards this offset. Re-ensuring every 2 s
+      // while a healthy download was in flight took the file mutex (and a
+      // GetFile round trip) away from a concurrent seek's ensure.
       latest = getFileState(fileId) ?: latest
       val local = latest?.local
       if (local != null && !local.isDownloadingCompleted &&
         !bytesAvailable(latest, offset, minBytes, fileSize)
       ) {
-        latest = if (handle.isProbe) {
-          ensureProbeWindow(handle, fileSize) ?: latest
-        } else {
-          ensureMainWindow(fileId, offset, force = seekOutsideWindow, fileSize = fileSize) ?: latest
+        val session = streamSessions[fileId]
+        val windowCovers = session != null && synchronized(session) {
+          offset >= session.windowStart && offset < session.windowEnd &&
+            !session.probeActive
+        }
+        val downloadRunning = local.isDownloadingActive &&
+          (handle.isProbe || windowCovers)
+        if (!downloadRunning && !handle.isAuxiliary) {
+          latest = if (handle.isProbe) {
+            ensureProbeWindow(handle, fileSize) ?: latest
+          } else {
+            ensureMainWindow(
+              fileId, offset, force = seekOutsideWindow, fileSize = fileSize,
+            ) ?: latest
+          }
         }
       }
     }
