@@ -68,7 +68,10 @@ class App : Application() {
 
     Thread.setDefaultUncaughtExceptionHandler(GlobalExceptionHandler(applicationContext, CrashActivity::class.java))
 
-    FastThumbnails.initialize(this)
+    xyz.mpv.rex.utils.StartupGuard.onAppStart(this)
+    if (!xyz.mpv.rex.utils.StartupGuard.safeMode) {
+      FastThumbnails.initialize(this)
+    }
 
     // Sync MediaInfoActivity status with user preference
     advancedPreferences.syncMediaInfoActivityStatus(this)

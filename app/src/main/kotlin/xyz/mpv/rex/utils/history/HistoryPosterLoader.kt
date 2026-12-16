@@ -44,6 +44,10 @@ object HistoryPosterLoader {
         if (!TelegramManager.hasSavedCredentials(context.applicationContext)) {
           return@runCatching null
         }
+        // Crash-loop safe mode: never cold-start TDLib just for a poster.
+        if (xyz.mpv.rex.utils.StartupGuard.safeMode) {
+          return@runCatching null
+        }
         TelegramManager.ensureStarted(context.applicationContext)
         // Cold TDLib start (e.g. Recents opened first after a crash) can
         // take well over 8s to reach Ready; giving up there left the card
