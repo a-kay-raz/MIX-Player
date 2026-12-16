@@ -809,7 +809,10 @@ class PlayerActivity :
         enableVideoAfterBackground()
         miniPlayerStateManager.clearState()
       }
-      if (isM3uIntent(intent) || isUriM3U(playableUri)) {
+      val launchSource = intent.getStringExtra("launch_source")
+      if ((isM3uIntent(intent) || isUriM3U(playableUri)) &&
+        launchSource != "stream" && launchSource != "telegram"
+      ) {
         val m3uSourceUri = extractUriFromIntent(intent) ?: Uri.parse(playableUri)
         loadM3uPlaylistOrPlayDirectly(m3uSourceUri, playableUri)
       } else {

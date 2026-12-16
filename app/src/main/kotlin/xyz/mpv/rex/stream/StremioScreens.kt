@@ -774,7 +774,7 @@ private fun StreamHome(
                           url = url, ytId = null, externalUrl = null, infoHash = null,
                           name = item.streamName, title = null, description = null,
                           addonName = item.addonName, videoSizeBytes = null,
-                          requestHeaders = emptyMap(),
+                          requestHeaders = item.requestHeaders,
                         ),
                         item.type, item.videoId, item.title,
                         enabledAddons, item.toPreview(), item.episodeLabel,

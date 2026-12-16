@@ -474,6 +474,7 @@ internal suspend fun playStream(
         episodeLabel = episodeLabel,
         streamUrl = url,
         streamName = stream.displayName,
+        requestHeaders = stream.requestHeaders,
       ),
     )
   }
@@ -496,6 +497,12 @@ internal suspend fun playStream(
   if (orderedSubtitles.isNotEmpty()) {
     val subUris = orderedSubtitles.map { Uri.parse(it.url) }.distinct().toTypedArray()
     intent.putExtra("subs", subUris)
+    // When the user picked a subtitle language, enable the best match
+    // explicitly: "auto" subs race the player's track selector and an
+    // embedded track can win over the preferred-language addon sub.
+    if (StreamLibraryStore.subtitleLanguage.value.isNotBlank()) {
+      intent.putExtra("subs.enable", arrayOf(subUris.first()))
+    }
   }
   intent.setDataAndType(uri, "video/*")
   if (context !is Activity) {

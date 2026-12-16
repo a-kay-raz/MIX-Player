@@ -561,7 +561,10 @@ class PlayerIntentHandler(
       val isNetwork = parsedUri != null && HttpUtils.isNetworkStream(parsedUri)
       activity.viewModel.prepareForFileLoad(fastDurationSec, isNetwork = isNetwork)
 
-      if (parsedUri != null && (isM3uIntent(intent) || activity.isUriM3U(parsedUri))) {
+      val launchSource = intent.getStringExtra("launch_source")
+      if (parsedUri != null && (isM3uIntent(intent) || activity.isUriM3U(parsedUri)) &&
+        launchSource != "stream" && launchSource != "telegram"
+      ) {
         val m3uSourceUri = activity.extractUriFromIntent(intent) ?: parsedUri
         activity.loadM3uPlaylistOrPlayDirectly(m3uSourceUri, uriStr)
       } else {

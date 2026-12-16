@@ -41,6 +41,7 @@ data class ContinueWatchingItem(
   val background: String?,
   val streamUrl: String?,
   val streamName: String?,
+  val requestHeaders: Map<String, String> = emptyMap(),
   val addonBaseUrl: String,
   val addonName: String,
   val updatedAt: Long,
@@ -55,6 +56,7 @@ fun StremioMetaPreview.toContinueItem(
   episodeLabel: String?,
   streamUrl: String?,
   streamName: String?,
+  requestHeaders: Map<String, String> = emptyMap(),
 ): ContinueWatchingItem = ContinueWatchingItem(
   metaId = id,
   type = type,
@@ -65,6 +67,7 @@ fun StremioMetaPreview.toContinueItem(
   background = background,
   streamUrl = streamUrl,
   streamName = streamName,
+  requestHeaders = requestHeaders,
   addonBaseUrl = addonBaseUrl,
   addonName = addonName,
   updatedAt = System.currentTimeMillis(),
@@ -262,6 +265,11 @@ object StreamLibraryStore {
             item.background?.let { put("background", it) }
             item.streamUrl?.let { put("streamUrl", it) }
             item.streamName?.let { put("streamName", it) }
+            if (item.requestHeaders.isNotEmpty()) {
+              put("requestHeaders", buildJsonObject {
+                item.requestHeaders.forEach { (k, v) -> put(k, v) }
+              })
+            }
             put("addonBaseUrl", item.addonBaseUrl)
             put("addonName", item.addonName)
             put("updatedAt", item.updatedAt)
@@ -287,6 +295,10 @@ object StreamLibraryStore {
           background = obj.text("background"),
           streamUrl = obj.text("streamUrl"),
           streamName = obj.text("streamName"),
+          requestHeaders = (obj["requestHeaders"] as? JsonObject)
+            ?.entries?.mapNotNull { (k, v) ->
+              (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
+            }?.toMap() ?: emptyMap(),
           addonBaseUrl = obj.text("addonBaseUrl") ?: "",
           addonName = obj.text("addonName") ?: "",
           updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0L,
