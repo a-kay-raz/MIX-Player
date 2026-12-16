@@ -214,6 +214,13 @@ private class TelegramRangeInputStream(
   private var lastNotedPosition: Long = start
   private var randomAccessFile: RandomAccessFile? = null
   private var currentPath: String? = null
+  // Frontier/path from the last waitForBytes result. NanoHTTPD reads in
+  // small chunks, so smooth playback was paying a runBlocking +
+  // waitForBytes round trip per chunk even with megabytes already
+  // downloaded ahead.
+  private var knownAvailableEnd: Long = 0L
+  private var knownPath: String? = null
+  private var knownCompleted: Boolean = false
   private val closedFlag = AtomicBoolean(false)
   private val closed: Boolean get() = closedFlag.get()
 
@@ -236,6 +243,28 @@ private class TelegramRangeInputStream(
       lastNotedPosition = position
       TelegramManager.noteStreamPosition(handle, position)
     }
+    // Fast path: this chunk is already downloaded and the frontier is
+    // far ahead, so no window extension is due either (extension kicks
+    // at 8 MiB of room; frontier <= window end). Read straight from
+    // disk. Near the frontier, fall through to waitForBytes, which
+    // kicks the extension and waits event-driven.
+    val fastPath = knownPath
+    if (fastPath != null && position + wanted <= knownAvailableEnd &&
+      (knownCompleted || knownAvailableEnd - position > EXTEND_ROOM_BYTES)
+    ) {
+      val raf = openFile(fastPath)
+      raf.seek(position)
+      val count = raf.read(buffer, offset, wanted.toInt())
+      if (count > 0) {
+        position += count
+        return count
+      }
+      // Unexpected EOF on supposedly-downloaded bytes: forget the
+      // frontier and let the waiting path re-check real state.
+      knownAvailableEnd = 0L
+      knownPath = null
+      knownCompleted = false
+    }
     val file = runBlocking {
       TelegramManager.waitForBytes(handle, position, waitBytes, WAIT_TIMEOUT_MS, item.sizeBytes)
     }
@@ -254,6 +283,9 @@ private class TelegramRangeInputStream(
       if (local.isDownloadingCompleted) return -1
       throw IOException("Telegram download window timeout at $position")
     }
+    knownAvailableEnd = availableEnd
+    knownPath = path
+    knownCompleted = local.isDownloadingCompleted
     val readable = minOf(wanted, availableEnd - position)
     val raf = openFile(path)
     raf.seek(position)
@@ -303,5 +335,8 @@ private class TelegramRangeInputStream(
     private const val WAIT_CHUNK_BYTES = 64L * 1024L
     private const val NOTE_POSITION_STEP_BYTES = 1L * 1024L * 1024L
     private const val WAIT_TIMEOUT_MS = 60_000L
+    // Matches TelegramManager's extension threshold: beyond this much
+    // downloaded room, no window extension can be due.
+    private const val EXTEND_ROOM_BYTES = 8L * 1024L * 1024L
   }
 }

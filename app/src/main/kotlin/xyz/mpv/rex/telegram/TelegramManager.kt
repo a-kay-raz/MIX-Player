@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
@@ -1924,6 +1925,24 @@ object TelegramManager {
           session.auxRefCount == 0
       }
       if (idle && !allowIdle) return@withLock _fileStates.value[fileId]
+      // Duplicate ensure (kickStream + first read, extension kicks) with
+      // the window already issued and downloading: cached UpdateFile
+      // state is proof enough, skip the GetFile TDLib round trip that
+      // serialized behind the file mutex on every ensure.
+      val cachedFile = _fileStates.value[fileId]
+      val cachedLocal = cachedFile?.local
+      if (cachedFile != null && cachedLocal != null &&
+        (cachedLocal.isDownloadingCompleted ||
+          (cachedLocal.isDownloadingActive && synchronized(session) {
+            session.windowStart >= 0L &&
+              cachedLocal.downloadOffset == session.windowStart &&
+              offset >= session.windowStart &&
+              session.windowEnd - offset > STREAM_EXTEND_THRESHOLD_BYTES &&
+              !session.probeActive
+          }))
+      ) {
+        return@withLock cachedFile
+      }
       val file = getFileState(fileId) ?: return@withLock null
       val local = file.local
       if (local != null && local.isDownloadingCompleted) return@withLock file
@@ -2064,11 +2083,12 @@ object TelegramManager {
             (fileSize <= 0L || session.windowEnd < fileSize)
         }
         if (needsExtend) {
-          val remaining = remainingMs()
-          if (remaining > 0L) {
-            withTimeoutOrNull(remaining) {
-              ensureMainWindow(fileId, offset, force = false, fileSize = fileSize)
-            }
+          // Async: bytes for THIS read are already here, and the extension
+          // has the 8 MiB cushion to land in. Awaiting the GetFile +
+          // DownloadFile round trips here stalled the very read that
+          // triggered the extension, once per window shift.
+          scope.launch {
+            ensureMainWindow(fileId, offset, force = false, fileSize = fileSize)
           }
         }
       }
@@ -2121,20 +2141,37 @@ object TelegramManager {
       if (bytesAvailable(latest, offset, minBytes, fileSize)) return latest
       val remaining = deadline - System.currentTimeMillis()
       if (remaining <= 0L) return latest
-      // Poll the state value (cheap) so a release during the wait exits
-      // within ~100 ms; a flow collect would only wake on file updates.
-      val sliceDeadline = System.currentTimeMillis() + minOf(remaining, 2_000L)
-      var updated: TdApi.File? = null
-      while (System.currentTimeMillis() < sliceDeadline) {
-        if (handle.released) return latest
-        val state = _fileStates.value[fileId]
-        if (bytesAvailable(state, offset, minBytes, fileSize)) {
-          updated = state
-          break
-        }
-        delay(100L)
+      // Event-driven wait: UpdateFile publishes into _fileStates, so wake
+      // the moment the frontier covers this read instead of up to 100 ms
+      // late on a poll (added latency on every seek/start chunk wait,
+      // plus pointless wakeups while buffering). The 500 ms slice cap
+      // keeps a released handle exiting promptly; the 2 s fallback below
+      // still refreshes state in case an update is ever missed.
+      val sliceMs = minOf(remaining, 500L)
+      val updated = withTimeoutOrNull(sliceMs) {
+        _fileStates.first { states ->
+          bytesAvailable(states[fileId], offset, minBytes, fileSize)
+        }[fileId]
       }
       if (updated != null) return updated
+      // Slice expired without the bytes: loop until the 2 s fallback
+      // cadence below is due, without busy-waiting.
+      if (remaining > 500L) {
+        val waitStart = System.currentTimeMillis()
+        while (System.currentTimeMillis() - waitStart < 1_500L) {
+          if (handle.released) return latest
+          val state = _fileStates.value[fileId]
+          if (bytesAvailable(state, offset, minBytes, fileSize)) return state
+          val left = deadline - System.currentTimeMillis()
+          if (left <= 0L) return latest
+          val woken = withTimeoutOrNull(minOf(left, 500L)) {
+            _fileStates.first { states ->
+              bytesAvailable(states[fileId], offset, minBytes, fileSize)
+            }[fileId]
+          }
+          if (woken != null) return woken
+        }
+      }
       if (handle.released) return latest
       if (isStaleMain(handle)) return latest
       // Fallback: refresh state, and re-ensure only when the download is
