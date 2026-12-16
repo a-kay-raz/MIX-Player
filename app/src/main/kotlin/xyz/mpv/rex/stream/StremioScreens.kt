@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,6 +71,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -303,7 +304,22 @@ fun StreamTabContent() {
           }
           if (route !is StreamRoute.Settings) {
             IconButton(onClick = { stack.add(StreamRoute.Settings) }) {
-              Icon(Icons.Filled.Settings, contentDescription = "StreaM settings")
+              // Profile-style avatar instead of a gear: red circle, white S.
+              Box(
+                modifier = Modifier
+                  .semantics { contentDescription = "StreaM settings" }
+                  .size(32.dp)
+                  .clip(androidx.compose.foundation.shape.CircleShape)
+                  .background(Color(0xFFE50914)),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = "S",
+                  color = Color.White,
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
             }
           }
         },
