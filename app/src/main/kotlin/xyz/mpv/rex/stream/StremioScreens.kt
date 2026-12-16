@@ -187,6 +187,52 @@ internal fun PosterImage(
   }
 }
 
+/**
+ * Title name logo for the details header. Shows the meta `logo` image when
+ * the addon provides one; while it loads, or if it is missing/fails, the
+ * title name is shown as large bold text instead.
+ */
+@Composable
+private fun TitleLogo(
+  logoUrl: String?,
+  title: String,
+  modifier: Modifier = Modifier,
+) {
+  val logoState by produceState<Pair<Boolean, android.graphics.Bitmap?>>(
+    false to null,
+    logoUrl,
+  ) {
+    value = if (logoUrl.isNullOrBlank()) {
+      true to null
+    } else {
+      true to StremioClient.loadPoster(logoUrl)
+    }
+  }
+  val (logoLoaded, logoBitmap) = logoState
+  Box(modifier = modifier, contentAlignment = Alignment.CenterStart) {
+    if (logoBitmap != null) {
+      Image(
+        bitmap = logoBitmap.asImageBitmap(),
+        contentDescription = title,
+        contentScale = ContentScale.Fit,
+        alignment = Alignment.CenterStart,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(64.dp),
+      )
+    } else if (logoLoaded) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.headlineMedium,
+        fontWeight = FontWeight.Bold,
+        color = Color.White,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MetaCard(
@@ -1373,33 +1419,37 @@ private fun StreamDetails(
   ) {
     item(key = "header") {
       Column(modifier = Modifier.fillMaxWidth()) {
-        // Some addons set background to the same image as poster; showing
-        // both repeats the artwork. Keep the poster (correct aspect) and
-        // drop the backdrop banner in that case.
-        val sameArtwork = sameImageUrl(shown.background, shown.poster)
-        if (!shown.background.isNullOrBlank() && !sameArtwork) {
+        // Title name logo where the big backdrop banner used to be: the
+        // meta logo image, or the title name as large text when the addon
+        // provides no logo. The small poster block below stays as it was,
+        // so the artwork never shows twice.
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(110.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF141414)),
+          contentAlignment = Alignment.CenterStart,
+        ) {
+          TitleLogo(
+            logoUrl = shown.logo,
+            title = shown.name,
+            modifier = Modifier
+              .fillMaxWidth(0.75f)
+              .padding(start = 16.dp, end = 16.dp),
+          )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
           PosterImage(
-            url = shown.background,
+            url = shown.poster,
             contentDescription = shown.name,
             modifier = Modifier
-              .fillMaxWidth()
-              .aspectRatio(16f / 9f)
+              .width(110.dp)
+              .aspectRatio(2f / 3f)
               .clip(RoundedCornerShape(14.dp)),
           )
-          Spacer(modifier = Modifier.height(12.dp))
-        }
-        Row(modifier = Modifier.fillMaxWidth()) {
-          if (!shown.poster.isNullOrBlank() || shown.background.isNullOrBlank()) {
-            PosterImage(
-              url = shown.poster,
-              contentDescription = shown.name,
-              modifier = Modifier
-                .width(110.dp)
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(14.dp)),
-            )
-            Spacer(modifier = Modifier.width(16.dp))
-          }
+          Spacer(modifier = Modifier.width(16.dp))
           Column(modifier = Modifier.weight(1f)) {
             Text(
               text = shown.name,
@@ -1897,31 +1947,3 @@ private fun episodeCode(video: StremioVideo): String =
   } else {
     video.title
   }
-
-/**
- * True when two artwork URLs point at the same image, ignoring query
- * parameters, fragments, scheme/host casing and CDN size segments
- * (for example TMDB /w500/ vs /original/ of the same file).
- */
-private fun sameImageUrl(first: String?, second: String?): Boolean {
-  fun normalize(url: String?): String? {
-    val trimmed = url?.trim()?.takeIf { it.isNotBlank() } ?: return null
-    val withoutQuery = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
-    val schemeEnd = withoutQuery.indexOf("://")
-    val hostAndPath = if (schemeEnd >= 0) {
-      val rest = withoutQuery.substring(schemeEnd + 3)
-      val pathStart = rest.indexOf('/')
-      if (pathStart >= 0) {
-        rest.substring(0, pathStart).lowercase() + rest.substring(pathStart)
-      } else {
-        rest.lowercase()
-      }
-    } else {
-      withoutQuery
-    }
-    return hostAndPath.replace(Regex("/(w\d+|h\d+|original)/"), "/")
-  }
-  val a = normalize(first)
-  val b = normalize(second)
-  return a != null && a == b
-}
