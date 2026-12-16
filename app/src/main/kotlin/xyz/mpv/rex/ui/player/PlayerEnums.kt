@@ -103,15 +103,15 @@ enum class Decoder(
   val title: String,
   val value: String,
 ) {
-  AutoCopy("Auto", "auto-copy"),
-  Auto("Auto", "auto"),
   SW("SW", "no"),
-  HW("HW", "mediacodec-copy"),
   HWPlus("HW+", "mediacodec"),
   ;
 
   companion object {
-    fun getDecoderFromValue(value: String): Decoder = Decoder.entries.firstOrNull { it.value == value } ?: Auto
+    // hwdec-current is "mediacodec" or "no" in practice; anything
+    // unexpected maps to HW+, the head of the safe chain.
+    fun getDecoderFromValue(value: String): Decoder =
+      Decoder.entries.firstOrNull { it.value == value } ?: HWPlus
   }
 }
 
