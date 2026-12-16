@@ -23,7 +23,6 @@ class PlayerAudioController(
   private val onDuckVolume: (factor: Float) -> Unit = { factor ->
     MPVLib.command("multiply", "volume", factor.toString())
   },
-  private val onClearKeepScreenOn: () -> Unit = {},
 ) {
   private var audioFocusRequest: AudioFocusRequest? = null
   private var restoreAudioFocus: () -> Unit = {}
@@ -37,7 +36,6 @@ class PlayerAudioController(
       ) {
         if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
           onPausePlayback()
-          onClearKeepScreenOn()
         }
       }
     }

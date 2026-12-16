@@ -192,7 +192,6 @@ class PlayerActivity :
       onUnpausePlayback = { viewModel.unpause() },
       isPlayerPaused = { viewModel.paused ?: false },
       onDuckVolume = { factor -> MPVLib.command("multiply", "volume", factor.toString()) },
-      onClearKeepScreenOn = { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) },
     )
   }
 
@@ -1929,14 +1928,11 @@ class PlayerActivity :
    * @param isPaused true if playback is paused, false if playing
    */
   private fun handlePauseStateChange(isPaused: Boolean) {
-    if (isPaused) {
-      // Only clear keep-screen-on if the preference is NOT enabled
-      if (!playerPreferences.keepScreenOnWhenPaused.get()) {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-      }
-    } else {
-      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
+    // Keep the screen on for the whole player session: loading and buffering
+    // report a paused state, and clearing the flag there let the display
+    // time out mid-load. restoreSystemUI() clears it when the player closes
+    // or goes to background playback.
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     updateMediaSessionPlaybackState(!isPaused)
     runCatching {
       if (isInPictureInPictureMode) {
