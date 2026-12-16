@@ -1830,9 +1830,21 @@ class PlayerActivity :
       } else {
         runCatching {
           player.initialize(filesDir.path, cacheDir.path)
-          // initialize() returning is not proof the native singleton
-          // exists; postInitOptions sets the lifecycle flag.
-          mpvInitialized = MPVLifecycleLock.isNativeInitialized
+          // initialize() returning normally means create+init ran;
+          // do not gate the observer/load paths on the lifecycle
+          // flag, which is set from postInitOptions and can lag the
+          // real singleton (build 19: gating on it left every load
+          // unplayed). Log the mismatch for Dump logs instead.
+          mpvInitialized = true
+          if (!MPVLifecycleLock.isNativeInitialized) {
+            Log.w(TAG, "MPV initialize returned but lifecycle flag not set")
+          }
+          // The surface may have been created before async init
+          // finished; surfaceCreated's guard then skipped attaching
+          // it to native mpv and nothing re-fired it. Re-registering
+          // the callback makes Android deliver surfaceCreated
+          // immediately for an already-created surface.
+          runCatching { player.holder.addCallback(player) }
         }.onFailure { e -> Log.e(TAG, "MPV initialize failed", e) }
       }
       Log.d(TAG, "MPV initialized")

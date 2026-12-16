@@ -229,7 +229,6 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
 
         val initialized = runCatching {
           view.initialize(appContext.filesDir.path, appContext.cacheDir.path)
-          check(MPVLifecycleLock.isNativeInitialized) { "MPV native init failed" }
           // Audio-first: no surface exists off-window, so disable video output.
           MPVLib.setPropertyString("vo", "null")
           MPVLib.setPropertyString("idle", "yes")

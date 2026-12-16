@@ -76,8 +76,14 @@ class MPVView(
   }
 
   private fun executeOptionedLoad(load: PendingOptionedLoad) {
-    if (!MPVLifecycleLock.isNativeInitialized) {
-      load.onLoadFailure(IllegalStateException("MPV is not initialized"))
+    // Only a tearing-down/exiting session must never receive a load.
+    // isNativeInitialized is set from postInitOptions, so treating a
+    // false flag as "no native session" hard-failed every load
+    // whenever the flag lagged the real singleton (build 19: no
+    // online or local video played). A loadfile on a genuinely
+    // uninitialized libmpv is logged by the library, not a crash.
+    if (isExiting || MPVLifecycleLock.isTearingDown.value) {
+      load.onLoadFailure(IllegalStateException("MPV is tearing down"))
       return
     }
     runCatching {

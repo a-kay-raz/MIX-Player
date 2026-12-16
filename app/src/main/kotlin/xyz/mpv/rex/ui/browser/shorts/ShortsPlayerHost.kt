@@ -157,9 +157,6 @@ fun ShortsPlayerHost(
         MpvConfigSync.prepare(context)
 
         mpvView.initialize(context.filesDir.path, context.cacheDir.path)
-        if (!MPVLifecycleLock.isNativeInitialized) {
-            return@DisposableEffect onDispose { }
-        }
 
         // Default to fitting the whole frame; the per-video decision below switches to
         // crop-fill (panscan) only when the side crop would be small. A panscan/aspect
