@@ -553,6 +553,7 @@ class PlayerActivity :
   // PRELOAD-RESUME-STATE-V1
   private val playbackLoadGeneration = AtomicLong(0L)
   private var playbackStateLoadJob: kotlinx.coroutines.Job? = null
+  private var screenOffJob: kotlinx.coroutines.Job? = null
   private val pendingPlaybackLoadStates = ConcurrentLinkedQueue<PlayerPlaybackStateController.PreparedPlaybackState>()
   @Volatile private var pendingPlaybackLoadGeneration: Long? = null
   @Volatile private var activePlaybackLoadState: PlayerPlaybackStateController.PreparedPlaybackState? = null
@@ -1979,11 +1980,32 @@ class PlayerActivity :
    * @param isPaused true if playback is paused, false if playing
    */
   private fun handlePauseStateChange(isPaused: Boolean) {
-    // Keep the screen on for the whole player session: loading and buffering
-    // report a paused state, and clearing the flag there let the display
-    // time out mid-load. restoreSystemUI() clears it when the player closes
-    // or goes to background playback.
+    // Loading and buffering report a paused state, and clearing the flag
+    // there let the display time out mid-load, so the screen stays on while
+    // playing, loading, or buffering. A genuine long pause is different:
+    // holding the screen on for hours was the biggest idle battery drain,
+    // and the "keep screen on when paused" setting (default off) must mean
+    // what it says. After a grace period still paused with nothing loading
+    // or buffering, let the display time out normally.
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    screenOffJob?.cancel()
+    if (isPaused && !playerPreferences.keepScreenOnWhenPaused.get()) {
+      screenOffJob = lifecycleScope.launch {
+        while (isActive) {
+          delay(90_000L)
+          val stillPaused = runCatching {
+            MPVLib.getPropertyBoolean("pause")
+          }.getOrNull() == true
+          val buffering = runCatching {
+            MPVLib.getPropertyBoolean("paused-for-cache")
+          }.getOrNull() == true
+          if (!stillPaused || playerPreferences.keepScreenOnWhenPaused.get()) break
+          if (buffering || viewModel.isLoadingFile.value || streamRetryInProgress) continue
+          window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+          break
+        }
+      }
+    }
     updateMediaSessionPlaybackState(!isPaused)
     runCatching {
       if (isInPictureInPictureMode) {

@@ -842,14 +842,20 @@ class PlayerViewModel(
 
     _customButtonManager.setup()
 
-    // Poll precise position when controls, seekbar, or gesture seek is visible (whether playing or paused)
+    // Poll precise position when controls, seekbar, or gesture seek is
+    // visible. Paused position is static, so polling then (controls stay
+    // up while paused) only burned CPU at 60fps; the int time-pos collector
+    // below still updates the position on a paused seek. Gesture seeking
+    // keeps polling so the scrub preview stays live.
     viewModelScope.launch {
       combine(
         controlsShown,
         seekBarShown,
-        isGestureSeeking
-      ) { controlsVisible, seekbarVisible, gestureSeeking ->
-        controlsVisible || seekbarVisible || gestureSeeking
+        isGestureSeeking,
+        MPVLib.propBoolean["pause"]
+      ) { controlsVisible, seekbarVisible, gestureSeeking, paused ->
+        (controlsVisible || seekbarVisible || gestureSeeking) &&
+          (paused != true || gestureSeeking)
       }.collectLatest { shouldPoll ->
         if (shouldPoll) {
           while (isActive) {
