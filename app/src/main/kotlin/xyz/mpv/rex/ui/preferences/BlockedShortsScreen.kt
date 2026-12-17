@@ -37,6 +37,8 @@ import xyz.mpv.rex.R
 import xyz.mpv.rex.database.dao.ShortsMediaDao
 import xyz.mpv.rex.presentation.Screen
 import xyz.mpv.rex.presentation.components.CollapsibleHeaderScreen
+import xyz.mpv.rex.presentation.components.amoledAwareCardBorder
+import xyz.mpv.rex.presentation.components.amoledAwareCardColor
 import xyz.mpv.rex.ui.browser.shorts.ShortsScreen
 import xyz.mpv.rex.ui.utils.LocalBackStack
 import xyz.mpv.rex.ui.utils.navigateBack
@@ -101,8 +103,9 @@ object BlockedShortsScreen : Screen {
                                     backstack.add(ShortsScreen(initialVideoPath = media.path, blockedOnly = true))
                                 },
                             colors = CardDefaults.cardColors(
-                                containerColor = cardColor
-                            )
+                                containerColor = amoledAwareCardColor(cardColor)
+                            ),
+                            border = amoledAwareCardBorder()
                         ) {
                             Row(
                                 modifier = Modifier

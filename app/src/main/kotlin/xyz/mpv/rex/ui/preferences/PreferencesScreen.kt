@@ -44,6 +44,8 @@ import xyz.mpv.rex.presentation.components.CollapsibleHeaderScreen
 import xyz.mpv.rex.presentation.components.RexSettingsGroup
 import xyz.mpv.rex.presentation.components.RexSettingsItem
 import xyz.mpv.rex.presentation.components.SettingsPalettes
+import xyz.mpv.rex.presentation.components.amoledAwareCardBorder
+import xyz.mpv.rex.presentation.components.amoledAwareCardColor
 import xyz.mpv.rex.ui.icons.RexIcons
 import xyz.mpv.rex.ui.utils.LocalBackStack
 import xyz.mpv.rex.ui.utils.navigateBack
@@ -83,7 +85,8 @@ object PreferencesScreen : Screen {
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .clip(searchShape),
-          color = searchColor,
+          color = amoledAwareCardColor(searchColor),
+          border = amoledAwareCardBorder(),
           tonalElevation = 0.dp,
         ) {
           Row(

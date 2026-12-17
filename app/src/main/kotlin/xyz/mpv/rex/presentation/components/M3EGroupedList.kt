@@ -1,5 +1,6 @@
 package xyz.mpv.rex.presentation.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 enum class GroupPosition { FIRST, MIDDLE, LAST, ONLY }
+
+/**
+ * AMOLED is pure black on every surface level, so a settings card painted with
+ * `surface`/`surfaceContainer` vanishes into the page. In AMOLED the card gets
+ * a slightly lifted near-black fill plus an outlineVariant border so the
+ * rounded box stays visible; other themes keep the caller's colour untouched.
+ */
+@Composable
+fun amoledAwareCardColor(fallback: Color): Color =
+    if (MaterialTheme.colorScheme.background == Color.Black) Color(0xFF111111) else fallback
+
+@Composable
+fun amoledAwareCardBorder(): BorderStroke? =
+    if (MaterialTheme.colorScheme.background == Color.Black) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    } else {
+        null
+    }
 
 @Composable
 fun groupedItemShape(position: GroupPosition): CornerBasedShape {
@@ -63,7 +82,8 @@ fun GroupedListItem(
                 .fillMaxWidth()
                 .clip(shape),
             shape = shape,
-            color = color ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = amoledAwareCardColor(color ?: MaterialTheme.colorScheme.surfaceContainerHigh),
+            border = amoledAwareCardBorder(),
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = tonalElevation,
             shadowElevation = 0.dp,
@@ -76,7 +96,8 @@ fun GroupedListItem(
                 .fillMaxWidth()
                 .clip(shape),
             shape = shape,
-            color = color ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = amoledAwareCardColor(color ?: MaterialTheme.colorScheme.surfaceContainerHigh),
+            border = amoledAwareCardBorder(),
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = tonalElevation,
             shadowElevation = 0.dp,

@@ -83,7 +83,8 @@ fun RexSettingsGroup(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = shape,
-                    colors = CardDefaults.cardColors(containerColor = containerColor),
+                    colors = CardDefaults.cardColors(containerColor = amoledAwareCardColor(containerColor)),
+                    border = amoledAwareCardBorder(),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     RexSettingsRow(item = item, badgeShape = badgeShape)

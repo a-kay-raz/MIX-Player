@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import xyz.mpv.rex.presentation.components.GroupPosition
 import xyz.mpv.rex.presentation.components.GroupedListColumn
 import xyz.mpv.rex.presentation.components.GroupedListItem
+import xyz.mpv.rex.presentation.components.amoledAwareCardBorder
+import xyz.mpv.rex.presentation.components.amoledAwareCardColor
 import xyz.mpv.rex.presentation.components.groupedItemShape
 
 /**
@@ -42,7 +44,8 @@ fun PreferenceCard(
       .padding(horizontal = 16.dp)
       .clip(shape),
     shape = shape,
-    color = color ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+    color = amoledAwareCardColor(color ?: MaterialTheme.colorScheme.surfaceContainerHigh),
+    border = amoledAwareCardBorder(),
     contentColor = MaterialTheme.colorScheme.onSurface,
     tonalElevation = tonalElevation,
     shadowElevation = 0.dp,
@@ -81,7 +84,8 @@ fun GroupedPreferenceCard(
       .then(highlightModifier)
       .clip(shape),
     shape = shape,
-    color = color ?: MaterialTheme.colorScheme.surfaceContainerHigh,
+    color = amoledAwareCardColor(color ?: MaterialTheme.colorScheme.surfaceContainerHigh),
+    border = amoledAwareCardBorder(),
     contentColor = MaterialTheme.colorScheme.onSurface,
     tonalElevation = tonalElevation,
     shadowElevation = 0.dp,
