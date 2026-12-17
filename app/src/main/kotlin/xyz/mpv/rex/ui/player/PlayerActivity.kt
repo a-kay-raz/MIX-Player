@@ -1076,6 +1076,18 @@ class PlayerActivity :
           .getOrDefault("unknown"),
       )
     }
+    // Loopback bridge throughput: mpv's default stream buffer is
+    // 128 KiB, so ffmpeg re-reads the socket in small pieces and the
+    // demuxer is fed in bursts. 1 MiB for Telegram loopback only;
+    // reset to the default for every other load so local/remote
+    // behaviour is untouched. Set before loadfile opens the stream,
+    // like stream-lavf-o below.
+    runCatching {
+      MPVLib.setPropertyInt(
+        "stream-buffer-size",
+        if (isTelegramStream) 1_048_576 else 131_072,
+      )
+    }
     runCatching {
       MPVLib.setPropertyString(
         "stream-lavf-o",

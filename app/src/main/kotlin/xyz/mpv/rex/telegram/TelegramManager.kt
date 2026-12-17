@@ -2076,7 +2076,7 @@ object TelegramManager {
    * Waits until at least [minBytes] are readable from [offset] (or the file
    * is complete / timeout). Fast path returns cached UpdateFile state with
    * no TDLib round trip; waiting polls the cached _fileStates value (so a
-   * released handle exits at once), with a slow GetFile fallback in case
+   * released handle exits at once), with a GetFile fallback in case
    * an update is missed or the download stalled inactive.
    */
   suspend fun waitForBytes(
@@ -2189,11 +2189,11 @@ object TelegramManager {
         }[fileId]
       }
       if (updated != null) return updated
-      // Slice expired without the bytes: loop until the 2 s fallback
+      // Slice expired without the bytes: loop until the ~1 s fallback
       // cadence below is due, without busy-waiting.
       if (remaining > 500L) {
         val waitStart = System.currentTimeMillis()
-        while (System.currentTimeMillis() - waitStart < 1_500L) {
+        while (System.currentTimeMillis() - waitStart < 500L) {
           if (handle.released) return latest
           val state = _fileStates.value[fileId]
           if (bytesAvailable(state, offset, minBytes, fileSize)) return state
@@ -2235,7 +2235,7 @@ object TelegramManager {
               ensureProbeWindow(handle, fileSize)
             } ?: latest
           } else {
-            // This read has already waited ~2 s for bytes that are not
+            // This read has already waited ~1 s for bytes that are not
             // here. If a metadata probe borrowed the single download
             // window (heavy files: big moov/cues tail reads), the main
             // frontier is frozen until the probe closes or the 4 s

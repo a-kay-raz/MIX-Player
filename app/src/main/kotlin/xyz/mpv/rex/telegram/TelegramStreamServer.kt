@@ -221,6 +221,15 @@ private class TelegramRangeInputStream(
   private var knownAvailableEnd: Long = 0L
   private var knownPath: String? = null
   private var knownCompleted: Boolean = false
+  // NanoHTTPD copies the body in small (16 KiB) chunks; serving those
+  // straight from RandomAccessFile paid a seek+read syscall per chunk
+  // and, at the frontier, a waitForBytes round trip per chunk. Fill a
+  // larger internal buffer from already-downloaded bytes instead and
+  // serve the small reads from memory.
+  private val fillBuffer = ByteArray(FILL_BUFFER_BYTES)
+  private var fillLength: Int = 0
+  private var fillIndex: Int = 0
+  private var fillsDone: Int = 0
   private val closedFlag = AtomicBoolean(false)
   private val closed: Boolean get() = closedFlag.get()
 
@@ -234,11 +243,21 @@ private class TelegramRangeInputStream(
     if (closed) return -1
     if (length == 0) return 0
     if (position > end) return -1
-    val wanted = minOf(length.toLong(), end - position + 1)
-    // Wait for only a small chunk, then serve whatever is available: at
-    // the download frontier, holding a read until the whole requested
-    // buffer fills delays bytes the demuxer could already be decoding.
-    val waitBytes = minOf(wanted, WAIT_CHUNK_BYTES)
+    if (fillIndex < fillLength) {
+      val count = minOf(length, fillLength - fillIndex)
+      System.arraycopy(fillBuffer, fillIndex, buffer, offset, count)
+      fillIndex += count
+      position += count
+      return count
+    }
+    val wanted = minOf(FILL_BUFFER_BYTES.toLong(), end - position + 1)
+    // First fill waits for only a small chunk so first frame / seek
+    // landing is not held for a big refill; later frontier fills wait
+    // for a larger burst so the demuxer is fed smoothly instead of
+    // stuttering on 64 KiB dribbles while cache-pause-wait=0 resumes
+    // playback the moment any data flows.
+    val waitChunk = if (fillsDone == 0) WAIT_CHUNK_BYTES else FRONTIER_WAIT_BYTES
+    val waitBytes = minOf(wanted, waitChunk)
     if (position - lastNotedPosition >= NOTE_POSITION_STEP_BYTES) {
       lastNotedPosition = position
       TelegramManager.noteStreamPosition(handle, position)
@@ -254,10 +273,12 @@ private class TelegramRangeInputStream(
     ) {
       val raf = openFile(fastPath)
       raf.seek(position)
-      val count = raf.read(buffer, offset, wanted.toInt())
+      val count = raf.read(fillBuffer, 0, wanted.toInt())
       if (count > 0) {
-        position += count
-        return count
+        fillsDone++
+        fillLength = count
+        fillIndex = 0
+        return read(buffer, offset, length)
       }
       // Unexpected EOF on supposedly-downloaded bytes: forget the
       // frontier and let the waiting path re-check real state.
@@ -289,13 +310,15 @@ private class TelegramRangeInputStream(
     val readable = minOf(wanted, availableEnd - position)
     val raf = openFile(path)
     raf.seek(position)
-    val count = raf.read(buffer, offset, readable.toInt())
+    val count = raf.read(fillBuffer, 0, readable.toInt())
     if (count <= 0) {
       if (local.isDownloadingCompleted) return -1
       throw IOException("Telegram partial file read returned $count at $position")
     }
-    position += count
-    return count
+    fillsDone++
+    fillLength = count
+    fillIndex = 0
+    return read(buffer, offset, length)
   }
 
   override fun available(): Int {
@@ -333,7 +356,11 @@ private class TelegramRangeInputStream(
 
   companion object {
     private const val WAIT_CHUNK_BYTES = 64L * 1024L
-    private const val NOTE_POSITION_STEP_BYTES = 1L * 1024L * 1024L
+    private const val FRONTIER_WAIT_BYTES = 256L * 1024L
+    private const val FILL_BUFFER_BYTES = 256 * 1024
+    // Finer playhead notes: probe classification/restore aim at
+    // mainPosition, which lagged up to 1 MiB behind the real read.
+    private const val NOTE_POSITION_STEP_BYTES = 256L * 1024L
     private const val WAIT_TIMEOUT_MS = 60_000L
     // Matches TelegramManager's extension threshold: beyond this much
     // downloaded room, no window extension can be due.
