@@ -65,7 +65,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
@@ -135,9 +134,49 @@ internal fun StreamStreams(
     streamAddons.forEach { addon ->
       launch {
         try {
-          val found = StremioClient.fetchStreams(addon, type, id)
+          // Explicit Retry bypasses the short stream cache; a normal
+          // entry may reuse it instead of refetching every addon.
+          val found = StremioClient.fetchStreams(
+            addon, type, id, forceRefresh = reloadKey > 0,
+          )
           if (generation == fetchGeneration && found.isNotEmpty()) {
-            streams = streams + found
+            val known = streams.mapTo(mutableSetOf()) { streamDedupeKey(it) }
+            streams = streams + found.filter { streamDedupeKey(it) !in known }
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          if (generation == fetchGeneration &&
+            failedAddons.none { it.first == addon.baseUrl }
+          ) {
+            failedAddons = failedAddons + (addon.baseUrl to addon.manifest.name)
+          }
+        } finally {
+          if (generation == fetchGeneration) pendingAddons -= 1
+        }
+      }
+    }
+  }
+
+  // Retry only the addons that failed, keeping links already on
+  // screen. A full reload cleared the list and refetched addons that
+  // had already answered fine.
+  fun retryFailedAddons() {
+    val failedUrls = failedAddons.map { it.first }.toSet()
+    if (failedUrls.isEmpty() || pendingAddons > 0) return
+    val generation = fetchGeneration
+    failedAddons = emptyList()
+    val retryAddons = streamAddons.filter { it.baseUrl in failedUrls }
+    pendingAddons += retryAddons.size
+    retryAddons.forEach { addon ->
+      scope.launch {
+        try {
+          val found = StremioClient.fetchStreams(
+            addon, type, id, forceRefresh = true,
+          )
+          if (generation == fetchGeneration && found.isNotEmpty()) {
+            val known = streams.mapTo(mutableSetOf()) { streamDedupeKey(it) }
+            streams = streams + found.filter { streamDedupeKey(it) !in known }
           }
         } catch (e: CancellationException) {
           throw e
@@ -320,7 +359,7 @@ internal fun StreamStreams(
               style = MaterialTheme.typography.bodySmall,
               fontWeight = FontWeight.Medium,
               color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.clickable { reloadKey += 1 }.padding(4.dp),
+              modifier = Modifier.clickable { retryFailedAddons() }.padding(4.dp),
             )
           }
         }
@@ -408,9 +447,10 @@ internal fun StreamStreams(
                   )
                 }
               }
-              itemsIndexed(groupStreams, key = { index, stream ->
-                "$addonBaseUrl-$index-" +
-                  "${stream.url ?: stream.infoHash ?: stream.ytId ?: ""}"
+              itemsIndexed(groupStreams, key = { _, stream ->
+                // Stable identity, no index: a late addon answer or a
+                // resort must not reshuffle row state.
+                streamDedupeKey(stream)
               }) { _, stream ->
                 StreamRow(
                   stream = stream,
@@ -587,11 +627,11 @@ internal suspend fun playStream(
   val subtitles = if (subtitleAddons.isEmpty()) {
     emptyList()
   } else {
-    withTimeoutOrNull(6_000L) {
-      StremioClient.forAddonsParallel(subtitleAddons) { addon ->
-        StremioClient.fetchSubtitles(addon, type, id)
-      }
-    } ?: emptyList()
+    // Deadline, not all-or-nothing: fast addons' subtitles are kept
+    // even when one addon hangs past the budget.
+    StremioClient.forAddonsParallel(subtitleAddons, deadlineMs = 6_000L) { addon ->
+      StremioClient.fetchSubtitles(addon, type, id)
+    }
   }
 
   StreamLibraryStore.ensureLoaded(context)

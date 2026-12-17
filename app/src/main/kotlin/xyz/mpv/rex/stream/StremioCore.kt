@@ -195,6 +195,12 @@ data class StremioSubtitle(val id: String, val url: String, val lang: String?)
 
 object StremioClient {
   private val http = OkHttpClient.Builder()
+    // Many addons share one host; the OkHttp default of 5 concurrent
+    // calls per host queued the rest behind the slowest addon.
+    .dispatcher(okhttp3.Dispatcher().apply {
+      maxRequests = 32
+      maxRequestsPerHost = 8
+    })
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(15, TimeUnit.SECONDS)
     .callTimeout(20, TimeUnit.SECONDS)
@@ -276,7 +282,7 @@ object StremioClient {
   private fun encodeSegment(value: String): String =
     URLEncoder.encode(value, "UTF-8").replace("+", "%20").replace("%3A", ":")
 
-  private class HttpStatusException(val code: Int) :
+  private class HttpStatusException(val code: Int, val retryAfterMs: Long? = null) :
     IllegalStateException("Server returned HTTP $code")
 
   /** Reads [input] fully, or null when it exceeds [maxBytes]. */
@@ -306,8 +312,12 @@ object StremioClient {
    */
   private suspend fun getJson(url: String): JsonObject {
     var lastError: Exception? = null
+    var retryDelayMs = 0L
     repeat(3) { attempt ->
-      if (attempt > 0) delay(if (attempt == 1) 600L else 1500L)
+      if (attempt > 0) {
+        // Jitter so parallel addons on one host do not retry in lockstep.
+        delay(retryDelayMs + kotlin.random.Random.nextLong(0L, 300L))
+      }
       try {
         return withContext(Dispatchers.IO) {
           val request = Request.Builder()
@@ -330,7 +340,13 @@ object StremioClient {
             }
           try {
             call.execute().use { response ->
-              if (!response.isSuccessful) throw HttpStatusException(response.code)
+              if (!response.isSuccessful) {
+                // Honour Retry-After on 429/503 (capped) instead of
+                // hammering a rate-limited addon on our own schedule.
+                val retryAfterMs = response.header("Retry-After")
+                  ?.toLongOrNull()?.times(1000L)?.coerceIn(0L, 5_000L)
+                throw HttpStatusException(response.code, retryAfterMs)
+              }
               val body = response.body
                 ?: throw IllegalStateException("Empty response from server")
               // Streamed with a hard cap: a broken or hostile addon
@@ -353,8 +369,10 @@ object StremioClient {
       } catch (e: HttpStatusException) {
         if (e.code != 429 && e.code < 500) throw e
         lastError = e
+        retryDelayMs = e.retryAfterMs ?: if (attempt == 0) 600L else 1500L
       } catch (e: IOException) {
         lastError = e
+        retryDelayMs = if (attempt == 0) 600L else 1500L
       }
     }
     throw lastError ?: IllegalStateException("Could not connect to addon")
@@ -777,14 +795,91 @@ object StremioClient {
     return metaObj.str("trailerYtId")
   }
 
-  suspend fun fetchStreams(addon: StremioAddon, type: String, id: String): List<StremioStream> {
+  // Short stream cache: leaving the streams screen and coming back
+  // (or Details -> Streams -> back -> Streams) used to refetch every
+  // addon from zero. Stream URLs can expire, so the TTL stays short
+  // and Retry always bypasses it. Only non-empty answers are cached:
+  // an empty answer may be a transient addon hiccup.
+  private const val STREAM_CACHE_TTL_MS = 90_000L
+  private const val STREAM_CACHE_CAP = 24
+  private val streamCache =
+    LinkedHashMap<String, Pair<List<StremioStream>, Long>>(16, 0.75f, true)
+
+  // In-flight dedupe: the same addon+title asked twice at once (screen
+  // re-entry, retry racing the first fetch) shares one request. The
+  // shared request is cancelled when its last waiter leaves, so
+  // leaving the screen still stops the network work.
+  private class InFlightStreams(
+    val deferred: kotlinx.coroutines.Deferred<List<StremioStream>>,
+    var waiters: Int,
+  )
+
+  private val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val inFlightStreams = mutableMapOf<String, InFlightStreams>()
+
+  suspend fun fetchStreams(
+    addon: StremioAddon,
+    type: String,
+    id: String,
+    forceRefresh: Boolean = false,
+  ): List<StremioStream> {
+    val key = "${addon.baseUrl}|$type|$id"
+    if (!forceRefresh) {
+      synchronized(streamCache) { streamCache[key] }?.let { (streams, fetchedAt) ->
+        if (System.currentTimeMillis() - fetchedAt < STREAM_CACHE_TTL_MS) {
+          return streams
+        }
+      }
+    }
+    val inFlight = synchronized(inFlightStreams) {
+      val existing = inFlightStreams[key]
+      if (existing != null && !existing.deferred.isCompleted) {
+        existing.waiters += 1
+        existing
+      } else {
+        val created = InFlightStreams(
+          deferred = streamScope.async {
+            val found = fetchStreamsUncached(addon, type, id)
+            if (found.isNotEmpty()) {
+              synchronized(streamCache) {
+                streamCache[key] = found to System.currentTimeMillis()
+                while (streamCache.size > STREAM_CACHE_CAP) {
+                  val evict = streamCache.keys.firstOrNull() ?: break
+                  streamCache.remove(evict)
+                }
+              }
+            }
+            found
+          },
+          waiters = 1,
+        )
+        inFlightStreams[key] = created
+        created
+      }
+    }
+    try {
+      return inFlight.deferred.await()
+    } finally {
+      synchronized(inFlightStreams) {
+        inFlight.waiters -= 1
+        if (inFlight.waiters <= 0) {
+          if (!inFlight.deferred.isCompleted) inFlight.deferred.cancel()
+          if (inFlightStreams[key] === inFlight) inFlightStreams.remove(key)
+        }
+      }
+    }
+  }
+
+  private suspend fun fetchStreamsUncached(addon: StremioAddon, type: String, id: String): List<StremioStream> {
     val url = addonUrl(
       addon.baseUrl,
       "/stream/${encodeSegment(type)}/${encodeSegment(id)}.json",
     )
     val root = getJson(url)
     val streams = (root["streams"] as? JsonArray) ?: return emptyList()
-    return streams.mapNotNull { element ->
+    // Cap a runaway addon: hundreds of links are already unusable,
+    // and every extra row is main-thread sort/match work.
+    return streams.take(500).mapNotNull { element ->
       val obj = element as? JsonObject ?: return@mapNotNull null
       val hints = obj["behaviorHints"] as? JsonObject
       val proxyHeaders = hints?.get("proxyHeaders") as? JsonObject
@@ -811,7 +906,7 @@ object StremioClient {
         requestHeaders = requestHeaders,
         filename = hints?.str("filename"),
       )
-    }
+    }.distinctBy { streamDedupeKey(it) }
   }
 
   suspend fun fetchSubtitles(
@@ -836,12 +931,19 @@ object StremioClient {
     }
   }
 
-  /** Runs [block] for every addon in parallel; one failing addon never blocks the rest. */
+  /**
+   * Runs [block] for every addon in parallel; one failing addon never
+   * blocks the rest. With [deadlineMs], answers that already landed
+   * are kept and only the still-hanging addons are cancelled — a
+   * whole-batch timeout used to throw away fast answers too (one slow
+   * subtitle addon meant no subtitles at all).
+   */
   suspend fun <T> forAddonsParallel(
     addons: List<StremioAddon>,
+    deadlineMs: Long? = null,
     block: suspend (StremioAddon) -> List<T>,
   ): List<T> = coroutineScope {
-    addons.map { addon ->
+    val deferreds = addons.map { addon ->
       async {
         try {
           block(addon)
@@ -851,7 +953,21 @@ object StremioClient {
           emptyList()
         }
       }
-    }.awaitAll().flatten()
+    }
+    if (deadlineMs == null) {
+      deferreds.awaitAll().flatten()
+    } else {
+      val deadline = System.currentTimeMillis() + deadlineMs
+      while (deferreds.any { !it.isCompleted } &&
+        System.currentTimeMillis() < deadline
+      ) {
+        delay(100)
+      }
+      deferreds.forEach { if (!it.isCompleted) it.cancel() }
+      deferreds
+        .filter { it.isCompleted && it.getCompletionExceptionOrNull() == null }
+        .flatMap { it.await() }
+    }
   }
 
   // ---- poster loading (no image library in the app; small memory cache) ----
@@ -1309,6 +1425,14 @@ object StremioStore {
       .apply()
   }
 }
+
+/** Identity of one link from one addon, for dedupe and stable row keys. */
+internal fun streamDedupeKey(stream: StremioStream): String =
+  listOf(
+    stream.addonBaseUrl,
+    stream.url ?: stream.infoHash ?: stream.ytId ?: stream.externalUrl ?: "",
+    stream.filename ?: stream.title ?: stream.name ?: "",
+  ).joinToString("|")
 
 /** Streams stay in addon order; playable HTTP streams always first. */
 fun sortStreams(streams: List<StremioStream>): List<StremioStream> =
