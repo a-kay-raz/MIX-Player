@@ -178,7 +178,7 @@ fun BottomPlayerControlsPortrait(
           region = LayoutRegion.PORTRAIT_BOTTOM,
           nodes = nodes,
           isPortrait = true,
-          renderButton = { button, inDock ->
+          renderButton = { button, inDock, _ ->
             context.Render(
               button,
               isPortrait = true,

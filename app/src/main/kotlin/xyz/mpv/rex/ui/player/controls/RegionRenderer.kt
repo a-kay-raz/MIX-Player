@@ -1,6 +1,7 @@
 package xyz.mpv.rex.ui.player.controls
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,11 +26,15 @@ fun RegionRenderer(
   region: LayoutRegion,
   nodes: List<LayoutNode>,
   isPortrait: Boolean,
-  renderButton: @Composable (button: PlayerButton, inDock: Boolean) -> Unit,
+  renderButton: @Composable (button: PlayerButton, inDock: Boolean, titleModifier: Modifier) -> Unit,
   modifier: Modifier = Modifier,
   buttonSpacing: Dp = MaterialTheme.spacing.small,
   horizontalAlignment: Alignment.Horizontal = Alignment.Start,
   compactDarkGroups: Boolean = false,
+  // Portrait top row: the title capsule takes the row's spare width (rotation moved to the
+  // bottom pill, so a wrap-content title pill left the top row looking empty). Other nodes
+  // keep wrap width, so custom top buttons sit beside the expanded title as saved.
+  expandTitle: Boolean = false,
 ) {
   if (nodes.isEmpty()) return
 
@@ -42,12 +47,27 @@ fun RegionRenderer(
     when (node) {
       is LayoutNode.Group -> {
         if (node.buttons.isNotEmpty()) {
-          ControlsGroup(compactDark = compactDarkGroups) {
-            node.buttons.forEach { button -> renderButton(button, true) }
+          val expands = expandTitle && PlayerButton.VIDEO_TITLE in node.buttons
+          ControlsGroup(
+            modifier = if (expands) Modifier.weight(1f) else Modifier,
+            compactDark = compactDarkGroups,
+          ) {
+            node.buttons.forEach { button ->
+              renderButton(
+                button,
+                true,
+                if (expands && button == PlayerButton.VIDEO_TITLE) Modifier.weight(1f) else Modifier,
+              )
+            }
           }
         }
       }
-      is LayoutNode.Button -> Box { renderButton(node.button, false) }
+      is LayoutNode.Button -> {
+        val expands = expandTitle && node.button == PlayerButton.VIDEO_TITLE
+        Box(modifier = if (expands) Modifier.weight(1f) else Modifier) {
+          renderButton(node.button, false, if (expands) Modifier.fillMaxWidth() else Modifier)
+        }
+      }
     }
   }
 }

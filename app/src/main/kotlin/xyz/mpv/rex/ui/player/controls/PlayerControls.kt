@@ -1323,7 +1323,7 @@ fun PlayerControls(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             compactDarkGroups = !run,
-            renderButton = { button, inDock ->
+            renderButton = { button, inDock, _ ->
               val size =
                 when (button) {
                   PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 48.dp
@@ -1549,8 +1549,10 @@ fun PlayerControls(
               .constrainAs(topLeftControls) {
                 top.linkTo(parent.top, if (isPortrait) spacing.extraLarge else spacing.small)
                 start.linkTo(parent.start, spacing.large)
-                width = Dimension.preferredWrapContent
-                end.linkTo(topRightControls.start, spacing.extraSmall)
+                // Portrait: fill up to the top-right pill so the title capsule can take the
+                // spare width rotation left behind; landscape keeps wrap-content as before.
+                width = if (isPortrait) Dimension.fillToConstraints else Dimension.preferredWrapContent
+                end.linkTo(topRightControls.start, if (isPortrait) spacing.small else spacing.extraSmall)
                 horizontalBias = 0f
               },
         ) {
@@ -1567,6 +1569,7 @@ fun PlayerControls(
               },
             context = regionContext,
             buttonSize = 38.dp,
+            expandTitle = isPortrait,
           )
         }
 

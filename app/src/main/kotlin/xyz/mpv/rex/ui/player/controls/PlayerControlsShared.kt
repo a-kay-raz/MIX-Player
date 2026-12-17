@@ -128,6 +128,9 @@ fun RenderPlayerButton(
   isMoreSheet: Boolean = false,
   interactive: Boolean = true,
   isPlaybackControlsAtBottom: Boolean = false,
+  // Portrait top row only: lets the title pill take the row's spare width. Ignored by
+  // every other button.
+  titleModifier: Modifier = Modifier,
 ) {
   val appearancePreferences = org.koin.compose.koinInject<xyz.mpv.rex.preferences.AppearancePreferences>()
   val gesturePreferences = org.koin.compose.koinInject<xyz.mpv.rex.preferences.GesturePreferences>()
@@ -195,7 +198,7 @@ fun RenderPlayerButton(
       if (inDock) {
         Box(
           modifier =
-            Modifier
+            titleModifier
               .height(buttonSize)
               .clip(itemShape)
               .then(
@@ -252,7 +255,7 @@ fun RenderPlayerButton(
           shadowElevation = 0.dp,
           border = borderColor,
           modifier =
-            Modifier
+            titleModifier
               .height(buttonSize)
               .clip(itemShape)
               .then(

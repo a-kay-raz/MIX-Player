@@ -1,6 +1,7 @@
 package xyz.mpv.rex.ui.player.controls
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import xyz.mpv.rex.preferences.PlayerButton
@@ -42,6 +43,7 @@ fun PlayerButtonContext.Render(
   isPortrait: Boolean,
   buttonSize: Dp = 38.dp,
   interactive: Boolean = true,
+  titleModifier: Modifier = Modifier,
 ) {
   RenderPlayerButton(
     button = button,
@@ -63,5 +65,6 @@ fun PlayerButtonContext.Render(
     buttonSize = buttonSize,
     interactive = interactive,
     isPlaybackControlsAtBottom = isPlaybackControlsAtBottom,
+    titleModifier = titleModifier,
   )
 }
