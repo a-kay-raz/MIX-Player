@@ -34,6 +34,7 @@ import xyz.mpv.rex.preferences.PlayerPreferences
 import xyz.mpv.rex.preferences.GesturePreferences
 import xyz.mpv.rex.ui.player.SingleActionGesture
 import xyz.mpv.rex.ui.player.managers.PlaybackManager
+import xyz.mpv.rex.ui.player.managers.FinishedPlayback
 import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import kotlinx.coroutines.cancel
 import org.koin.core.component.KoinComponent
@@ -305,7 +306,18 @@ class MediaPlaybackService :
             override fun onPlay() {
               if (!canHandle()) return
               Log.d(TAG, "onPlay called")
-              nativeCall { MPVLib.setPropertyBoolean("pause", false) }
+              nativeCall {
+                // Finished video: Play restarts it from the start
+                // instead of unpausing at the end position.
+                if (FinishedPlayback.isFinished(
+                    durationSec = MPVLib.getPropertyDouble("duration") ?: 0.0,
+                    posSec = MPVLib.getPropertyDouble("time-pos") ?: 0.0,
+                  )
+                ) {
+                  FinishedPlayback.seekToBeginning()
+                }
+                MPVLib.setPropertyBoolean("pause", false)
+              }
             }
 
             override fun onPause() {

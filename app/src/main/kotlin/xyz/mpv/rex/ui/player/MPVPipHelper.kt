@@ -16,6 +16,7 @@ import androidx.annotation.DrawableRes
 import androidx.appcompat.app.AppCompatActivity
 import xyz.mpv.rex.R
 import xyz.mpv.rex.preferences.PlayerPreferences
+import xyz.mpv.rex.ui.player.managers.FinishedPlayback
 import `is`.xyz.mpv.MPVLib
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -59,7 +60,17 @@ class MPVPipHelper(
           val shouldUsePreciseSeeking = playerPreferences.usePreciseSeeking.get() || (duration in 1..119)
           val seekMode = if (shouldUsePreciseSeeking) "relative+exact" else "relative+keyframes"
           when (intent?.getIntExtra(PIP_INTENT_ACTION, 0)) {
-            PIP_PLAY -> MPVLib.setPropertyBoolean("pause", false)
+            PIP_PLAY -> {
+              // Finished video: Play restarts it from the start.
+              if (FinishedPlayback.isFinished(
+                  durationSec = duration.toDouble(),
+                  posSec = MPVLib.getPropertyDouble("time-pos") ?: 0.0,
+                )
+              ) {
+                FinishedPlayback.seekToBeginning()
+              }
+              MPVLib.setPropertyBoolean("pause", false)
+            }
             PIP_PAUSE -> MPVLib.setPropertyBoolean("pause", true)
             PIP_REWIND -> MPVLib.command("seek", "-10", seekMode)
             PIP_FORWARD -> MPVLib.command("seek", "10", seekMode)

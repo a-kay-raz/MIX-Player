@@ -41,7 +41,7 @@ class PlayerMediaSessionController(
 
               override fun onPlay() {
                 if (!canHandle()) return
-                viewModel.unpause()
+                viewModel.playOrRestart()
                 updatePlaybackState(isPlaying = true)
               }
 

@@ -12,6 +12,7 @@ import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.ui.player.MediaPlaybackService
 import xyz.mpv.rex.ui.player.HeadlessPlaybackController
 import xyz.mpv.rex.ui.player.RepeatMode
+import xyz.mpv.rex.ui.player.managers.FinishedPlayback
 import xyz.mpv.rex.preferences.PlayerPreferences
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -125,7 +126,23 @@ class MiniPlayerStateManager : KoinComponent {
   }
 
   fun togglePlayPause() {
-    val newPaused = !_state.value.isPaused
+    val current = _state.value
+    // Finished video: Play restarts it from the start instead of
+    // unpausing at the end position, where nothing would move.
+    if (current.isPaused &&
+      FinishedPlayback.isFinished(
+        durationSec = current.durationMs / 1000.0,
+        posSec = current.currentPositionMs / 1000.0,
+      )
+    ) {
+      FinishedPlayback.seekToBeginning()
+      runCatching {
+        MPVLib.setPropertyBoolean("pause", false)
+      }
+      _state.update { it.copy(isPaused = false, currentPositionMs = 0L) }
+      return
+    }
+    val newPaused = !current.isPaused
     runCatching {
       MPVLib.setPropertyBoolean("pause", newPaused)
     }

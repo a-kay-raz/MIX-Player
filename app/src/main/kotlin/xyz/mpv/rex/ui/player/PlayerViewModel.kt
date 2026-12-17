@@ -63,6 +63,7 @@ import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
 import xyz.mpv.rex.ui.player.managers.CustomButtonManager
+import xyz.mpv.rex.ui.player.managers.FinishedPlayback
 import xyz.mpv.rex.ui.player.managers.BookmarkManager
 import xyz.mpv.rex.ui.player.managers.PlaybackManager
 import xyz.mpv.rex.ui.player.managers.PlayerGestureManager
@@ -1183,6 +1184,16 @@ class PlayerViewModel(
   // ==================== Playback Control ====================
 
   fun pauseUnpause() {
+    // Finished video: Play restarts it from the start instead of
+    // unpausing at the end position, where nothing would move.
+    // Mid-playback keeps the normal toggle; a live stream (no known
+    // duration) never counts as finished.
+    if (runCatching { MPVLib.getPropertyBoolean("pause") }.getOrNull() == true &&
+      isPlaybackFinished()
+    ) {
+      restartCurrentFromBeginning()
+      return
+    }
     _playbackManager.pauseUnpause(
       scope = viewModelScope,
       onRequestAudioFocus = { host.requestAudioFocus() },
@@ -1202,6 +1213,20 @@ class PlayerViewModel(
       scope = viewModelScope,
       onRequestAudioFocus = { host.requestAudioFocus() }
     )
+  }
+
+  /**
+   * User pressed Play (media session / headset): restart a finished
+   * video from the beginning, otherwise unpause normally. Kept
+   * separate from [unpause] so internal unpauses (audio-focus regain,
+   * repeat-current at EOF) never trigger a restart.
+   */
+  fun playOrRestart() {
+    if (isPlaybackFinished()) {
+      restartCurrentFromBeginning()
+    } else {
+      unpause()
+    }
   }
 
   // ==================== UI Control ====================
@@ -2263,13 +2288,11 @@ class PlayerViewModel(
    * sitting in the keep-open finished state (close-after-end off, or
    * autoplay-next off mid-playlist).
    */
-  fun isPlaybackFinished(): Boolean {
-    if (runCatching { MPVLib.getPropertyBoolean("eof-reached") }.getOrNull() == true) return true
-    val durationSec = duration ?: return false
-    val posSec = pos ?: return false
-    return durationSec > 0 && posSec >= durationSec - 1 &&
-      runCatching { MPVLib.getPropertyBoolean("pause") }.getOrNull() == true
-  }
+  fun isPlaybackFinished(): Boolean =
+    FinishedPlayback.isFinished(
+      durationSec = duration?.toDouble() ?: 0.0,
+      posSec = pos?.toDouble() ?: 0.0,
+    )
 
   /**
    * Restart the current video from the beginning. Direct seek + play on
@@ -2277,7 +2300,7 @@ class PlayerViewModel(
    * seek back to the saved end position.
    */
   fun restartCurrentFromBeginning() {
-    MPVLib.command("seek", "0", "absolute")
+    FinishedPlayback.seekToBeginning()
     unpause()
   }
 
