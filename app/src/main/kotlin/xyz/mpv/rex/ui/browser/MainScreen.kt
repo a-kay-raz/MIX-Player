@@ -429,12 +429,18 @@ object MainScreen : Screen {
               val darkGlass = isShortsTabActive ||
                 MaterialTheme.colorScheme.surface.luminance() < 0.5f
               // AMOLED (pure-black background): black glass — black fill, subtle
-              // rim and red selected bubble unchanged.
+              // rim, selected tab in the theme accent.
               // Shorts theme is also pure black, but its pill keeps the drawn
               // dark glass exactly as before.
               val amoledGlass = !isShortsTabActive &&
                 MaterialTheme.colorScheme.background == Color.Black
-              val accent = Color(0xFFFA2D48)
+              // Selected tab follows the app theme accent — the same
+              // colorScheme.primary the rest of the UI uses (FAB, switches,
+              // selected chips). Dynamic/preset themes change it, the AMOLED
+              // scheme keeps the base primary, and MpvexShortsTheme resolves
+              // dark+AMOLED keeping the user's accent hue, so this one value
+              // is correct on every pill variant and recomposes on theme change.
+              val accent = MaterialTheme.colorScheme.primary
               val unselectedColor = if (darkGlass) Color.White else Color(0xFF1C1C1E)
               val crowded = visibleTabs.size > 5
               Box(
@@ -484,9 +490,13 @@ object MainScreen : Screen {
                     val pressScale by RexPress.pressScale(interactionSource)
                     val bubbleColor by animateColorAsState(
                       targetValue = if (isSelected) {
-                        if (amoledGlass) Color.White.copy(alpha = 0.14f)
-                        else if (darkGlass) Color.Black.copy(alpha = 0.38f)
-                        else Color.White.copy(alpha = 0.85f)
+                        // Bubble tinted from the theme accent, like a
+                        // primaryContainer wash: stronger on the black AMOLED
+                        // pill so it reads, lighter on the light pill so the
+                        // (darker, saturated) light-theme primary stays legible.
+                        if (amoledGlass) accent.copy(alpha = 0.26f)
+                        else if (darkGlass) accent.copy(alpha = 0.30f)
+                        else accent.copy(alpha = 0.16f)
                       } else Color.Transparent,
                       label = "glassNavBubble",
                     )
