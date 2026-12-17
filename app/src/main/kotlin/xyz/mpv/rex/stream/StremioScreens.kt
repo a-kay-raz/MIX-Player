@@ -2,6 +2,8 @@ package xyz.mpv.rex.stream
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
@@ -78,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
@@ -1881,14 +1885,69 @@ private fun StreamDetails(
     if (aboutRows.isNotEmpty() || meta?.trailerYtId != null) {
       item(key = "about") {
         val context = LocalContext.current
-        Column(modifier = Modifier.fillMaxWidth()) {
-          StreamSectionHeader(title = "About")
+        // Collapse/expand: default collapsed with a 2-line description
+        // preview; state resets when the title changes.
+        var aboutExpanded by remember(shown.type, shown.id) { mutableStateOf(false) }
+        val chevronRotation by animateFloatAsState(
+          targetValue = if (aboutExpanded) 180f else 0f,
+          label = "about_chevron",
+        )
+        val description = shown.description?.takeIf { it.isNotBlank() }
+        // Collapsed preview never sits empty: description, else a short
+        // rows summary, else the trailer hint.
+        val aboutPreview = description
+          ?: aboutRows.take(3).joinToString("  •  ") { (label, value) -> "$label: $value" }
+            .takeIf { it.isNotBlank() }
+          ?: "Watch trailer"
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(
+                onClickLabel = if (aboutExpanded) "Collapse About" else "Expand About",
+              ) { aboutExpanded = !aboutExpanded }
+              .semantics {
+                contentDescription =
+                  if (aboutExpanded) "About, expanded" else "About, collapsed"
+              }
+              .padding(horizontal = 8.dp, vertical = 12.dp),
+          ) {
+            Text(
+              text = "About",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.Bold,
+              modifier = Modifier.weight(1f),
+            )
+            Icon(
+              imageVector = Icons.Filled.KeyboardArrowDown,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
+            )
+          }
           Surface(
             shape = RoundedCornerShape(2.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth(),
           ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+              if (!aboutExpanded) {
+                  Text(
+                    text = aboutPreview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(
+                      onClickLabel = "Expand About",
+                    ) { aboutExpanded = true },
+                  )
+              } else {
               aboutRows.forEachIndexed { index, (label, value) ->
                 if (index > 0) Spacer(modifier = Modifier.height(8.dp))
                 if (label == "About") {
@@ -1921,6 +1980,7 @@ private fun StreamDetails(
                   Spacer(modifier = Modifier.width(8.dp))
                   Text("Watch trailer")
                 }
+              }
               }
             }
           }
