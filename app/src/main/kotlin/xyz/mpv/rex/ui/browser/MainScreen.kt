@@ -58,6 +58,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import xyz.mpv.rex.presentation.components.captureLiquidGlassBackdrop
+import xyz.mpv.rex.presentation.components.liquidGlassRefraction
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -201,6 +208,11 @@ object MainScreen : Screen {
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    // Liquid-glass backdrop: tab content records into this layer so the nav pill can
+    // refract what scrolls behind it (API 33+; drawn glass fallback below that).
+    val glassBackdropLayer = rememberGraphicsLayer()
+    var glassContentPos by remember { mutableStateOf(Offset.Zero) }
+    var glassPillPos by remember { mutableStateOf(Offset.Zero) }
     val browserPreferences = koinInject<BrowserPreferences>()
     val appearancePreferences = koinInject<AppearancePreferences>()
     val miniPlayerStateManager = koinInject<MiniPlayerStateManager>()
@@ -425,11 +437,12 @@ object MainScreen : Screen {
             // The expressive navigation bar animates a pill behind the selected item and swaps the
             // icon for its filled variant, instead of cross-fading a fixed rounded rectangle.
             val barContent: @Composable () -> Unit = {
-              // iOS-style floating glass pill: translucent fill + bright top rim so content
-              // shows through behind it. No backdrop-blur library in the project, so the
-              // glass is drawn (gradient + rim + shadow), not a real blur of scrolling content.
+              // iOS-style floating glass pill: AGSL liquid-glass refraction of the content
+              // behind it on API 33+ (see LiquidGlass.kt); translucent gradient + rim is
+              // the drawn-glass fallback below that and on Shorts.
               val darkGlass = isShortsTabActive ||
                 MaterialTheme.colorScheme.surface.luminance() < 0.5f
+              val glassCornerPx = with(LocalDensity.current) { (GlassNavBarHeight / 2).toPx() }
               val accent = Color(0xFFFA2D48)
               val unselectedColor = if (darkGlass) Color.White else Color(0xFF1C1C1E)
               val crowded = visibleTabs.size > 5
@@ -441,6 +454,7 @@ object MainScreen : Screen {
                     bottom = navBarBottomInset + GlassNavBottomMargin,
                   )
                   .height(GlassNavBarHeight)
+                  .onGloballyPositioned { glassPillPos = it.positionInRoot() }
                   .softFloatingShadow(pillShape, MiniPlayerDefaults.FloatingElevation)
                   .clip(pillShape)
                   .background(
@@ -452,6 +466,18 @@ object MainScreen : Screen {
                         Color.White.copy(alpha = 0.72f),
                         Color.White.copy(alpha = 0.48f),
                       )
+                    )
+                  )
+                  // True AGSL refraction of the content behind the pill (API 33+).
+                  // Shorts keeps drawn glass: its SurfaceView video must not be
+                  // layer-captured. Gradient above is the fallback everywhere else.
+                  .then(
+                    if (isShortsTabActive) Modifier
+                    else Modifier.liquidGlassRefraction(
+                      backdrop = glassBackdropLayer,
+                      backdropOffset = { glassPillPos - glassContentPos },
+                      dark = darkGlass,
+                      cornerRadiusPx = glassCornerPx,
                     )
                   )
                   .border(
@@ -562,7 +588,15 @@ object MainScreen : Screen {
           }
         }
     ) { _ ->
-      Box(modifier = Modifier.fillMaxSize()) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .onGloballyPositioned { glassContentPos = it.positionInRoot() }
+          .then(
+            if (backdropIsShorts) Modifier
+            else Modifier.captureLiquidGlassBackdrop(glassBackdropLayer)
+          )
+      ) {
         val fabBottomPadding = 64.dp
 
         AnimatedContent(
