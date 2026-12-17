@@ -528,12 +528,16 @@ fun RenderPlayerButton(
     }
 
     PlayerButton.SCREEN_ROTATION -> {
+      // Rotation has no ON/OFF state, but KING wants it always in the theme accent
+      // so it stands out in the bottom pill: reuse the active treatment (accent icon
+      // on accent wash) in the controls, and in the More sheet an accent wash + icon
+      // with the label kept in the normal content colour.
       if (isMoreSheet) {
           Surface(
             shape = itemShape,
-            color = surfaceColor,
+            color = activeSurfaceColor,
             contentColor = contentColor,
-            border = borderColor,
+            border = activeBorderColor,
             modifier = Modifier
               .height(buttonSize)
               .clip(itemShape)
@@ -547,6 +551,7 @@ fun RenderPlayerButton(
               Icon(
                 imageVector = Icons.Default.ScreenRotation,
                 contentDescription = null,
+                tint = activeContentColor,
                 modifier = Modifier.size(24.dp)
               )
               Text(
@@ -561,6 +566,7 @@ fun RenderPlayerButton(
             icon = Icons.Default.ScreenRotation,
             onClick = viewModel::cycleScreenRotations,
             enabled = interactive,
+            isActive = true,
             modifier = Modifier.size(buttonSize),
           )
       }
