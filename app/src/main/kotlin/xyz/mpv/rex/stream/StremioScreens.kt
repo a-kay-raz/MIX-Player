@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -79,7 +80,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -136,6 +141,30 @@ sealed interface StreamRoute {
 }
 
 // ------------------------------------------------------------------ shared UI
+
+/** Stremio-style logo: purple rounded square with a white play triangle. */
+@Composable
+internal fun StremioLogoIcon(modifier: Modifier = Modifier) {
+  Canvas(modifier = modifier) {
+    val w = size.width
+    val h = size.height
+    drawRoundRect(
+      brush = Brush.linearGradient(
+        colors = listOf(Color(0xFF8B5CF6), Color(0xFF5B2EE5)),
+        start = Offset(0f, 0f),
+        end = Offset(w, h),
+      ),
+      cornerRadius = CornerRadius(w * 0.28f, h * 0.28f),
+    )
+    val triangle = Path().apply {
+      moveTo(w * 0.38f, h * 0.30f)
+      lineTo(w * 0.72f, h * 0.50f)
+      lineTo(w * 0.38f, h * 0.70f)
+      close()
+    }
+    drawPath(triangle, color = Color.White)
+  }
+}
 
 @Composable
 internal fun streamScaffoldColor(): Color =
@@ -400,7 +429,7 @@ fun StreamTabContent() {
         } else {
           null
         },
-        // Only one settings entry per page: the red S avatar opens StreaM
+        // Only one settings entry per page: the Stremio logo opens StreaM
         // settings; the app Preferences gear shows only on that page.
         onSettingsClick = if (route is StreamRoute.Settings) {
           { backStack.add(PreferencesScreen) }
@@ -423,22 +452,11 @@ fun StreamTabContent() {
           }
           if (route !is StreamRoute.Settings && route !is StreamRoute.Configure) {
             IconButton(onClick = { push(StreamRoute.Settings) }) {
-              // Profile-style avatar instead of a gear: red circle, white S.
-              Box(
+              StremioLogoIcon(
                 modifier = Modifier
                   .semantics { contentDescription = "StreaM settings" }
-                  .size(32.dp)
-                  .clip(androidx.compose.foundation.shape.CircleShape)
-                  .background(Color(0xFFE50914)),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = "S",
-                  color = Color.White,
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.Bold,
-                )
-              }
+                  .size(32.dp),
+              )
             }
           }
         },

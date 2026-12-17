@@ -46,7 +46,7 @@ object SearchablePreferences {
             ))
             add(SearchablePreference(
                 titleRes = R.string.pref_appearance_tab_stream_title,
-                summary = "Show or hide the StreaM tab. Addons, subtitle language and catalog rows live in StreaM Settings (red S icon).",
+                summary = "Show or hide the StreaM tab. Addons, subtitle language and catalog rows live in StreaM Settings (Stremio logo icon).",
                 keywords = listOf("stream", "stremio", "addons", "hide tab", "show tab", "bottom navigation", "navigation bar", "tabs", "add addon", "manifest", "configure addon", "subtitle language", "catalog rows", "cinemeta"),
                 category = "Appearance",
                 screen = AppearancePreferencesScreen,
