@@ -395,15 +395,20 @@ private val pureBlackColorScheme =
 internal var darkColorScheme = darkColorScheme()
 
 fun ColorScheme.toAmoledElevationScheme(): ColorScheme = this.copy(
+    // AMOLED is pure black everywhere: background, surface and every container
+    // level. Card/sheet separation comes from outlineVariant borders, not grey
+    // elevation tones.
     background = androidx.compose.ui.graphics.Color.Black,
     surface = androidx.compose.ui.graphics.Color.Black,
+    surfaceVariant = androidx.compose.ui.graphics.Color.Black,
     surfaceDim = androidx.compose.ui.graphics.Color.Black,
-    surfaceBright = androidx.compose.ui.graphics.Color(0xFF2A2A2A),
+    surfaceBright = androidx.compose.ui.graphics.Color.Black,
     surfaceContainerLowest = androidx.compose.ui.graphics.Color.Black,
-    surfaceContainerLow = androidx.compose.ui.graphics.Color(0xFF0A0A0A),
-    surfaceContainer = androidx.compose.ui.graphics.Color(0xFF121212),
-    surfaceContainerHigh = androidx.compose.ui.graphics.Color(0xFF1E1E1E),
-    surfaceContainerHighest = androidx.compose.ui.graphics.Color(0xFF2A2A2A),
+    surfaceContainerLow = androidx.compose.ui.graphics.Color.Black,
+    surfaceContainer = androidx.compose.ui.graphics.Color.Black,
+    surfaceContainerHigh = androidx.compose.ui.graphics.Color.Black,
+    surfaceContainerHighest = androidx.compose.ui.graphics.Color.Black,
+    outlineVariant = androidx.compose.ui.graphics.Color(0xFF262626),
 )
 
 fun resolveColorScheme(

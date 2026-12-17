@@ -446,6 +446,9 @@ object MainScreen : Screen {
               // the drawn-glass fallback below that and on Shorts.
               val darkGlass = isShortsTabActive ||
                 MaterialTheme.colorScheme.surface.luminance() < 0.5f
+              // AMOLED (pure-black background): black glass — black fill, subtle
+              // rim, refraction and red selected bubble unchanged.
+              val amoledGlass = MaterialTheme.colorScheme.background == Color.Black
               val glassCornerPx = with(LocalDensity.current) { (GlassNavBarHeight / 2).toPx() }
               val accent = Color(0xFFFA2D48)
               val unselectedColor = if (darkGlass) Color.White else Color(0xFF1C1C1E)
@@ -466,7 +469,10 @@ object MainScreen : Screen {
                   .clip(pillShape)
                   .background(
                     Brush.verticalGradient(
-                      if (darkGlass) listOf(
+                      if (amoledGlass) listOf(
+                        Color.White.copy(alpha = 0.08f),
+                        Color.Black.copy(alpha = 0.65f),
+                      ) else if (darkGlass) listOf(
                         Color.White.copy(alpha = 0.16f),
                         Color.Black.copy(alpha = 0.42f),
                       ) else listOf(
@@ -491,8 +497,8 @@ object MainScreen : Screen {
                     width = 1.dp,
                     brush = Brush.verticalGradient(
                       listOf(
-                        Color.White.copy(alpha = if (darkGlass) 0.45f else 0.9f),
-                        Color.White.copy(alpha = if (darkGlass) 0.10f else 0.35f),
+                        Color.White.copy(alpha = if (amoledGlass) 0.28f else if (darkGlass) 0.45f else 0.9f),
+                        Color.White.copy(alpha = if (amoledGlass) 0.06f else if (darkGlass) 0.10f else 0.35f),
                       )
                     ),
                     shape = pillShape,

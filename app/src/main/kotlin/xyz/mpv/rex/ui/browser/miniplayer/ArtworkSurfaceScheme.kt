@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.google.android.material.color.utilities.Hct
@@ -30,7 +31,7 @@ fun rememberArtworkSurfaceScheme(): ColorScheme {
   val appScheme = MaterialTheme.colorScheme
   return remember(extractedColors, appScheme) {
     val extracted = extractedColors
-    when {
+    val scheme = when {
       extracted != null ->
         ColorExtractor.createDynamicScheme(
           sourceHct = Hct.fromInt(extracted.seedColor),
@@ -44,6 +45,23 @@ fun rememberArtworkSurfaceScheme(): ColorScheme {
           paletteStyle = "CONTENT",
           isDark = true,
         )
+    }
+    // AMOLED: pure-black surfaces like the rest of the app; artwork accents stay.
+    if (appScheme.background == Color.Black) {
+      scheme.copy(
+        background = Color.Black,
+        surface = Color.Black,
+        surfaceVariant = Color.Black,
+        surfaceDim = Color.Black,
+        surfaceBright = Color.Black,
+        surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color.Black,
+        surfaceContainer = Color.Black,
+        surfaceContainerHigh = Color.Black,
+        surfaceContainerHighest = Color.Black,
+      )
+    } else {
+      scheme
     }
   }
 }

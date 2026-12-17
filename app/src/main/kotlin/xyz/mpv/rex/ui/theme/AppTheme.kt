@@ -455,14 +455,14 @@ enum class AppTheme(
   fun getAmoledColorScheme(): ColorScheme = getDarkColorScheme().copy(
     background = Color.Black,
     surface = Color.Black,
-    surfaceVariant = primaryDark.copy(alpha = 0.08f).compositeOver(Color(0xFF1A1A1A)),
-    surfaceContainer = Color(0xFF0A0A0A),
-    surfaceContainerLow = Color(0xFF050505),
+    surfaceVariant = Color.Black,
+    surfaceContainer = Color.Black,
+    surfaceContainerLow = Color.Black,
     surfaceContainerLowest = Color.Black,
-    surfaceContainerHigh = primaryDark.copy(alpha = 0.08f).compositeOver(Color(0xFF151515)),
-    surfaceContainerHighest = primaryDark.copy(alpha = 0.13f).compositeOver(Color(0xFF1F1F1F)),
+    surfaceContainerHigh = Color.Black,
+    surfaceContainerHighest = Color.Black,
     surfaceDim = Color.Black,
-    surfaceBright = primaryDark.copy(alpha = 0.06f).compositeOver(Color(0xFF2A2A2A)),
+    surfaceBright = Color.Black,
   )
 }
 
