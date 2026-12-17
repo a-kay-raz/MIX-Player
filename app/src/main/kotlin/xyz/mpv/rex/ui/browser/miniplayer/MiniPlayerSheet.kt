@@ -327,6 +327,7 @@ fun MiniPlayer(
         .liquidGlassSheen(
           dark = surfaceScheme.surfaceContainerHigh.luminance() < 0.5f,
           cornerRadiusPx = { with(density) { currentCornerRadius.toPx() } },
+          amoled = surfaceScheme.surfaceContainerHigh == Color.Black,
         )
         .miniPlayerSheetGestures(
           state = morph,

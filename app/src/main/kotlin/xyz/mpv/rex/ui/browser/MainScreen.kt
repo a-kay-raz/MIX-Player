@@ -448,7 +448,10 @@ object MainScreen : Screen {
                 MaterialTheme.colorScheme.surface.luminance() < 0.5f
               // AMOLED (pure-black background): black glass — black fill, subtle
               // rim, refraction and red selected bubble unchanged.
-              val amoledGlass = MaterialTheme.colorScheme.background == Color.Black
+              // Shorts theme is also pure black, but its pill keeps the drawn
+              // dark glass exactly as before.
+              val amoledGlass = !isShortsTabActive &&
+                MaterialTheme.colorScheme.background == Color.Black
               val glassCornerPx = with(LocalDensity.current) { (GlassNavBarHeight / 2).toPx() }
               val accent = Color(0xFFFA2D48)
               val unselectedColor = if (darkGlass) Color.White else Color(0xFF1C1C1E)
@@ -470,8 +473,8 @@ object MainScreen : Screen {
                   .background(
                     Brush.verticalGradient(
                       if (amoledGlass) listOf(
-                        Color.White.copy(alpha = 0.08f),
-                        Color.Black.copy(alpha = 0.65f),
+                        Color.White.copy(alpha = 0.04f),
+                        Color.Black.copy(alpha = 0.88f),
                       ) else if (darkGlass) listOf(
                         Color.White.copy(alpha = 0.16f),
                         Color.Black.copy(alpha = 0.42f),
@@ -491,6 +494,7 @@ object MainScreen : Screen {
                       regionOffset = { Offset(-GlassBackdropMarginPx, -GlassBackdropMarginPx) },
                       dark = darkGlass,
                       cornerRadiusPx = glassCornerPx,
+                      amoled = amoledGlass,
                     )
                   )
                   .border(
@@ -516,7 +520,8 @@ object MainScreen : Screen {
                     val pressScale by RexPress.pressScale(interactionSource)
                     val bubbleColor by animateColorAsState(
                       targetValue = if (isSelected) {
-                        if (darkGlass) Color.Black.copy(alpha = 0.38f)
+                        if (amoledGlass) Color.White.copy(alpha = 0.14f)
+                        else if (darkGlass) Color.Black.copy(alpha = 0.38f)
                         else Color.White.copy(alpha = 0.85f)
                       } else Color.Transparent,
                       label = "glassNavBubble",
@@ -535,7 +540,7 @@ object MainScreen : Screen {
                         .then(
                           if (isSelected) Modifier.border(
                             width = 0.5.dp,
-                            color = Color.White.copy(alpha = if (darkGlass) 0.22f else 0.6f),
+                            color = Color.White.copy(alpha = if (amoledGlass) 0.18f else if (darkGlass) 0.22f else 0.6f),
                             shape = pillShape,
                           ) else Modifier
                         )

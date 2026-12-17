@@ -62,6 +62,7 @@ uniform shader backdrop;
 uniform float2 size;
 uniform float radius;
 uniform float dark;
+uniform float amoled;
 
 half4 main(float2 coord) {
     float2 center = size * 0.5;
@@ -81,12 +82,18 @@ half4 main(float2 coord) {
     half4 c = backdrop.eval(sampleCoord);
     float lum = dot(c.rgb, half3(0.299, 0.587, 0.114));
     c.rgb = mix(half3(lum), c.rgb, 1.15);
-    half3 tint = dark > 0.5 ? half3(0.05, 0.05, 0.06) : half3(1.0, 1.0, 1.0);
-    c.rgb = mix(c.rgb, tint, dark > 0.5 ? 0.38 : 0.45);
-    float sheen = (1.0 - smoothstep(0.0, 0.55, coord.y / size.y)) * 0.10;
+    // AMOLED: black glass. The backdrop is mixed almost fully to black so the
+    // pill centre is truly black (edge bend still shows at the rim), instead of
+    // the grey tint normal dark glass gets.
+    half3 tint = amoled > 0.5 ? half3(0.0)
+        : dark > 0.5 ? half3(0.05, 0.05, 0.06) : half3(1.0, 1.0, 1.0);
+    float tintMix = amoled > 0.5 ? 0.90 : dark > 0.5 ? 0.38 : 0.45;
+    c.rgb = mix(c.rgb, tint, tintMix);
+    float sheen = (1.0 - smoothstep(0.0, 0.55, coord.y / size.y))
+        * (amoled > 0.5 ? 0.04 : 0.10);
     float rim = (1.0 - smoothstep(0.0, 1.25, abs(d + 0.5)))
         * (coord.y < size.y * 0.6 ? 0.50 : 0.18);
-    c.rgb += half3(sheen + rim * (dark > 0.5 ? 0.70 : 0.90));
+    c.rgb += half3(sheen + rim * (amoled > 0.5 ? 0.35 : dark > 0.5 ? 0.70 : 0.90));
     return half4(c.rgb, 1.0);
 }
 """
@@ -95,6 +102,7 @@ private const val SHEEN_AGSL = """
 uniform float2 size;
 uniform float radius;
 uniform float dark;
+uniform float amoled;
 
 float sdRoundBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
@@ -108,7 +116,8 @@ half4 main(float2 coord) {
     float sheen = (1.0 - smoothstep(0.0, 0.55, coord.y / size.y)) * 0.12;
     float rim = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0)))
         * (coord.y < size.y * 0.6 ? 0.45 : 0.15);
-    float a = edge * edge * 0.10 + sheen + rim * (dark > 0.5 ? 0.60 : 0.80);
+    float a = (edge * edge * 0.10 + sheen + rim * (dark > 0.5 ? 0.60 : 0.80))
+        * (amoled > 0.5 ? 0.45 : 1.0);
     return half4(half3(1.0), half(a));
 }
 """
@@ -181,6 +190,7 @@ fun Modifier.liquidGlassRefraction(
   regionOffset: () -> Offset,
   dark: Boolean,
   cornerRadiusPx: Float,
+  amoled: Boolean = false,
 ): Modifier {
   val shader = rememberLiquidGlassShader(REFRACTION_AGSL) ?: return this
   val glassLayer = rememberGraphicsLayer()
@@ -196,22 +206,26 @@ fun Modifier.liquidGlassRefraction(
   }
   // Last uniforms sent to the shader; plain array, mutated in draw without snapshot
   // invalidation, so unchanged size/dark costs no uniform uploads.
-  val lastUniforms = remember { floatArrayOf(-1f, -1f, -1f, -1f) }
+  val lastUniforms = remember { floatArrayOf(-1f, -1f, -1f, -1f, -1f) }
   return drawBehind {
     runCatching {
       val scaledWidth = ceil(size.width * GLASS_SCALE)
       val scaledHeight = ceil(size.height * GLASS_SCALE)
       val darkValue = if (dark) 1f else 0f
+      val amoledValue = if (amoled) 1f else 0f
       if (lastUniforms[0] != scaledWidth || lastUniforms[1] != scaledHeight ||
-        lastUniforms[2] != cornerRadiusPx || lastUniforms[3] != darkValue
+        lastUniforms[2] != cornerRadiusPx || lastUniforms[3] != darkValue ||
+        lastUniforms[4] != amoledValue
       ) {
         shader.setFloatUniform("size", scaledWidth, scaledHeight)
         shader.setFloatUniform("radius", cornerRadiusPx * GLASS_SCALE)
         shader.setFloatUniform("dark", darkValue)
+        shader.setFloatUniform("amoled", amoledValue)
         lastUniforms[0] = scaledWidth
         lastUniforms[1] = scaledHeight
         lastUniforms[2] = cornerRadiusPx
         lastUniforms[3] = darkValue
+        lastUniforms[4] = amoledValue
       }
       val offset = regionOffset()
       glassLayer.record(
@@ -245,26 +259,31 @@ fun Modifier.liquidGlassRefraction(
 fun Modifier.liquidGlassSheen(
   dark: Boolean,
   cornerRadiusPx: () -> Float,
+  amoled: Boolean = false,
 ): Modifier {
   val shader = rememberLiquidGlassShader(SHEEN_AGSL) ?: return this
   var failed by remember { mutableStateOf(false) }
   if (failed) return this
   val brush = remember(shader) { ShaderBrush(shader) }
-  val lastUniforms = remember { floatArrayOf(-1f, -1f, -1f, -1f) }
+  val lastUniforms = remember { floatArrayOf(-1f, -1f, -1f, -1f, -1f) }
   return drawBehind {
     runCatching {
       val radius = cornerRadiusPx()
       val darkValue = if (dark) 1f else 0f
+      val amoledValue = if (amoled) 1f else 0f
       if (lastUniforms[0] != size.width || lastUniforms[1] != size.height ||
-        lastUniforms[2] != radius || lastUniforms[3] != darkValue
+        lastUniforms[2] != radius || lastUniforms[3] != darkValue ||
+        lastUniforms[4] != amoledValue
       ) {
         shader.setFloatUniform("size", size.width, size.height)
         shader.setFloatUniform("radius", radius)
         shader.setFloatUniform("dark", darkValue)
+        shader.setFloatUniform("amoled", amoledValue)
         lastUniforms[0] = size.width
         lastUniforms[1] = size.height
         lastUniforms[2] = radius
         lastUniforms[3] = darkValue
+        lastUniforms[4] = amoledValue
       }
       drawRect(brush = brush)
     }.onFailure { failed = true }
