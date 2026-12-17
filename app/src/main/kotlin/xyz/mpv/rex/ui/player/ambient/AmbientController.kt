@@ -3,6 +3,7 @@ package xyz.mpv.rex.ui.player.ambient
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
 import androidx.compose.ui.graphics.Color
@@ -26,6 +27,7 @@ class AmbientController(
   private val onShowText: (Boolean) -> Unit
 ) {
   companion object {
+    private const val TAG = "AmbientController"
     private const val CAPTURE_INTERVAL_MS = 250L
     private const val BITMAP_WIDTH = 32
     private const val BITMAP_HEIGHT = 18
@@ -53,14 +55,16 @@ class AmbientController(
 
   fun startCapture(
     surfaceViewProvider: () -> SurfaceView?,
-    isPlayingProvider: () -> Boolean,
+    isActiveProvider: () -> Boolean,
     isEligibleProvider: () -> Boolean
   ) {
     captureJob?.cancel()
     captureJob = scope.launch {
       while (isActive) {
         delay(CAPTURE_INTERVAL_MS)
-        if (!_isAmbientEnabled.value || !isEligibleProvider() || !isPlayingProvider()) {
+        // Capture also while paused: toggling ambient ON on a paused frame
+        // must still light the bars, and a 32x18 copy 4x/s is negligible.
+        if (!_isAmbientEnabled.value || !isEligibleProvider() || !isActiveProvider()) {
           continue
         }
         val surfaceView = surfaceViewProvider() ?: continue
@@ -73,11 +77,13 @@ class AmbientController(
             { copyResult ->
               if (copyResult == PixelCopy.SUCCESS) {
                 processBitmapColors(captureBitmap)
+              } else {
+                Log.w(TAG, "Ambient PixelCopy failed: $copyResult")
               }
             },
             handler
           )
-        }
+        }.onFailure { Log.w(TAG, "Ambient PixelCopy request failed", it) }
       }
     }
   }
@@ -96,14 +102,46 @@ class AmbientController(
     val pixels = IntArray(w * h)
     bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-    // Left vertical strip (columns 0..w/4)
-    val leftColor = averageColor(pixels, w, h, 0, w / 4, 0, h)
-    // Right vertical strip (columns 3*w/4..w)
-    val rightColor = averageColor(pixels, w, h, (3 * w) / 4, w, 0, h)
-    // Top horizontal strip (rows 0..h/4)
-    val topColor = averageColor(pixels, w, h, 0, w, 0, h / 4)
-    // Bottom horizontal strip (rows 3*h/4..h)
-    val bottomColor = averageColor(pixels, w, h, 0, w, (3 * h) / 4, h)
+    // The bitmap is the whole surface, letterbox/pillarbox bars included.
+    // Sampling fixed screen quarters lands entirely inside the black bars
+    // whenever the video occupies less than half the screen in that axis
+    // (e.g. 16:9 in portrait: top/bottom quarters are pure bar), so every
+    // colour came back Transparent and no glow was drawn. Instead find
+    // the non-black bounding box (the actual video rect) and sample strips
+    // just inside its edges.
+    var minX = w
+    var maxX = -1
+    var minY = h
+    var maxY = -1
+    for (y in 0 until h) {
+      for (x in 0 until w) {
+        val pixel = pixels[y * w + x]
+        val r = (pixel shr 16) and 0xFF
+        val g = (pixel shr 8) and 0xFF
+        val b = pixel and 0xFF
+        if (r > 20 || g > 20 || b > 20) {
+          if (x < minX) minX = x
+          if (x > maxX) maxX = x
+          if (y < minY) minY = y
+          if (y > maxY) maxY = y
+        }
+      }
+    }
+    if (maxX < 0 || maxY < 0) {
+      // Fully black frame: no glow.
+      _ambientColors.value = AmbientColors()
+      return
+    }
+
+    val boxW = maxX - minX + 1
+    val boxH = maxY - minY + 1
+    val stripX = (boxW / 8).coerceAtLeast(1)
+    val stripY = (boxH / 8).coerceAtLeast(1)
+
+    val leftColor = averageColor(pixels, w, h, minX, minX + stripX, minY, maxY + 1)
+    val rightColor = averageColor(pixels, w, h, maxX + 1 - stripX, maxX + 1, minY, maxY + 1)
+    val topColor = averageColor(pixels, w, h, minX, maxX + 1, minY, minY + stripY)
+    val bottomColor = averageColor(pixels, w, h, minX, maxX + 1, maxY + 1 - stripY, maxY + 1)
 
     _ambientColors.value = AmbientColors(
       left = leftColor,

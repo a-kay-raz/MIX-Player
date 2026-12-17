@@ -1448,7 +1448,7 @@ class PlayerActivity :
   private fun setupPlayerControls() {
     viewModel.ambientController.startCapture(
       surfaceViewProvider = { binding.player },
-      isPlayingProvider = { isReady && !isFinishing && viewModel.paused != true },
+      isActiveProvider = { isReady && !isFinishing },
       isEligibleProvider = {
         (viewModel.videoAspect.value == VideoAspect.Fit || viewModel.currentAspectRatio.value > 0.0) &&
           viewModel.getVideoOutAspect() != null

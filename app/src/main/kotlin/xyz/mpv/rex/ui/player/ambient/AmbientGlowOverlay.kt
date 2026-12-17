@@ -105,29 +105,25 @@ fun AmbientGlowOverlay(
     val topBarHeight = videoTop.coerceIn(0f, screenH)
     val bottomBarStart = videoBottom.coerceIn(0f, screenH)
 
-    // Active video span clamped to screen bounds (prevents perpendicular strips from crossing into corners)
-    val videoSpanXStart = videoLeft.coerceIn(0f, screenW)
-    val videoSpanXEnd = videoRight.coerceIn(0f, screenW)
-    val videoSpanWidth = (videoSpanXEnd - videoSpanXStart).coerceAtLeast(0f)
-
+    // Active video span clamped to screen bounds (side strips stay within it)
     val videoSpanYStart = videoTop.coerceIn(0f, screenH)
     val videoSpanYEnd = videoBottom.coerceIn(0f, screenH)
     val videoSpanHeight = (videoSpanYEnd - videoSpanYStart).coerceAtLeast(0f)
 
-    // Smoothly fade out ambient glow if zoomed out below 0
-    val alphaFactor = if (zoom < 0f) {
-      ((zoom + 0.2f) / 0.2f).coerceIn(0f, 1f)
-    } else {
-      1f
-    }
-    if (alphaFactor <= 0.01f) return@BoxWithConstraints
-    val glowAlpha = 0.55f * alphaFactor
-
+    // Zooming out only makes the black bars bigger; the geometry above
+    // already tracks the rendered video rect, so the glow stays on at any
+    // zoom and simply has no bar to paint when the video fills the screen.
+    // Gradient is strongest at the video edge and still clearly visible at
+    // the screen edge (a fade to fully transparent read as "no glow").
     Canvas(modifier = Modifier.fillMaxSize()) {
       // Left bar ambient glow (spans video height)
       if (leftBarWidth > 1f && videoSpanHeight > 1f && animLeft != Color.Transparent) {
         val leftBrush = Brush.horizontalGradient(
-          colors = listOf(Color.Transparent, animLeft.copy(alpha = glowAlpha)),
+          colorStops = arrayOf(
+            0f to animLeft.copy(alpha = 0.30f),
+            0.7f to animLeft.copy(alpha = 0.55f),
+            1f to animLeft.copy(alpha = 0.80f),
+          ),
           startX = 0f,
           endX = leftBarWidth
         )
@@ -141,7 +137,11 @@ fun AmbientGlowOverlay(
       // Right bar ambient glow (spans video height)
       if (rightBarStart < screenW - 1f && videoSpanHeight > 1f && animRight != Color.Transparent) {
         val rightBrush = Brush.horizontalGradient(
-          colors = listOf(animRight.copy(alpha = glowAlpha), Color.Transparent),
+          colorStops = arrayOf(
+            0f to animRight.copy(alpha = 0.80f),
+            0.3f to animRight.copy(alpha = 0.55f),
+            1f to animRight.copy(alpha = 0.30f),
+          ),
           startX = rightBarStart,
           endX = screenW
         )
@@ -152,31 +152,39 @@ fun AmbientGlowOverlay(
         )
       }
 
-      // Top bar ambient glow (spans video width)
-      if (topBarHeight > 1f && videoSpanWidth > 1f && animTop != Color.Transparent) {
+      // Top bar ambient glow (full width, corners included)
+      if (topBarHeight > 1f && animTop != Color.Transparent) {
         val topBrush = Brush.verticalGradient(
-          colors = listOf(Color.Transparent, animTop.copy(alpha = glowAlpha)),
+          colorStops = arrayOf(
+            0f to animTop.copy(alpha = 0.30f),
+            0.7f to animTop.copy(alpha = 0.55f),
+            1f to animTop.copy(alpha = 0.80f),
+          ),
           startY = 0f,
           endY = topBarHeight
         )
         drawRect(
           brush = topBrush,
-          topLeft = Offset(videoSpanXStart, 0f),
-          size = Size(videoSpanWidth, topBarHeight)
+          topLeft = Offset(0f, 0f),
+          size = Size(screenW, topBarHeight)
         )
       }
 
-      // Bottom bar ambient glow (spans video width)
-      if (bottomBarStart < screenH - 1f && videoSpanWidth > 1f && animBottom != Color.Transparent) {
+      // Bottom bar ambient glow (full width, corners included)
+      if (bottomBarStart < screenH - 1f && animBottom != Color.Transparent) {
         val bottomBrush = Brush.verticalGradient(
-          colors = listOf(animBottom.copy(alpha = glowAlpha), Color.Transparent),
+          colorStops = arrayOf(
+            0f to animBottom.copy(alpha = 0.80f),
+            0.3f to animBottom.copy(alpha = 0.55f),
+            1f to animBottom.copy(alpha = 0.30f),
+          ),
           startY = bottomBarStart,
           endY = screenH
         )
         drawRect(
           brush = bottomBrush,
-          topLeft = Offset(videoSpanXStart, bottomBarStart),
-          size = Size(videoSpanWidth, screenH - bottomBarStart)
+          topLeft = Offset(0f, bottomBarStart),
+          size = Size(screenW, screenH - bottomBarStart)
         )
       }
     }
