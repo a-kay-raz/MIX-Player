@@ -199,8 +199,8 @@ fun ControlsButton(
 fun ControlsGroup(
   modifier: Modifier = Modifier,
   shape: RoundedCornerShape = LocalControlStyle.current.shape,
-  // Centre transport pill: compact height with a dark surface so the white icons stay readable
-  // over bright video (the normal translucent surface washed out to light grey there).
+  // Centre transport pill: compact height only. Surface/glass colours are the same resolved
+  // treatment as every other pill (top/bottom) so all buttons share one glass look.
   compactDark: Boolean = false,
   content: @Composable RowScope.() -> Unit,
 ) {
@@ -212,32 +212,9 @@ fun ControlsGroup(
   val colors = style.surfaceColors(useGlass = enableGlass, matchTheme = matchTheme)
   val hideBackground = !style.showBackground
 
-  val surfaceColor = if (compactDark) Color.Black.copy(alpha = 0.45f) else colors.surface
-  val contentColor = if (compactDark) Color.White else colors.content
+  val surfaceColor = colors.surface
+  val contentColor = colors.content
   val borderColor = colors.border
-
-  val glassModifier = if (colors.useGlass) {
-    Modifier.glassSurface(
-      shape = shape,
-      backgroundColor = colors.glassBackground,
-      borderColor = colors.glassBorder,
-      borderWidth = 1.dp,
-      outerShadowColor = Color.Black.copy(alpha = 0.00f),
-      outerShadowBlur = 0.dp,
-      outerShadowOffsetX = 0.dp,
-      outerShadowOffsetY = 0.dp,
-      innerHighlightColor = Color.White.copy(alpha = 0.35f),
-      innerHighlightBlur = 5.dp,
-      innerHighlightOffsetX = (-2).dp,
-      innerHighlightOffsetY = (-2).dp,
-      innerShadowColor = Color.Black.copy(alpha = 0.35f),
-      innerShadowBlur = 5.dp,
-      innerShadowOffsetX = 2.dp,
-      innerShadowOffsetY = 2.dp
-    )
-  } else {
-    Modifier
-  }
 
   // One visual treatment for both backgrounds. With a background we always draw the Surface wrapper
   // so an empty group (one whose children draw their own active pills) still shows a single capsule
@@ -246,7 +223,7 @@ fun ControlsGroup(
     if (colors.useGlass) {
       Modifier.glassSurface(
         shape = shape,
-        backgroundColor = if (compactDark) Color.Black.copy(alpha = 0.45f) else colors.glassBackground,
+        backgroundColor = colors.glassBackground,
         borderColor = colors.glassBorder,
         borderWidth = 1.dp,
         outerShadowColor = Color.Black.copy(alpha = 0.00f),
