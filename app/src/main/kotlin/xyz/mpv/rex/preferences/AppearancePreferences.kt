@@ -296,7 +296,7 @@ class AppearancePreferences(
   val portraitBottomControls =
     preferenceStore.getString(
       "portrait_bottom_controls",
-      "SHUFFLE,REPEAT_MODE,PLAYBACK_SPEED,BOOKMARKS_CHAPTERS,BACKGROUND_PLAYBACK,AUDIO_TRACK,SUBTITLES",
+      "SHUFFLE,REPEAT_MODE,PLAYBACK_SPEED,BOOKMARKS_CHAPTERS,BACKGROUND_PLAYBACK,AUDIO_TRACK,SUBTITLES,SCREEN_ROTATION",
     )
 
   val moreSheetControls =

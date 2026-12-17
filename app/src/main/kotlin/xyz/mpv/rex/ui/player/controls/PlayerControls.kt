@@ -404,16 +404,38 @@ fun PlayerControls(
     fun dockVisible(button: PlayerButton): Boolean =
       button != PlayerButton.BACK_ARROW &&
         button != PlayerButton.VIDEO_TITLE &&
-        // Screen rotation lives in the portrait top-right region, not the dock (no duplicate).
-        button != PlayerButton.SCREEN_ROTATION &&
         isPortraitButtonVisible(button, viewModel) &&
         seen.add(button)
-    visible.nodes.mapNotNull { node ->
+    val dockNodes = visible.nodes.mapNotNull { node ->
       when (node) {
         is LayoutNode.Group ->
           node.copy(buttons = node.buttons.filter { dockVisible(it) })
             .takeIf { it.buttons.isNotEmpty() }
         is LayoutNode.Button -> node.takeIf { dockVisible(it.button) }
+      }
+    }
+    // Screen rotation belongs in the portrait bottom pill. Saved layouts from before that move
+    // never placed it in any portrait region (it used to be injected at the top at render time),
+    // so append it to the dock's last capsule here. A layout that explicitly places rotation in
+    // a portrait region (top, centre or dock) is respected as saved. Render-only.
+    val rotationPlacedInPortrait =
+      LayoutRegion.portrait.any { region ->
+        PlayerButton.SCREEN_ROTATION in playerLayout[region].allButtons()
+      }
+    if (rotationPlacedInPortrait) {
+      dockNodes
+    } else {
+      val lastGroupIndex = dockNodes.indexOfLast { it is LayoutNode.Group }
+      if (lastGroupIndex >= 0) {
+        dockNodes.mapIndexed { index, node ->
+          if (index == lastGroupIndex && node is LayoutNode.Group) {
+            node.copy(buttons = node.buttons + PlayerButton.SCREEN_ROTATION)
+          } else {
+            node
+          }
+        }
+      } else {
+        dockNodes + LayoutNode.Group(buttons = listOf(PlayerButton.SCREEN_ROTATION))
       }
     }
   }
@@ -1601,25 +1623,11 @@ fun PlayerControls(
                 // not baked into the tree so the editor can remove it.
                 listOf(LayoutNode.Button(button = xyz.mpv.rex.preferences.PlayerButton.MORE_OPTIONS))
               }
-            // Screen rotation belongs at the top in portrait. The dock copy is filtered out above,
-            // so render it here unless the saved layout already puts it in a portrait top region.
-            // Render-only: the saved layout is untouched.
-            val rotationAlreadyAtTop =
-              (regionNodes + playerLayout[LayoutRegion.PORTRAIT_TOP_LEFT].nodes).any { node ->
-                when (node) {
-                  is LayoutNode.Group -> PlayerButton.SCREEN_ROTATION in node.buttons
-                  is LayoutNode.Button -> node.button == PlayerButton.SCREEN_ROTATION
-                }
-              }
-            val topRightNodes =
-              if (rotationAlreadyAtTop) {
-                dedupedTopRightNodes
-              } else {
-                listOf(LayoutNode.Button(button = PlayerButton.SCREEN_ROTATION)) + dedupedTopRightNodes
-              }
+            // Screen rotation lives in the bottom pill (see portraitNodes); it only renders here
+            // when the saved layout explicitly places it in this region.
             LandscapeControlsRegion(
               region = LayoutRegion.PORTRAIT_TOP_RIGHT,
-              nodes = topRightNodes,
+              nodes = dedupedTopRightNodes,
               context = regionContext,
               buttonSize = 38.dp,
               isPortrait = true,

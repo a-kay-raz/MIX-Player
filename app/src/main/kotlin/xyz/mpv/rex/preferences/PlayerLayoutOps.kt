@@ -96,6 +96,7 @@ object PlayerLayoutOps {
               PlayerButton.BACKGROUND_PLAYBACK,
               PlayerButton.AUDIO_TRACK,
               PlayerButton.SUBTITLES,
+              PlayerButton.SCREEN_ROTATION,
             ),
         ),
       ),
