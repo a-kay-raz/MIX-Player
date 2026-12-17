@@ -5,10 +5,17 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -30,10 +37,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarDefaults
-import androidx.compose.material3.ShortNavigationBarItem
-import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,7 +50,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -83,7 +93,9 @@ import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
 import xyz.mpv.rex.ui.motion.RexMotion
 import xyz.mpv.rex.ui.motion.RexPress
+import xyz.mpv.rex.ui.browser.components.softFloatingShadow
 import xyz.mpv.rex.ui.theme.MpvexShortsTheme
+import xyz.mpv.rex.ui.theme.pillShape
 
 @Serializable
 object MainScreen : Screen {
@@ -355,7 +367,7 @@ object MainScreen : Screen {
       ShortNavigationBarDefaults.windowInsets.asPaddingValues().calculateBottomPadding()
     LaunchedEffect(navBarVisibleForSheet, navBarInsetForSheet) {
       _miniPlayerBottomChromeHeight.value =
-        if (navBarVisibleForSheet) 64.dp + navBarInsetForSheet else navBarInsetForSheet
+        if (navBarVisibleForSheet) GlassNavTotalHeight + navBarInsetForSheet else navBarInsetForSheet
     }
     // While this screen is pushed over (or not composed), it publishes nothing; the activity then
     // falls back to treating the bar as absent rather than guessing.
@@ -413,44 +425,93 @@ object MainScreen : Screen {
             // The expressive navigation bar animates a pill behind the selected item and swaps the
             // icon for its filled variant, instead of cross-fading a fixed rounded rectangle.
             val barContent: @Composable () -> Unit = {
-              ShortNavigationBar(
-                modifier = Modifier.height(64.dp + navBarBottomInset),
-                containerColor = if (isShortsTabActive) Color.Black else MaterialTheme.colorScheme.surfaceContainer,
-                contentColor = if (isShortsTabActive) Color.White else MaterialTheme.colorScheme.onSurface,
+              // iOS-style floating glass pill: translucent fill + bright top rim so content
+              // shows through behind it. No backdrop-blur library in the project, so the
+              // glass is drawn (gradient + rim + shadow), not a real blur of scrolling content.
+              val darkGlass = isShortsTabActive ||
+                MaterialTheme.colorScheme.surface.luminance() < 0.5f
+              val accent = Color(0xFFFA2D48)
+              val unselectedColor = if (darkGlass) Color.White else Color(0xFF1C1C1E)
+              val crowded = visibleTabs.size > 5
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(
+                    start = 16.dp, end = 16.dp,
+                    bottom = navBarBottomInset + GlassNavBottomMargin,
+                  )
+                  .height(GlassNavBarHeight)
+                  .softFloatingShadow(pillShape, MiniPlayerDefaults.FloatingElevation)
+                  .clip(pillShape)
+                  .background(
+                    Brush.verticalGradient(
+                      if (darkGlass) listOf(
+                        Color.White.copy(alpha = 0.16f),
+                        Color.Black.copy(alpha = 0.42f),
+                      ) else listOf(
+                        Color.White.copy(alpha = 0.72f),
+                        Color.White.copy(alpha = 0.48f),
+                      )
+                    )
+                  )
+                  .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                      listOf(
+                        Color.White.copy(alpha = if (darkGlass) 0.45f else 0.9f),
+                        Color.White.copy(alpha = if (darkGlass) 0.10f else 0.35f),
+                      )
+                    ),
+                    shape = pillShape,
+                  ),
               ) {
-                val itemColors = if (isShortsTabActive) {
-                  ShortNavigationBarItemDefaults.colors(
-                    selectedIconColor = Color.White,
-                    selectedTextColor = Color.White,
-                    unselectedIconColor = Color.White.copy(alpha = 0.7f),
-                    unselectedTextColor = Color.White.copy(alpha = 0.7f),
-                    selectedIndicatorColor = Color.White.copy(alpha = 0.2f),
-                  )
-                } else {
-                  ShortNavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                    selectedIndicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-
-                visibleTabs.forEachIndexed { index, tab ->
-                  val isSelected = selectedTab == index
-                  val isYouTabWithCustomAvatar = tab.id == "you" && customAvatarBitmap != null
-                  val interactionSource = remember { MutableInteractionSource() }
-                  val pressScale by RexPress.pressScale(interactionSource)
-
-                  ShortNavigationBarItem(
-                    modifier = Modifier
-                      .offset(y = 2.dp)
-                      .graphicsLayer {
-                        scaleX = pressScale
-                        scaleY = pressScale
-                      },
-                    interactionSource = interactionSource,
-                    icon = {
+                Row(
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 5.dp),
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  visibleTabs.forEachIndexed { index, tab ->
+                    val isSelected = selectedTab == index
+                    val isYouTabWithCustomAvatar = tab.id == "you" && customAvatarBitmap != null
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressScale by RexPress.pressScale(interactionSource)
+                    val bubbleColor by animateColorAsState(
+                      targetValue = if (isSelected) {
+                        if (darkGlass) Color.Black.copy(alpha = 0.38f)
+                        else Color.White.copy(alpha = 0.85f)
+                      } else Color.Transparent,
+                      label = "glassNavBubble",
+                    )
+                    val itemColor by animateColorAsState(
+                      targetValue = if (isSelected) accent else unselectedColor,
+                      label = "glassNavItemColor",
+                    )
+                    Column(
+                      modifier = Modifier
+                        .weight(if (crowded && isSelected) 1.5f else 1f)
+                        .fillMaxSize()
+                        .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+                        .clip(pillShape)
+                        .background(bubbleColor)
+                        .then(
+                          if (isSelected) Modifier.border(
+                            width = 0.5.dp,
+                            color = Color.White.copy(alpha = if (darkGlass) 0.22f else 0.6f),
+                            shape = pillShape,
+                          ) else Modifier
+                        )
+                        .clickable(interactionSource = interactionSource, indication = null) {
+                          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                          if (isSelected) {
+                            _scrollToTopRequest.tryEmit(tab.id)
+                          } else {
+                            selectedTab = index
+                            selectedTabId = tab.id
+                          }
+                        },
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                      verticalArrangement = Arrangement.Center,
+                    ) {
                       if (isYouTabWithCustomAvatar) {
                         Image(
                           bitmap = customAvatarBitmap!!,
@@ -461,7 +522,8 @@ object MainScreen : Screen {
                             .clip(CircleShape)
                             .border(
                               width = if (isSelected) 1.5.dp else 1.dp,
-                              color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                              color = if (isSelected) accent
+                              else unselectedColor.copy(alpha = 0.5f),
                               shape = CircleShape,
                             ),
                         )
@@ -470,24 +532,25 @@ object MainScreen : Screen {
                           icon = tab.rexIcon,
                           isFilled = isSelected,
                           modifier = Modifier.size(24.dp),
+                          tint = itemColor,
                         )
                       } else {
-                        Icon(tab.icon, contentDescription = tab.label)
+                        Icon(tab.icon, contentDescription = tab.label, tint = itemColor)
                       }
-                    },
-                    label = { Text(tab.label) },
-                    selected = isSelected,
-                    onClick = {
-                      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                      if (isSelected) {
-                        _scrollToTopRequest.tryEmit(tab.id)
-                      } else {
-                        selectedTab = index
-                        selectedTabId = tab.id
+                      // Crowded (6-7 tabs): only the selected tab keeps its label, like the
+                      // reference; with 5 or fewer every tab is labelled.
+                      if (!crowded || isSelected) {
+                        Text(
+                          text = tab.label,
+                          color = itemColor,
+                          fontSize = 11.sp,
+                          fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
                       }
-                    },
-                    colors = itemColors,
-                  )
+                    }
+                  }
                 }
               }
             }
@@ -524,7 +587,7 @@ object MainScreen : Screen {
           // bar and consumes this height for its in-page UI padding instead (see ShortPageItem).
           // If the bottom bar is hidden, the content sheet still reserves the device inset so
           // its rounded corners clear the 3-button bar.
-          val navBarHeight = if (isNavBarVisible) 64.dp + navBarBottomInset else navBarBottomInset
+          val navBarHeight = if (isNavBarVisible) GlassNavTotalHeight + navBarBottomInset else navBarBottomInset
           
           CompositionLocalProvider(
             LocalNavigationBarHeight provides navBarHeight,
@@ -543,6 +606,12 @@ object MainScreen : Screen {
 
   }
 }
+
+// Floating glass pill nav: bar height + gap above the device inset. Content and the
+// mini player dock above GlassNavTotalHeight + inset so nothing hides behind the pill.
+private val GlassNavBarHeight = 64.dp
+private val GlassNavBottomMargin = 12.dp
+private val GlassNavTotalHeight = GlassNavBarHeight + GlassNavBottomMargin
 
 // CompositionLocal for navigation bar height
 val LocalNavigationBarHeight = compositionLocalOf { 0.dp }
