@@ -31,8 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
-import xyz.mpv.rex.presentation.components.liquidGlassSheen
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -321,14 +319,6 @@ fun MiniPlayer(
         )
         .clip(shape)
         .background(surfaceScheme.surfaceContainerHigh)
-        // AGSL glass sheen over the artwork-tinted fill (API 33+, no-op below).
-        // Not true refraction: the sheet morphs in the activity window, so there
-        // is no capturable backdrop layer here.
-        .liquidGlassSheen(
-          dark = surfaceScheme.surfaceContainerHigh.luminance() < 0.5f,
-          cornerRadiusPx = { with(density) { currentCornerRadius.toPx() } },
-          amoled = surfaceScheme.surfaceContainerHigh == Color.Black,
-        )
         .miniPlayerSheetGestures(
           state = morph,
           barHeightPx = { barHeightPx },
