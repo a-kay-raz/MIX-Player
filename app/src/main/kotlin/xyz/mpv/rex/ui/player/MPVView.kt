@@ -410,9 +410,16 @@ class MPVView(
     MPVLib.setOptionString("audio-pitch-correction", audioPreferences.audioPitchCorrection.get().toString())
     MPVLib.setOptionString("volume-max", (audioPreferences.volumeBoostCap.get() + 100).toString())
     
-    // Volume normalization using dynamic audio normalization filter
-    if (audioPreferences.volumeNormalization.get()) {
-      MPVLib.setOptionString("af", "dynaudnorm")
+    MPVLib.setOptionString("audio-channels", audioPreferences.audioChannels.get().value)
+    // Whole af chain from the single builder; only set when non-empty so a
+    // user mpv.conf af is not wiped when every audio filter is off.
+    val afChain = AudioFilterChain.build(
+      channels = audioPreferences.audioChannels.get(),
+      volumeNormalization = audioPreferences.volumeNormalization.get(),
+      nightMode = audioPreferences.nightMode.get(),
+    )
+    if (afChain.isNotEmpty()) {
+      MPVLib.setOptionString("af", afChain)
     }
   }
 

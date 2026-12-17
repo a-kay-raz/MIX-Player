@@ -1478,15 +1478,47 @@ class PlayerActivity :
     pipController.pipHelper
   }
 
+  // Last af chain this activity wrote; null until first write so an empty
+  // chain never wipes a user mpv.conf af, but toggling filters off after
+  // they were on does clear our chain.
+  private var lastAppliedAfChain: String? = null
+
+  private suspend fun applyAudioPreferences() {
+    awaitMpvReady()
+    runCatching {
+      val channels = audioPreferences.audioChannels.get()
+      safeSetPropertyString("audio-channels", channels.value)
+      val afChain = AudioFilterChain.build(
+        channels = channels,
+        volumeNormalization = audioPreferences.volumeNormalization.get(),
+        nightMode = audioPreferences.nightMode.get(),
+      )
+      if (afChain != lastAppliedAfChain && (afChain.isNotEmpty() || lastAppliedAfChain != null)) {
+        safeSetPropertyString("af", afChain)
+        lastAppliedAfChain = afChain
+      }
+      MPVLib.setPropertyBoolean(
+        "audio-pitch-correction",
+        audioPreferences.audioPitchCorrection.get(),
+      )
+    }.onFailure { e ->
+      Log.e(TAG, "Error applying audio preferences", e)
+    }
+  }
+
   private fun setupAudio() {
-    audioPreferences.audioChannels.get().let { channels ->
+    // Live-apply: Settings and the player audio sheet write the same prefs;
+    // this collector is the only runtime writer of audio-channels/af/pitch,
+    // so a change anywhere applies to the running player immediately and
+    // the af chain is always rebuilt whole by AudioFilterChain.
+    listOf(
+      audioPreferences.audioChannels.changes(),
+      audioPreferences.volumeNormalization.changes(),
+      audioPreferences.nightMode.changes(),
+      audioPreferences.audioPitchCorrection.changes(),
+    ).forEach { flow ->
       lifecycleScope.launch {
-        awaitMpvReady()
-        runCatching {
-          safeSetPropertyString(channels.property, channels.value)
-        }.onFailure { e ->
-          Log.e(TAG, "Error setting audio channels: ${channels.property}=${channels.value}", e)
-        }
+        flow.collect { applyAudioPreferences() }
       }
     }
 

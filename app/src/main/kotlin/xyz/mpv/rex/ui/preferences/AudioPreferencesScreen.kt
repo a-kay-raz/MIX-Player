@@ -80,6 +80,7 @@ object AudioPreferencesScreen : Screen {
             val preferredLanguages by preferences.preferredLanguages.collectAsState()
             val audioPitchCorrection by preferences.audioPitchCorrection.collectAsState()
             val volumeNormalization by preferences.volumeNormalization.collectAsState()
+            val nightMode by preferences.nightMode.collectAsState()
             val audioChannel by preferences.audioChannels.collectAsState()
             val volumeBoostCap by preferences.volumeBoostCap.collectAsState()
 
@@ -152,6 +153,24 @@ object AudioPreferencesScreen : Screen {
                       stringResource(R.string.pref_audio_volume_normalization_summary),
                       color = MaterialTheme.colorScheme.outline,
                     ) 
+                  },
+                )
+              }
+
+              GroupedPreferenceCard(
+                color = cardColor, tonalElevation = 0.dp,
+                position = GroupPosition.MIDDLE,
+                highlightKey = R.string.pref_audio_night_mode_title,
+              ) {
+                SwitchPreference(
+                  value = nightMode,
+                  onValueChange = { preferences.nightMode.set(it) },
+                  title = { Text(stringResource(R.string.pref_audio_night_mode_title)) },
+                  summary = {
+                    Text(
+                      stringResource(R.string.pref_audio_night_mode_summary),
+                      color = MaterialTheme.colorScheme.outline,
+                    )
                   },
                 )
               }

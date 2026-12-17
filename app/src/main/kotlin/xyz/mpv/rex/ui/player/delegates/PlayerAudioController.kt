@@ -20,13 +20,27 @@ class PlayerAudioController(
   private val onPausePlayback: () -> Unit,
   private val onUnpausePlayback: () -> Unit,
   private val isPlayerPaused: () -> Boolean,
-  private val onDuckVolume: (factor: Float) -> Unit = { factor ->
-    MPVLib.command("multiply", "volume", factor.toString())
-  },
 ) {
   private var audioFocusRequest: AudioFocusRequest? = null
   private var restoreAudioFocus: () -> Unit = {}
   private var noisyReceiverRegistered = false
+  // Exact volume before ducking; null when not ducked. Restoring the saved
+  // value (instead of multiplying back) survives user volume changes and
+  // repeated duck events.
+  private var preDuckVolume: Double? = null
+
+  private fun duckVolume() {
+    if (preDuckVolume != null) return // already ducked; keep original value
+    val current = runCatching { MPVLib.getPropertyDouble("volume") }.getOrNull() ?: return
+    preDuckVolume = current
+    runCatching { MPVLib.setPropertyDouble("volume", current * 0.5) }
+  }
+
+  private fun unduckVolume() {
+    val saved = preDuckVolume ?: return
+    preDuckVolume = null
+    runCatching { MPVLib.setPropertyDouble("volume", saved) }
+  }
 
   private val noisyReceiver =
     object : BroadcastReceiver() {
@@ -57,10 +71,13 @@ class PlayerAudioController(
         }
 
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-          // Lower volume temporarily
-          onDuckVolume(0.5f)
+          // Lower volume temporarily; compose with any pending restore so
+          // a duck during a transient loss does not lose the unpause.
+          val oldRestore = restoreAudioFocus
+          duckVolume()
           restoreAudioFocus = {
-            onDuckVolume(2.0f)
+            oldRestore()
+            unduckVolume()
           }
         }
 
@@ -130,6 +147,7 @@ class PlayerAudioController(
    * Abandons audio focus if requested.
    */
   fun abandonAudioFocus() {
+    unduckVolume()
     if (restoreAudioFocus != {}) {
       audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
       restoreAudioFocus = {}

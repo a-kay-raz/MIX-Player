@@ -1187,6 +1187,14 @@ object SearchablePreferences {
                 targetIndex = 1,
             ))
             add(SearchablePreference(
+                titleRes = R.string.pref_audio_night_mode_title,
+                summaryRes = R.string.pref_audio_night_mode_summary,
+                keywords = listOf("night", "mode", "dialogue", "compressor", "audio", "sound"),
+                category = "Audio",
+                screen = AudioPreferencesScreen,
+                targetIndex = 1,
+            ))
+            add(SearchablePreference(
                 titleRes = R.string.pref_audio_channels,
                 keywords = listOf("channels", "audio", "stereo", "surround", "output", "sound"),
                 category = "Audio",

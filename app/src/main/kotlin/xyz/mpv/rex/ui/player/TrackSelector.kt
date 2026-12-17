@@ -155,9 +155,7 @@ class TrackSelector(
     if (targetTitle.isNotEmpty() && targetLang.isNotEmpty()) {
       tracks.firstOrNull {
         it.title.trim().lowercase() == targetTitle &&
-          (it.lang.trim().lowercase() == targetLang ||
-           it.lang.startsWith(targetLang) ||
-           targetLang.startsWith(it.lang))
+          LanguageMatching.sameLanguage(it.lang, targetLang)
       }?.let { return it }
     }
 
@@ -171,9 +169,7 @@ class TrackSelector(
     // 3. Match non-empty lang when title is empty
     if (targetTitle.isEmpty() && targetLang.isNotEmpty()) {
       tracks.firstOrNull {
-        (it.lang.trim().lowercase() == targetLang ||
-         it.lang.startsWith(targetLang) ||
-         targetLang.startsWith(it.lang))
+        LanguageMatching.sameLanguage(it.lang, targetLang)
       }?.let { return it }
     }
 
@@ -272,7 +268,7 @@ class TrackSelector(
       if (preferredLangs.isNotEmpty()) {
         for (prefLang in preferredLangs) {
           for (track in audioTracks) {
-            if (track.lang == prefLang || track.lang.startsWith(prefLang)) {
+            if (LanguageMatching.matches(prefLang, track.lang, track.title)) {
               if (ignoreKeywords.none { track.title.contains(it) }) {
                 if (currentAid == track.id) {
                   Log.d(TAG, "Smart Audio: Selected ${track.lang} (id=${track.id}) [Already Active. Skipping Change.]")
@@ -434,7 +430,7 @@ class TrackSelector(
       if (isAnimeContext) {
         for (prefLang in preferredLangs) {
           for (track in subTracks) {
-            if (track.lang == prefLang || track.lang.startsWith(prefLang)) {
+            if (LanguageMatching.matches(prefLang, track.lang, track.title)) {
               if (track.title.contains("dialogue") || track.title.contains("full") || track.title.contains("script")) {
                 if (currentSid == track.id) {
                   Log.d(TAG, "Smart Sub: Anime Dialogue matched (id=${track.id}) [Already Active. Skipping Change.]")
@@ -453,7 +449,7 @@ class TrackSelector(
       // PASS B: CLEAN LANGUAGE MATCH
       for (prefLang in preferredLangs) {
         for (track in subTracks) {
-          if (track.lang == prefLang || track.lang.startsWith(prefLang)) {
+          if (LanguageMatching.matches(prefLang, track.lang, track.title)) {
             if (ignoreSubs.none { track.title.contains(it) } && !track.forced && !track.hearing) {
               if (currentSid == track.id) {
                 Log.d(TAG, "Smart Sub: Clean Match (id=${track.id}) [Already Active. Skipping Change.]")
@@ -471,7 +467,7 @@ class TrackSelector(
       // PASS C: LAST RESORT MATCHING
       for (prefLang in preferredLangs) {
         for (track in subTracks) {
-          if (track.lang == prefLang || track.lang.startsWith(prefLang)) {
+          if (LanguageMatching.matches(prefLang, track.lang, track.title)) {
             if (currentSid == track.id) {
               Log.d(TAG, "Smart Sub: Fallback Match (id=${track.id}) [Already Active. Skipping Change.]")
             } else {

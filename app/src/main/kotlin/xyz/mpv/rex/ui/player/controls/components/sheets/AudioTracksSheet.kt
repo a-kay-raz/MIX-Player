@@ -15,6 +15,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
@@ -29,7 +30,6 @@ import xyz.mpv.rex.preferences.AudioChannels
 import xyz.mpv.rex.preferences.AudioPreferences
 import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.ui.player.TrackNode
-import `is`.xyz.mpv.MPVLib
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import org.koin.compose.koinInject
@@ -113,19 +113,36 @@ fun AudioTracksSheet(
             AudioChannels.entries.forEach {
               FilterChip(
                 selected = audioChannels == it,
-                onClick = {
-                  audioPreferences.audioChannels.set(it)
-                  if (it == AudioChannels.ReverseStereo) {
-                    MPVLib.setPropertyString(AudioChannels.AutoSafe.property, AudioChannels.AutoSafe.value)
-                  } else {
-                    MPVLib.setPropertyString(AudioChannels.ReverseStereo.property, "")
-                  }
-                  MPVLib.setPropertyString(it.property, it.value)
-                },
+                // Pref only: PlayerActivity observes audio prefs and applies
+                // channels + the whole af chain live, so filters never clash.
+                onClick = { audioPreferences.audioChannels.set(it) },
                 label = { Text(text = stringResource(id = it.title)) },
                 leadingIcon = null,
               )
             }
+          }
+          val nightMode by audioPreferences.nightMode.collectAsState()
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(id = R.string.pref_audio_night_mode_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = stringResource(id = R.string.pref_audio_night_mode_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = nightMode,
+              onCheckedChange = { audioPreferences.nightMode.set(it) },
+            )
           }
         }
       }
