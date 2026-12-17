@@ -69,11 +69,7 @@ fun CurrentChapter(
   val borderColor = resolved.border
   val hideBackground = !style.showBackground
 
-  val timeColor = when {
-    matchTheme -> MaterialTheme.colorScheme.primary
-    enableGlass -> Color.White
-    else -> MaterialTheme.colorScheme.primary
-  }
+  val timeColor = MaterialTheme.colorScheme.primary
 
   val glassModifier = if (resolved.useGlass) {
     Modifier.glassSurface(

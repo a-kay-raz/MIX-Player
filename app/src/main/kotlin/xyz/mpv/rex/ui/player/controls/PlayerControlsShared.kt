@@ -81,6 +81,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -145,26 +147,20 @@ fun RenderPlayerButton(
   val hideBackground = !style.showBackground
 
   val activeBorderAlpha = if (style.showBorder) style.borderOpacity else 0f
+  // Active state follows the app theme accent in every mode (glass included).
   val activeSurfaceColor = when {
     !style.showBackground -> Color.Transparent
-    enableGlass -> Color.White.copy(alpha = 0.20f * style.backgroundOpacity)
-    matchTheme -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
+    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
     else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f * style.backgroundOpacity)
   }
 
-  val activeContentColor = when {
-    enableGlass -> Color.White
-    matchTheme -> {
-      if (!style.showBackground) MaterialTheme.colorScheme.secondary
-      else MaterialTheme.colorScheme.onSecondaryContainer
-    }
-    else -> MaterialTheme.colorScheme.primary
-  }
+  val activeContentColor = MaterialTheme.colorScheme.primary
 
   val activeBorderColor = when {
     !style.showBackground || activeBorderAlpha <= 0f -> null
-    enableGlass -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f * activeBorderAlpha))
-    matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f * activeBorderAlpha))
+    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
+    matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f * activeBorderAlpha))
     else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f * activeBorderAlpha))
   }
 
@@ -230,7 +226,10 @@ fun RenderPlayerButton(
               mediaTitle ?: "",
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
-              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.primary,
+              style = MaterialTheme.typography.bodyMedium.copy(
+                shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 1f), 4f),
+              ),
               modifier = Modifier.weight(1f, fill = false),
             )
             viewModel.getPlaylistInfo()?.let { playlistInfo ->
@@ -288,7 +287,10 @@ fun RenderPlayerButton(
               mediaTitle ?: "",
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
-              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.primary,
+              style = MaterialTheme.typography.bodyMedium.copy(
+                shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 1f), 4f),
+              ),
               modifier = Modifier.weight(1f, fill = false),
             )
             viewModel.getPlaylistInfo()?.let { playlistInfo ->
@@ -1554,6 +1556,7 @@ fun RenderPlayerButton(
       ControlsButton(
         icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
         onClick = { viewModel.handleMediaPlayPause() },
+        color = MaterialTheme.colorScheme.primary,
         enabled = interactive,
         modifier = Modifier.size(buttonSize),
       )

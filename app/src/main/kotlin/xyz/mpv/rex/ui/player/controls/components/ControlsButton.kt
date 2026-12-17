@@ -76,27 +76,22 @@ fun ControlsButton(
   val colors = style.surfaceColors(inDock = inDock, useGlass = enableGlass, matchTheme = matchTheme)
   val hideBackground = !style.showBackground
 
+  // Active state follows the app theme accent in every mode (glass included):
+  // accent icon on an accent wash, like the nav pill selected tab.
   val activeSurfaceColor = when {
     hideBackground -> Color.Transparent
-    enableGlass -> Color.White.copy(alpha = 0.20f * style.backgroundOpacity)
-    matchTheme -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
+    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
     else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f * style.backgroundOpacity)
   }
 
-  val activeContentColor = when {
-    enableGlass -> Color.White
-    matchTheme -> {
-      if (hideBackground) MaterialTheme.colorScheme.secondary
-      else MaterialTheme.colorScheme.onSecondaryContainer
-    }
-    else -> MaterialTheme.colorScheme.primary
-  }
+  val activeContentColor = MaterialTheme.colorScheme.primary
 
   val activeBorderAlpha = if (style.showBorder) style.borderOpacity else 0f
   val activeBorderColor = when {
     hideBackground || activeBorderAlpha <= 0f -> null
-    enableGlass -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f * activeBorderAlpha))
-    matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f * activeBorderAlpha))
+    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
+    matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f * activeBorderAlpha))
     else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f * activeBorderAlpha))
   }
 
@@ -172,7 +167,7 @@ fun ControlsButton(
       Icon(
         imageVector = icon,
         contentDescription = title,
-        tint = if (hideBackground && isActive) normalContentColor else contentColor,
+        tint = contentColor,
         modifier =
           Modifier
             .padding(MaterialTheme.spacing.smaller)
@@ -188,7 +183,7 @@ fun ControlsButton(
               .padding(bottom = 3.dp)
               .size(width = 12.dp, height = 2.dp)
               .clip(CircleShape)
-              .background(normalContentColor),
+              .background(activeContentColor),
         )
       }
     }
