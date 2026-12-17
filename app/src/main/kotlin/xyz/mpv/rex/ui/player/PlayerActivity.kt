@@ -194,7 +194,6 @@ class PlayerActivity :
       onPausePlayback = { viewModel.pause() },
       onUnpausePlayback = { viewModel.unpause() },
       isPlayerPaused = { viewModel.paused ?: false },
-      onDuckVolume = { factor -> MPVLib.command("multiply", "volume", factor.toString()) },
     )
   }
 
