@@ -367,7 +367,7 @@ object MainScreen : Screen {
       ShortNavigationBarDefaults.windowInsets.asPaddingValues().calculateBottomPadding()
     LaunchedEffect(navBarVisibleForSheet, navBarInsetForSheet) {
       _miniPlayerBottomChromeHeight.value =
-        if (navBarVisibleForSheet) GlassNavTotalHeight + navBarInsetForSheet else navBarInsetForSheet
+        if (navBarVisibleForSheet) GlassNavTotalHeight + GlassNavMiniPlayerGap + navBarInsetForSheet else navBarInsetForSheet
     }
     // While this screen is pushed over (or not composed), it publishes nothing; the activity then
     // falls back to treating the bar as absent rather than guessing.
@@ -587,7 +587,7 @@ object MainScreen : Screen {
           // bar and consumes this height for its in-page UI padding instead (see ShortPageItem).
           // If the bottom bar is hidden, the content sheet still reserves the device inset so
           // its rounded corners clear the 3-button bar.
-          val navBarHeight = if (isNavBarVisible) GlassNavTotalHeight + navBarBottomInset else navBarBottomInset
+          val navBarHeight = if (isNavBarVisible) GlassNavTotalHeight + GlassNavContentGap + navBarBottomInset else navBarBottomInset
           
           CompositionLocalProvider(
             LocalNavigationBarHeight provides navBarHeight,
@@ -607,11 +607,16 @@ object MainScreen : Screen {
   }
 }
 
-// Floating glass pill nav: bar height + gap above the device inset. Content and the
-// mini player dock above GlassNavTotalHeight + inset so nothing hides behind the pill.
+// Floating glass pill nav: bar height + small gap above the device inset, so the pill
+// sits low near the screen edge (inset still respected, no gesture-bar collision).
+// Content reserves GlassNavTotalHeight + GlassNavContentGap + inset: the extra gap keeps
+// the content card's rounded bottom edge visibly separate from the pill instead of flush
+// against its top. The mini player docks GlassNavMiniPlayerGap above the pill.
 private val GlassNavBarHeight = 64.dp
-private val GlassNavBottomMargin = 12.dp
+private val GlassNavBottomMargin = 4.dp
 private val GlassNavTotalHeight = GlassNavBarHeight + GlassNavBottomMargin
+private val GlassNavContentGap = 12.dp
+private val GlassNavMiniPlayerGap = 8.dp
 
 // CompositionLocal for navigation bar height
 val LocalNavigationBarHeight = compositionLocalOf { 0.dp }
