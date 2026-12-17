@@ -307,6 +307,28 @@ object AppearancePreferencesScreen : Screen {
                     }
 
                     item {
+                        val showNavigationBarNames by preferences.showNavigationBarNames.collectAsState()
+                        GroupedListColumn {
+                            GroupedPreferenceCard(
+                                color = cardColor, tonalElevation = 0.dp,
+                                position = GroupPosition.ONLY,
+                                highlightKey = R.string.pref_appearance_show_navigation_bar_names_title,
+                            ) {
+                                SwitchPreference(
+                                    value = showNavigationBarNames,
+                                    onValueChange = { preferences.showNavigationBarNames.set(it) },
+                                    title = { Text(text = stringResource(id = R.string.pref_appearance_show_navigation_bar_names_title)) },
+                                    summary = {
+                                        Text(
+                                            text = stringResource(id = R.string.pref_appearance_show_navigation_bar_names_summary),
+                                            color = MaterialTheme.colorScheme.outline,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.padding(top = 8.dp))
+
                         val enableShorts by browserPreferences.enableShorts.collectAsState()
                         val enableTabYou by browserPreferences.enableTabYou.collectAsState()
                         val enableTabRecents by browserPreferences.enableTabRecents.collectAsState()

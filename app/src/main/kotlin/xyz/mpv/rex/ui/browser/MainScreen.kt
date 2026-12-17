@@ -214,6 +214,11 @@ object MainScreen : Screen {
     val enableTabStream by browserPreferences.enableTabStream.collectAsState()
     val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
     val motionPreset by appearancePreferences.navigationMotionStyle.collectAsState()
+    val showNavigationBarNames by appearancePreferences.showNavigationBarNames.collectAsState()
+    // Names hidden = icons only, so the pill slims down; content reserve and
+    // the mini player dock follow the same total so no extra gap opens up.
+    val glassNavBarHeight = if (showNavigationBarNames) GlassNavBarHeight else GlassNavBarHeightNoNames
+    val glassNavTotalHeight = glassNavBarHeight + GlassNavBottomMargin
     val customProfileImagePath by appearancePreferences.customProfileImagePath.collectAsState()
 
     val customAvatarBitmap = remember(customProfileImagePath) {
@@ -365,9 +370,9 @@ object MainScreen : Screen {
     val navBarVisibleForSheet = !hideNavigationBar && visibleTabs.size > 1
     val navBarInsetForSheet =
       ShortNavigationBarDefaults.windowInsets.asPaddingValues().calculateBottomPadding()
-    LaunchedEffect(navBarVisibleForSheet, navBarInsetForSheet) {
+    LaunchedEffect(navBarVisibleForSheet, navBarInsetForSheet, glassNavTotalHeight) {
       _miniPlayerBottomChromeHeight.value =
-        if (navBarVisibleForSheet) GlassNavTotalHeight + GlassNavMiniPlayerGap + navBarInsetForSheet else navBarInsetForSheet
+        if (navBarVisibleForSheet) glassNavTotalHeight + GlassNavMiniPlayerGap + navBarInsetForSheet else navBarInsetForSheet
     }
     // While this screen is pushed over (or not composed), it publishes nothing; the activity then
     // falls back to treating the bar as absent rather than guessing.
@@ -450,7 +455,7 @@ object MainScreen : Screen {
                     start = 16.dp, end = 16.dp,
                     bottom = navBarBottomInset + GlassNavBottomMargin,
                   )
-                  .height(GlassNavBarHeight)
+                  .height(glassNavBarHeight)
                   .softFloatingShadow(pillShape, MiniPlayerDefaults.FloatingElevation)
                   .clip(pillShape)
                   .background(
@@ -506,7 +511,7 @@ object MainScreen : Screen {
                     )
                     Column(
                       modifier = Modifier
-                        .weight(if (crowded && isSelected) 1.5f else 1f)
+                        .weight(if (showNavigationBarNames && crowded && isSelected) 1.5f else 1f)
                         .fillMaxSize()
                         .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
                         .clip(pillShape)
@@ -548,6 +553,7 @@ object MainScreen : Screen {
                       } else if (tab.rexIcon != null) {
                         RexIcon(
                           icon = tab.rexIcon,
+                          contentDescription = tab.label,
                           isFilled = isSelected,
                           modifier = Modifier.size(24.dp),
                           tint = itemColor,
@@ -556,8 +562,9 @@ object MainScreen : Screen {
                         Icon(tab.icon, contentDescription = tab.label, tint = itemColor)
                       }
                       // Crowded (6-7 tabs): only the selected tab keeps its label, like the
-                      // reference; with 5 or fewer every tab is labelled.
-                      if (!crowded || isSelected) {
+                      // reference; with 5 or fewer every tab is labelled. Names hidden in
+                      // Appearance removes every label (icons keep contentDescription).
+                      if (showNavigationBarNames && (!crowded || isSelected)) {
                         Text(
                           text = tab.label,
                           color = itemColor,
@@ -605,7 +612,7 @@ object MainScreen : Screen {
           // bar and consumes this height for its in-page UI padding instead (see ShortPageItem).
           // If the bottom bar is hidden, the content sheet still reserves the device inset so
           // its rounded corners clear the 3-button bar.
-          val navBarHeight = if (isNavBarVisible) GlassNavTotalHeight + GlassNavContentGap + navBarBottomInset else navBarBottomInset
+          val navBarHeight = if (isNavBarVisible) glassNavTotalHeight + GlassNavContentGap + navBarBottomInset else navBarBottomInset
           
           CompositionLocalProvider(
             LocalNavigationBarHeight provides navBarHeight,
@@ -627,12 +634,13 @@ object MainScreen : Screen {
 
 // Floating glass pill nav: bar height + small gap above the device inset, so the pill
 // sits low near the screen edge (inset still respected, no gesture-bar collision).
-// Content reserves GlassNavTotalHeight + GlassNavContentGap + inset: the extra gap keeps
+// Content reserves pill total height + GlassNavContentGap + inset: the extra gap keeps
 // the content card's rounded bottom edge visibly separate from the pill instead of flush
 // against its top. The mini player docks GlassNavMiniPlayerGap above the pill.
 private val GlassNavBarHeight = 64.dp
+// Icons-only pill (names hidden in Appearance): slimmer, same icon/bubble.
+private val GlassNavBarHeightNoNames = 52.dp
 private val GlassNavBottomMargin = 4.dp
-private val GlassNavTotalHeight = GlassNavBarHeight + GlassNavBottomMargin
 
 private val GlassNavContentGap = 12.dp
 private val GlassNavMiniPlayerGap = 8.dp

@@ -32,6 +32,8 @@ class AppearancePreferences(
   val onboardingCompleted = preferenceStore.getBoolean("onboarding_completed", false)
   val materialYou = preferenceStore.getBoolean("material_you", true)
   val amoledMode = preferenceStore.getBoolean("amoled_mode", false)
+  /** Bottom navigation pill tab names; OFF = icons only, slimmer pill. */
+  val showNavigationBarNames = preferenceStore.getBoolean("show_navigation_bar_names", true)
   val matchPlayerControlsToTheme = preferenceStore.getBoolean("match_player_controls_to_theme", false)
   val useSystemFont = preferenceStore.getBoolean("use_system_font", false)
   val unlimitedNameLines = preferenceStore.getBoolean("unlimited_name_lines", false)

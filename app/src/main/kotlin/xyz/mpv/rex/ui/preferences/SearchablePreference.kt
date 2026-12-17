@@ -132,6 +132,14 @@ object SearchablePreferences {
                 targetIndex = 5,
             ))
             add(SearchablePreference(
+                titleRes = R.string.pref_appearance_show_navigation_bar_names_title,
+                summaryRes = R.string.pref_appearance_show_navigation_bar_names_summary,
+                keywords = listOf("navigation bar", "names", "labels", "hide names", "show names", "icons only", "bottom bar", "tabs", "slim"),
+                category = "Appearance",
+                screen = AppearancePreferencesScreen,
+                targetIndex = 5,
+            ))
+            add(SearchablePreference(
                 titleRes = R.string.pref_appearance_tab_home_title,
                 summaryRes = R.string.pref_appearance_tab_home_summary,
                 keywords = listOf("home", "tab", "navigation", "bottom bar"),
