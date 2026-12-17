@@ -56,9 +56,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -213,6 +216,7 @@ object MainScreen : Screen {
     val glassBackdropLayer = rememberGraphicsLayer()
     var glassContentPos by remember { mutableStateOf(Offset.Zero) }
     var glassPillPos by remember { mutableStateOf(Offset.Zero) }
+    var glassPillSize by remember { mutableStateOf(IntSize.Zero) }
     val browserPreferences = koinInject<BrowserPreferences>()
     val appearancePreferences = koinInject<AppearancePreferences>()
     val miniPlayerStateManager = koinInject<MiniPlayerStateManager>()
@@ -454,7 +458,10 @@ object MainScreen : Screen {
                     bottom = navBarBottomInset + GlassNavBottomMargin,
                   )
                   .height(GlassNavBarHeight)
-                  .onGloballyPositioned { glassPillPos = it.positionInRoot() }
+                  .onGloballyPositioned {
+                    glassPillPos = it.positionInRoot()
+                    glassPillSize = it.size
+                  }
                   .softFloatingShadow(pillShape, MiniPlayerDefaults.FloatingElevation)
                   .clip(pillShape)
                   .background(
@@ -475,7 +482,7 @@ object MainScreen : Screen {
                     if (isShortsTabActive) Modifier
                     else Modifier.liquidGlassRefraction(
                       backdrop = glassBackdropLayer,
-                      backdropOffset = { glassPillPos - glassContentPos },
+                      regionOffset = { Offset(-GlassBackdropMarginPx, -GlassBackdropMarginPx) },
                       dark = darkGlass,
                       cornerRadiusPx = glassCornerPx,
                     )
@@ -594,7 +601,22 @@ object MainScreen : Screen {
           .onGloballyPositioned { glassContentPos = it.positionInRoot() }
           .then(
             if (backdropIsShorts) Modifier
-            else Modifier.captureLiquidGlassBackdrop(glassBackdropLayer)
+            else Modifier.captureLiquidGlassBackdrop(glassBackdropLayer) {
+              // Only the strip behind the pill is captured (half resolution in
+              // LiquidGlass.kt); full-screen capture was the heating cost.
+              if (glassPillSize == IntSize.Zero) {
+                null
+              } else {
+                Rect(
+                  offset = glassPillPos - glassContentPos -
+                    Offset(GlassBackdropMarginPx, GlassBackdropMarginPx),
+                  size = Size(
+                    glassPillSize.width + GlassBackdropMarginPx * 2f,
+                    glassPillSize.height + GlassBackdropMarginPx * 2f,
+                  ),
+                )
+              }
+            }
           )
       ) {
         val fabBottomPadding = 64.dp
@@ -649,6 +671,10 @@ object MainScreen : Screen {
 private val GlassNavBarHeight = 64.dp
 private val GlassNavBottomMargin = 4.dp
 private val GlassNavTotalHeight = GlassNavBarHeight + GlassNavBottomMargin
+
+// Backdrop strip margin around the pill, px: refraction samples only inside the pill,
+// this just covers bilinear filtering at its edge.
+private const val GlassBackdropMarginPx = 16f
 private val GlassNavContentGap = 12.dp
 private val GlassNavMiniPlayerGap = 8.dp
 

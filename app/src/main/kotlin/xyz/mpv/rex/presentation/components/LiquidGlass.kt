@@ -4,6 +4,7 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -12,13 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.GraphicsLayer
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
-import kotlin.math.roundToInt
+import kotlin.math.ceil
 
 /**
  * AGSL liquid-glass refraction (iOS Liquid Glass style) for fixed overlay surfaces.
@@ -27,51 +30,60 @@ import kotlin.math.roundToInt
  * reason, every modifier here is a no-op and the caller's drawn glass (translucent
  * gradient + rim) shows exactly as before. Glass must never crash the app.
  *
- * True refraction needs the backdrop as a shader input: the content behind the surface
- * is recorded into a [GraphicsLayer] with [captureLiquidGlassBackdrop], and
- * [liquidGlassRefraction] re-draws that layer shifted into the surface's bounds through
+ * True refraction needs the backdrop as a shader input: only the strip of content
+ * behind the surface is recorded into a [GraphicsLayer] with
+ * [captureLiquidGlassBackdrop], and [liquidGlassRefraction] re-draws that strip through
  * a RuntimeShader that bends sampling near the rounded edge, tints, and adds rim/specular
  * highlights. Centre stays mostly clear so labels stay readable. No time uniform: the
  * shader only redraws when the backdrop or surface redraws, so a static screen costs
  * nothing extra.
  *
+ * Optimised for load/heat: the backdrop is captured only for the surface's strip (not
+ * the full screen) and both the backdrop and the shader pass run at half resolution —
+ * refraction is soft by nature, so the upscale is invisible, while pixel work drops by
+ * roughly 50x for capture and 4x for the shader versus full-screen/full-res. The shader
+ * uses capsule SDF math (the nav pill is a capsule) instead of finite-difference
+ * gradients: one length() per pixel instead of five rounded-box SDF evaluations.
+ *
  * Only for fixed overlay surfaces (nav pill, mini player). Never per-item in scrolling
  * lists/grids.
  */
 
+/** Backdrop + shader resolution scale. Half res is invisible through refraction. */
+private const val GLASS_SCALE = 0.5f
+
+// Shader coordinates are in half-resolution pixels (GLASS_SCALE), so the edge widths
+// below are half their on-screen values: 14 = 28px edge fade, 9 = 18px bend, and so on.
+// The pill is a capsule (radius = half height), so the SDF and its normal come from
+// one closest-point length() instead of five rounded-box evaluations.
 private const val REFRACTION_AGSL = """
 uniform shader backdrop;
 uniform float2 size;
 uniform float radius;
 uniform float dark;
 
-float sdRoundBox(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
 half4 main(float2 coord) {
     float2 center = size * 0.5;
-    float d = sdRoundBox(coord - center, center, radius);
-    // 1 at the edge, fading to 0 about 28px inside: refraction lives at the rim.
-    float edge = 1.0 - smoothstep(0.0, 28.0, -d);
-    float e = 1.5;
-    float dx = sdRoundBox(coord + float2(e, 0.0) - center, center, radius)
-             - sdRoundBox(coord - float2(e, 0.0) - center, center, radius);
-    float dy = sdRoundBox(coord + float2(0.0, e) - center, center, radius)
-             - sdRoundBox(coord - float2(0.0, e) - center, center, radius);
-    float2 n = float2(dx, dy);
-    n /= max(length(n), 0.0001);
-    // Pull the sample inwards near the rim: content bends/magnifies at the edge,
-    // like light through the curved edge of a glass pill.
-    float2 sampleCoord = coord - n * (edge * edge * 18.0);
+    float r = min(radius, center.y);
+    float2 p = coord - center;
+    float2 diff = p - float2(clamp(p.x, r - center.x, center.x - r), 0.0);
+    float len = length(diff);
+    float d = len - r;
+    // 1 at the edge, fading to 0 about 28 screen px inside: refraction lives at the rim.
+    float edge = 1.0 - smoothstep(0.0, 14.0, -d);
+    float2 sampleCoord = coord;
+    if (edge > 0.001 && len > 0.0001) {
+        // Pull the sample inwards near the rim: content bends/magnifies at the edge,
+        // like light through the curved edge of a glass pill.
+        sampleCoord = coord - (diff / len) * (edge * edge * 9.0);
+    }
     half4 c = backdrop.eval(sampleCoord);
     float lum = dot(c.rgb, half3(0.299, 0.587, 0.114));
     c.rgb = mix(half3(lum), c.rgb, 1.15);
     half3 tint = dark > 0.5 ? half3(0.05, 0.05, 0.06) : half3(1.0, 1.0, 1.0);
     c.rgb = mix(c.rgb, tint, dark > 0.5 ? 0.38 : 0.45);
     float sheen = (1.0 - smoothstep(0.0, 0.55, coord.y / size.y)) * 0.10;
-    float rim = (1.0 - smoothstep(0.0, 2.5, abs(d + 1.0)))
+    float rim = (1.0 - smoothstep(0.0, 1.25, abs(d + 0.5)))
         * (coord.y < size.y * 0.6 ? 0.50 : 0.18);
     c.rgb += half3(sheen + rim * (dark > 0.5 ? 0.70 : 0.90));
     return half4(c.rgb, 1.0);
@@ -115,34 +127,57 @@ private fun rememberLiquidGlassShader(source: String): RuntimeShader? =
   }
 
 /**
- * Records this content into [layer] (for glass surfaces above it to refract) and draws
- * it normally. No-op when liquid glass is unsupported, so older devices pay nothing.
+ * Draws this content normally, then records only [region] of it (in this content's
+ * local px coordinates, at half resolution) into [layer] for a glass surface above to
+ * refract. Recording just the strip behind the surface — instead of the full screen —
+ * is the main cost saving; the clipped second draw is culled to that strip. A null or
+ * empty region skips capture. No-op when liquid glass is unsupported, so older devices
+ * pay nothing.
  */
-fun Modifier.captureLiquidGlassBackdrop(layer: GraphicsLayer): Modifier =
+fun Modifier.captureLiquidGlassBackdrop(
+  layer: GraphicsLayer,
+  region: () -> Rect?,
+): Modifier =
   if (!liquidGlassSupported) {
     this
   } else {
     drawWithContent {
+      drawContent()
+      val r = region() ?: return@drawWithContent
+      if (r.isEmpty) return@drawWithContent
       runCatching {
-        layer.record(IntSize(size.width.roundToInt(), size.height.roundToInt())) {
-          this@drawWithContent.drawContent()
+        layer.record(
+          IntSize(
+            ceil(r.width * GLASS_SCALE).toInt().coerceAtLeast(1),
+            ceil(r.height * GLASS_SCALE).toInt().coerceAtLeast(1),
+          )
+        ) {
+          withTransform({
+            scale(GLASS_SCALE, GLASS_SCALE, Offset.Zero)
+            translate(-r.left, -r.top)
+          }) {
+            clipRect(r.left, r.top, r.right, r.bottom) {
+              this@drawWithContent.drawContent()
+            }
+          }
         }
-        drawLayer(layer)
-      }.onFailure { drawContent() }
+      }
+      // On failure the previous backdrop (or the caller's drawn glass) stays; the
+      // content itself was already drawn above either way.
     }
   }
 
 /**
- * Draws [backdrop] refracted through this surface's rounded bounds, behind the surface's
- * own content. [backdropOffset] is this surface's top-left relative to the captured
- * content's top-left, in px. Caller keeps its drawn-glass gradient underneath as the
- * fallback; this only paints over it when the shader path works. Caller must clip to
- * the surface shape.
+ * Draws [backdrop] refracted through this capsule surface's bounds, behind the
+ * surface's own content. [regionOffset] is the captured region's top-left relative to
+ * this surface's top-left, in screen px. Caller keeps its drawn-glass gradient
+ * underneath as the fallback; this only paints over it when the shader path works.
+ * Caller must clip to the surface shape.
  */
 @Composable
 fun Modifier.liquidGlassRefraction(
   backdrop: GraphicsLayer,
-  backdropOffset: () -> Offset,
+  regionOffset: () -> Offset,
   dark: Boolean,
   cornerRadiusPx: Float,
 ): Modifier {
@@ -155,19 +190,46 @@ fun Modifier.liquidGlassRefraction(
       RenderEffect.createRuntimeShaderEffect(shader, "backdrop").asComposeRenderEffect()
     }.getOrNull()
   } ?: return this
+  SideEffect {
+    if (glassLayer.renderEffect != effect) glassLayer.renderEffect = effect
+  }
+  // Last uniforms sent to the shader; plain array, mutated in draw without snapshot
+  // invalidation, so unchanged size/dark costs no uniform uploads.
+  val lastUniforms = remember { floatArrayOf(-1f, -1f, -1f, -1f) }
   return drawBehind {
     runCatching {
-      shader.setFloatUniform("size", size.width, size.height)
-      shader.setFloatUniform("radius", cornerRadiusPx)
-      shader.setFloatUniform("dark", if (dark) 1f else 0f)
-      glassLayer.renderEffect = effect
-      val offset = backdropOffset()
-      glassLayer.record(IntSize(size.width.roundToInt(), size.height.roundToInt())) {
-        withTransform({ translate(-offset.x, -offset.y) }) {
+      val scaledWidth = ceil(size.width * GLASS_SCALE)
+      val scaledHeight = ceil(size.height * GLASS_SCALE)
+      val darkValue = if (dark) 1f else 0f
+      if (lastUniforms[0] != scaledWidth || lastUniforms[1] != scaledHeight ||
+        lastUniforms[2] != cornerRadiusPx || lastUniforms[3] != darkValue
+      ) {
+        shader.setFloatUniform("size", scaledWidth, scaledHeight)
+        shader.setFloatUniform("radius", cornerRadiusPx * GLASS_SCALE)
+        shader.setFloatUniform("dark", darkValue)
+        lastUniforms[0] = scaledWidth
+        lastUniforms[1] = scaledHeight
+        lastUniforms[2] = cornerRadiusPx
+        lastUniforms[3] = darkValue
+      }
+      val offset = regionOffset()
+      glassLayer.record(
+        IntSize(
+          scaledWidth.toInt().coerceAtLeast(1),
+          scaledHeight.toInt().coerceAtLeast(1),
+        )
+      ) {
+        withTransform({
+          translate(offset.x * GLASS_SCALE, offset.y * GLASS_SCALE)
+        }) {
           drawLayer(backdrop)
         }
       }
-      drawLayer(glassLayer)
+      // Upscale the half-resolution glass pass to the surface; refraction is soft,
+      // so the bilinear upscale is invisible.
+      withTransform({ scale(1f / GLASS_SCALE, 1f / GLASS_SCALE, Offset.Zero) }) {
+        drawLayer(glassLayer)
+      }
     }.onFailure { failed = true }
   }
 }
@@ -186,12 +248,24 @@ fun Modifier.liquidGlassSheen(
   val shader = rememberLiquidGlassShader(SHEEN_AGSL) ?: return this
   var failed by remember { mutableStateOf(false) }
   if (failed) return this
+  val brush = remember(shader) { ShaderBrush(shader) }
+  val lastUniforms = remember { floatArrayOf(-1f, -1f, -1f, -1f) }
   return drawBehind {
     runCatching {
-      shader.setFloatUniform("size", size.width, size.height)
-      shader.setFloatUniform("radius", cornerRadiusPx())
-      shader.setFloatUniform("dark", if (dark) 1f else 0f)
-      drawRect(brush = ShaderBrush(shader))
+      val radius = cornerRadiusPx()
+      val darkValue = if (dark) 1f else 0f
+      if (lastUniforms[0] != size.width || lastUniforms[1] != size.height ||
+        lastUniforms[2] != radius || lastUniforms[3] != darkValue
+      ) {
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform("radius", radius)
+        shader.setFloatUniform("dark", darkValue)
+        lastUniforms[0] = size.width
+        lastUniforms[1] = size.height
+        lastUniforms[2] = radius
+        lastUniforms[3] = darkValue
+      }
+      drawRect(brush = brush)
     }.onFailure { failed = true }
   }
 }
