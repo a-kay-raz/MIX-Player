@@ -101,6 +101,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
+import xyz.mpv.rex.presentation.components.amoledAwareCardBorder
+import xyz.mpv.rex.presentation.components.amoledAwareCardColor
 import xyz.mpv.rex.ui.browser.LocalNavigationBarHeight
 import xyz.mpv.rex.ui.browser.components.BrowserTopBar
 import xyz.mpv.rex.ui.browser.components.ContentSurfaceContainer
@@ -1936,49 +1938,60 @@ private fun StreamDetails(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
           ) {
             items(cast, key = { it.name }) { member ->
-              Column(modifier = Modifier.width(84.dp)) {
-                if (!member.photo.isNullOrBlank()) {
-                  PosterImage(
-                    url = member.photo,
-                    contentDescription = member.name,
-                    modifier = Modifier
-                      .width(84.dp)
-                      .aspectRatio(2f / 3f)
-                      .clip(RoundedCornerShape(14.dp)),
-                  )
-                } else {
-                  Box(
-                    modifier = Modifier
-                      .width(84.dp)
-                      .aspectRatio(2f / 3f)
-                      .clip(RoundedCornerShape(14.dp))
-                      .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Text(
-                      text = member.name.trim().firstOrNull()?.uppercase() ?: "?",
-                      style = MaterialTheme.typography.headlineMedium,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                      fontWeight = FontWeight.Bold,
+              // Normal rounded cast card: same family as the poster cards
+              // (14.dp photo radius), photo + name inside one rounded box.
+              // AMOLED gets the lifted fill + border so the box stays
+              // visible on pure black, like the settings rounded boxes.
+              Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = amoledAwareCardColor(MaterialTheme.colorScheme.surface),
+                border = amoledAwareCardBorder(),
+                modifier = Modifier.width(100.dp),
+              ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                  if (!member.photo.isNullOrBlank()) {
+                    PosterImage(
+                      url = member.photo,
+                      contentDescription = member.name,
+                      modifier = Modifier
+                        .width(84.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(12.dp)),
                     )
+                  } else {
+                    Box(
+                      modifier = Modifier
+                        .width(84.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Text(
+                        text = member.name.trim().firstOrNull()?.uppercase() ?: "?",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Bold,
+                      )
+                    }
                   }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                  text = member.name,
-                  style = MaterialTheme.typography.bodySmall,
-                  fontWeight = FontWeight.Medium,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                if (!member.character.isNullOrBlank()) {
+                  Spacer(modifier = Modifier.height(6.dp))
                   Text(
-                    text = member.character,
+                    text = member.name,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                   )
+                  if (!member.character.isNullOrBlank()) {
+                    Text(
+                      text = member.character,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.outline,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
                 }
               }
             }
