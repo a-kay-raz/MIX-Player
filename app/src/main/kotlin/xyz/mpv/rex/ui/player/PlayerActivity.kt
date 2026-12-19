@@ -1084,7 +1084,11 @@ class PlayerActivity :
     runCatching {
       MPVLib.setPropertyInt(
         "stream-buffer-size",
-        if (isTelegramStream) 1_048_576 else 131_072,
+        when {
+          isTelegramStream -> 1_048_576
+          isRemoteHttpStream -> 524_288
+          else -> 131_072
+        },
       )
     }
     runCatching {
@@ -1102,17 +1106,19 @@ class PlayerActivity :
       add("pause=yes")
       preparedState.startPositionSeconds?.let { add("start=$it") }
       if (isRemoteHttpStream) {
-        // Per-file only: a modest readahead cache for HTTP streams (mpv's
-        // default is ~1 s) so short network hiccups do not stall playback.
-        // Kept small on purpose: a 30 s/32 MiB cache fills, then the HTTP
-        // connection sits idle while it drains and file hosts/CDNs close
-        // idle connections — the next read then EOFs mid-file. 10 s keeps
-        // the connection active. cache-pause-wait stays at mpv's default
-        // so an underrun pauses cleanly instead of burst-reading.
+        // Per-file only: a deep readahead cache for HTTP streams. The old
+        // 10 s/16 MiB cap held only ~6 s of a 20 Mbps stream, so ordinary
+        // CDN speed dips stalled playback. 30 s/64 MiB absorbs dips and
+        // seek rebuffer; RAM cost is bounded by the byte cap. A full cache
+        // can idle the connection until a host closes it, but the ffmpeg
+        // reconnect options above reopen at the drop offset. After an
+        // underrun, wait for 2 s of cache before resuming (mpv default 1)
+        // so a marginal connection does not stutter in a pause/play loop.
         add("cache=yes")
-        add("demuxer-readahead-secs=10")
-        add("demuxer-max-bytes=16777216")
-        add("demuxer-max-back-bytes=4194304")
+        add("cache-pause-wait=2")
+        add("demuxer-readahead-secs=30")
+        add("demuxer-max-bytes=67108864")
+        add("demuxer-max-back-bytes=16777216")
       }
       if (isTelegramStream) {
         // Per-file only (reset on next file, global defaults untouched):
@@ -2167,6 +2173,18 @@ class PlayerActivity :
     property: String,
     value: Boolean,
   ) {
+    if (property == "paused-for-cache") {
+      // Buffering breadcrumbs for Dump logs only, no UI. Cache duration
+      // at the transition shows whether stalls are shallow-cache or a
+      // host slower than the stream bitrate.
+      val cacheSecs = runCatching {
+        MPVLib.getPropertyDouble("demuxer-cache-duration")
+      }.getOrNull()
+      recordStreamEvent(
+        "Buffering " + (if (value) "started" else "ended") +
+          ", cache=" + (cacheSecs?.let { "%.1fs".format(it) } ?: "unknown"),
+      )
+    }
     mpvEventDispatcher.dispatchProperty(property, value)
   }
 
@@ -2395,8 +2413,8 @@ class PlayerActivity :
             "start=$currentPos,pause=no,cache=yes,cache-pause-wait=0," +
               "demuxer-readahead-secs=30,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
           } else {
-            "start=$currentPos,pause=no,cache=yes," +
-              "demuxer-readahead-secs=10,demuxer-max-bytes=16777216,demuxer-max-back-bytes=4194304"
+            "start=$currentPos,pause=no,cache=yes,cache-pause-wait=2," +
+              "demuxer-readahead-secs=30,demuxer-max-bytes=67108864,demuxer-max-back-bytes=16777216"
           },
         )
       }.onFailure {
