@@ -916,6 +916,9 @@ private fun StreamHome(
       }
     }
   }
+  // Continue Watching play tap: MD3 rotating indicator over the home
+  // UI while the stream resolves and the player opens.
+  StreamStartingOverlay(visible = starting)
 }
 
 // ------------------------------------------------------------------ continue watching
@@ -2447,6 +2450,9 @@ private fun StreamDetails(
       }
     }
   }
+  // Resume play tap: MD3 rotating indicator over the details UI while
+  // the stream resolves and the player opens.
+  StreamStartingOverlay(visible = starting)
 }
 
 private fun episodeCode(video: StremioVideo): String =

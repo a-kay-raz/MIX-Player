@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,9 +38,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,10 +60,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -70,8 +82,108 @@ import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.preferences.SubtitlesPreferences
 import xyz.mpv.rex.ui.browser.states.EmptyState
-import xyz.mpv.rex.ui.browser.states.LoadingState
 import xyz.mpv.rex.ui.player.PlayerActivity
+
+// ------------------------------------------------------- loading indicator
+
+/**
+ * Material 3 expressive rounded rotating indicator (shape-morphing
+ * LoadingIndicator, same one the player buffering UI uses), in the
+ * theme accent. Used wherever StreaM waits on addons or on a stream
+ * starting, instead of the old pulsing icon / plain circular spinner.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun StreamMd3LoadingIndicator(
+  modifier: Modifier = Modifier,
+  size: Dp = 64.dp,
+  description: String = "Loading streams",
+) {
+  LoadingIndicator(
+    modifier = modifier
+      .size(size)
+      .semantics {
+        contentDescription = description
+        liveRegion = LiveRegionMode.Polite
+      },
+    color = MaterialTheme.colorScheme.primary,
+  )
+}
+
+/** Full-area streams loading: MD3 rotating indicator over the title. */
+@Composable
+private fun StreamsLoadingState(
+  title: String = "Loading streams",
+  message: String = "Asking your addons, please wait",
+  modifier: Modifier = Modifier,
+) {
+  Box(
+    modifier = modifier.fillMaxSize(),
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 48.dp, vertical = 24.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.Center,
+    ) {
+      StreamMd3LoadingIndicator(description = title)
+      Spacer(modifier = Modifier.height(20.dp))
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+        textAlign = TextAlign.Center,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+/**
+ * Overlay shown on top of the play UI after a stream tap, while
+ * subtitles resolve and the player opens. Blocks further taps (the
+ * starting guard already did); system Back behaviour is unchanged.
+ */
+@Composable
+internal fun StreamStartingOverlay(visible: Boolean) {
+  if (!visible) return
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f))
+      .pointerInput(Unit) { detectTapGestures { } },
+    contentAlignment = Alignment.Center,
+  ) {
+    Surface(
+      shape = RoundedCornerShape(28.dp),
+      color = MaterialTheme.colorScheme.surfaceContainerHigh,
+      tonalElevation = 6.dp,
+      shadowElevation = 8.dp,
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 32.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+      ) {
+        StreamMd3LoadingIndicator(size = 56.dp, description = "Loading stream")
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+          text = "Loading stream",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+    }
+  }
+}
 
 // ------------------------------------------------------------------ streams
 
@@ -201,11 +313,7 @@ internal fun StreamStreams(
       message = "None of your enabled addons provide streams for this title. " +
         "Add a stream addon in StreaM settings.",
     )
-    current.isEmpty() && pendingAddons > 0 -> LoadingState(
-      icon = Icons.Filled.PlayArrow,
-      title = "Loading streams",
-      message = "Asking your addons, please wait",
-    )
+    current.isEmpty() && pendingAddons > 0 -> StreamsLoadingState()
     current.isEmpty() -> Column(
       modifier = Modifier.fillMaxSize(),
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -334,7 +442,7 @@ internal fun StreamStreams(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            StreamMd3LoadingIndicator(size = 24.dp)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
               text = "Loading streams from $pendingAddons more addon" +
@@ -409,22 +517,16 @@ internal fun StreamStreams(
             }
           }
         }
-        if (visible.isEmpty()) {
+        if (visible.isEmpty() && pendingAddons > 0) {
+          StreamsLoadingState(modifier = Modifier.fillMaxWidth().weight(1f))
+        } else if (visible.isEmpty()) {
           // Every returned link was for another episode (or none for this
           // one yet). Say so plainly instead of showing wrong episodes.
           EmptyState(
             modifier = Modifier.fillMaxWidth().weight(1f),
             icon = Icons.Filled.Movie,
-            title = if (pendingAddons > 0) {
-              "Loading streams"
-            } else {
-              "No links for this episode"
-            },
-            message = if (pendingAddons > 0) {
-              "Asking your addons, please wait"
-            } else {
-              "No links for this episode from your addons."
-            },
+            title = "No links for this episode",
+            message = "No links for this episode from your addons.",
           )
         } else if (filtered.isEmpty()) {
           EmptyState(
@@ -497,6 +599,9 @@ internal fun StreamStreams(
       }
     }
   }
+  // Play tap: MD3 rotating indicator over the streams UI while the
+  // stream resolves (subtitle fetch) and the player opens.
+  StreamStartingOverlay(visible = starting)
 }
 
 private fun qualityLabel(quality: Int): String = when (quality) {
