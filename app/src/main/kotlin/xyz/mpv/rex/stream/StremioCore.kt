@@ -741,7 +741,7 @@ object StremioClient {
 
   /**
    * The primary meta often wins on description/episodes while its cast is
-   * names-only (Cinemeta), and another addon (e.g. a TMDB meta addon)
+   * names-only (Cinemeta), and another addon
    * returned the same people with photos. Keep the primary order, but
    * fill each member's missing photo/character from any other answer
    * with the exact same name.
@@ -774,120 +774,81 @@ object StremioClient {
     }
   }
 
-  // TMDB credits by IMDb id, cached per title for the session. Only runs
-  // when the user saved their own TMDB API key in StreaM Settings; no
-  // key is bundled with the app.
-  private val tmdbCastCache = HashMap<String, List<StremioCastMember>>()
+  // Cast photos from IMDb's public suggestion endpoint, cached per
+  // person for the session. Cinemeta gives names only; an exact-name
+  // person match (nm id) supplies the photo. No key, no account.
+  // Runs in the background from the details page and never blocks it:
+  // any failure simply leaves the initial-letter placeholder.
+  private val imdbPhotoCache = HashMap<String, String?>()
 
-  enum class TmdbConnection { NOT_CONNECTED, CONNECTED, INVALID_KEY, DISCONNECTED }
-
-  // Hash only, never the key itself: a key TMDB rejected is not retried
-  // on every details page until the user saves a different one.
-  @Volatile private var invalidTmdbKeyHash: Int? = null
-
-  /**
-   * One cheap TMDB call to prove a saved key works, for the Settings
-   * status line. No retry: a wrong key must answer at once, and the
-   * key itself is never logged.
-   */
-  suspend fun validateTmdbKey(apiKey: String): TmdbConnection {
-    val key = apiKey.trim()
-    if (key.isEmpty()) return TmdbConnection.NOT_CONNECTED
-    return try {
-      getJson(
-        "https://api.themoviedb.org/3/configuration?api_key=" +
-          URLEncoder.encode(key, "UTF-8"),
-        maxAttempts = 1,
-      )
-      if (invalidTmdbKeyHash == key.hashCode()) invalidTmdbKeyHash = null
-      TmdbConnection.CONNECTED
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: HttpStatusException) {
-      if (e.code == 401 || e.code == 403) {
-        invalidTmdbKeyHash = key.hashCode()
-        TmdbConnection.INVALID_KEY
-      } else {
-        TmdbConnection.DISCONNECTED
-      }
-    } catch (e: Exception) {
-      TmdbConnection.DISCONNECTED
+  suspend fun enrichCastWithImdb(meta: StremioMeta): StremioMeta {
+    val missing = meta.cast.filter { it.photo.isNullOrBlank() }.take(20)
+    if (missing.isEmpty()) return meta
+    val photos = coroutineScope {
+      val gate = Semaphore(5)
+      missing.map { member ->
+        async {
+          gate.withPermit { member.name to fetchImdbPhoto(member.name) }
+        }
+      }.awaitAll().toMap()
     }
-  }
-
-  suspend fun enrichCastWithTmdb(
-    meta: StremioMeta,
-    type: String,
-    id: String,
-    apiKey: String,
-  ): StremioMeta {
-    val key = apiKey.trim()
-    if (key.isEmpty() || invalidTmdbKeyHash == key.hashCode()) return meta
-    if (meta.cast.isNotEmpty() && meta.cast.all { !it.photo.isNullOrBlank() }) {
-      return meta
-    }
-    val imdbId = Regex("tt\\d+").find(id)?.value ?: return meta
-    val tmdbCast = synchronized(tmdbCastCache) { tmdbCastCache[imdbId] }
-      ?: fetchTmdbCast(key, type, imdbId).also { fetched ->
-        synchronized(tmdbCastCache) { tmdbCastCache[imdbId] = fetched }
-      }
-    if (tmdbCast.isEmpty()) return meta
-    if (meta.cast.isEmpty()) return meta.copy(cast = tmdbCast.take(20))
-    val byName = tmdbCast.associateBy { it.name.lowercase() }
+    if (photos.values.all { it == null }) return meta
     return meta.copy(
       cast = meta.cast.map { member ->
-        val match = byName[member.name.lowercase()] ?: return@map member
-        member.copy(
-          character = member.character ?: match.character,
-          photo = member.photo ?: match.photo,
-        )
+        val photo = photos[member.name] ?: return@map member
+        member.copy(photo = member.photo ?: photo)
       },
     )
   }
 
-  private suspend fun fetchTmdbCast(
-    apiKey: String,
-    type: String,
-    imdbId: String,
-  ): List<StremioCastMember> {
-    return try {
-      val find = getJson(
-        "https://api.themoviedb.org/3/find/$imdbId" +
-          "?api_key=${encodeSegment(apiKey)}&external_source=imdb_id",
+  private suspend fun fetchImdbPhoto(name: String): String? {
+    val key = normalizePersonName(name)
+    if (key.isEmpty()) return null
+    synchronized(imdbPhotoCache) {
+      if (imdbPhotoCache.containsKey(key)) return imdbPhotoCache[key]
+    }
+    val photo = try {
+      val query = URLEncoder.encode(name.trim().lowercase(), "UTF-8")
+        .replace("+", "%20")
+      val json = getJson(
+        "https://v3.sg.media-imdb.com/suggestion/x/$query.json",
         maxAttempts = 1,
       )
-      val resultsKey = if (type == "series") "tv_results" else "movie_results"
-      val first = (find[resultsKey] as? JsonArray)
-        ?.firstOrNull() as? JsonObject ?: return emptyList()
-      val tmdbId = first.int("id") ?: return emptyList()
-      val kind = if (type == "series") "tv" else "movie"
-      val credits = getJson(
-        "https://api.themoviedb.org/3/$kind/$tmdbId/credits" +
-          "?api_key=${encodeSegment(apiKey)}",
-        maxAttempts = 1,
-      )
-      ((credits["cast"] as? JsonArray) ?: return emptyList()).mapNotNull { element ->
-        val obj = element as? JsonObject ?: return@mapNotNull null
-        val name = obj.str("name") ?: return@mapNotNull null
-        StremioCastMember(
-          name = name,
-          character = obj.str("character"),
-          photo = normalizeCastPhoto(obj.str("profile_path")),
-        )
-      }
+      ((json["d"] as? JsonArray) ?: JsonArray(emptyList()))
+        .mapNotNull { it as? JsonObject }
+        .firstOrNull { obj ->
+          (obj.str("id") ?: "").startsWith("nm") &&
+            normalizePersonName(obj.str("l") ?: "") == key
+        }
+        ?.let { obj -> (obj["i"] as? JsonObject)?.str("imageUrl") }
+        ?.let { url ->
+          // Full-size originals can be megabytes; ask IMDb's image
+          // CDN for a card-sized crop instead.
+          if (url.contains("._V1_.jpg")) {
+            url.replace("._V1_.jpg", "._V1_UX185_CR0,0,185,278_AL_.jpg")
+          } else {
+            url
+          }
+        }
     } catch (e: CancellationException) {
       throw e
-    } catch (e: HttpStatusException) {
-      if (e.code == 401 || e.code == 403) {
-        invalidTmdbKeyHash = apiKey.trim().hashCode()
-      }
-      emptyList()
     } catch (e: Exception) {
-      emptyList()
+      null
     }
+    synchronized(imdbPhotoCache) { imdbPhotoCache[key] = photo }
+    return photo
   }
 
-  /** TMDB-style relative profile paths become full image URLs. */
+  /** Lowercase, accents stripped, punctuation dropped: exact match only. */
+  private fun normalizePersonName(name: String): String =
+    java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD)
+      .replace(Regex("\\p{Mn}+"), "")
+      .lowercase()
+      .replace(Regex("[^a-z0-9 ]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+
+  /** Relative profile paths from addons become full image URLs. */
   private fun normalizeCastPhoto(photo: String?): String? {
     val value = photo?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return when {

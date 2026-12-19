@@ -1758,21 +1758,17 @@ private fun StreamDetails(
     }
   }
 
-  // Cast photos from TMDB run fully in the background: details never
-  // wait on TMDB, and a slow/wrong key only means initials stay.
-  val tmdbKey by StreamLibraryStore.tmdbApiKey.collectAsState()
+  // Cast photos from IMDb run fully in the background: details never
+  // wait on them, and a miss only means initials stay.
   val baseMeta = meta
-  LaunchedEffect(preview.type, preview.id, tmdbKey, baseMeta) {
+  LaunchedEffect(preview.type, preview.id, baseMeta) {
     val current = baseMeta ?: return@LaunchedEffect
-    if (tmdbKey.isBlank()) return@LaunchedEffect
-    if (current.cast.isNotEmpty() &&
+    if (current.cast.isEmpty() ||
       current.cast.all { !it.photo.isNullOrBlank() }
     ) {
       return@LaunchedEffect
     }
-    val enriched = StremioClient.enrichCastWithTmdb(
-      current, preview.type, preview.id, tmdbKey,
-    )
+    val enriched = StremioClient.enrichCastWithImdb(current)
     // Only apply if the page still shows this title's meta.
     if (enriched != current && meta == current) {
       meta = enriched

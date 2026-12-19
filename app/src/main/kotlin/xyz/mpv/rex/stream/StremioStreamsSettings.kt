@@ -33,8 +33,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -860,12 +858,6 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
   var catalogsExpanded by remember { mutableStateOf(false) }
-  val savedTmdbKey by StreamLibraryStore.tmdbApiKey.collectAsState()
-  var tmdbKeyInput by remember(savedTmdbKey) { mutableStateOf(savedTmdbKey) }
-  var tmdbStatus by remember {
-    mutableStateOf<StremioClient.TmdbConnection?>(null)
-  }
-  var tmdbChecking by remember { mutableStateOf(false) }
   var subtitlesExpanded by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
   val catalogOrder by StreamLibraryStore.catalogOrder.collectAsState()
@@ -1172,165 +1164,6 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
       }
     }
 
-
-    item(key = "tmdb-header") {
-      StreamSectionHeader(title = "Cast photos (TMDB)")
-    }
-    item(key = "tmdb-key-form") {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 8.dp),
-      ) {
-        OutlinedTextField(
-          value = tmdbKeyInput,
-          onValueChange = { tmdbKeyInput = it },
-          placeholder = { Text("TMDB API key") },
-          label = { Text("TMDB API key") },
-          singleLine = true,
-          shape = MaterialTheme.shapes.large,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Button(
-          onClick = {
-            if (tmdbChecking) return@Button
-            val keyToSave = tmdbKeyInput.trim()
-            StreamLibraryStore.setTmdbApiKey(context, keyToSave)
-            if (keyToSave.isBlank()) {
-              tmdbStatus = StremioClient.TmdbConnection.NOT_CONNECTED
-              Toast.makeText(
-                context, "TMDB key removed", Toast.LENGTH_SHORT,
-              ).show()
-            } else {
-              tmdbChecking = true
-              tmdbStatus = null
-              scope.launch {
-                try {
-                  tmdbStatus = StremioClient.validateTmdbKey(keyToSave)
-                } finally {
-                  tmdbChecking = false
-                }
-              }
-            }
-          },
-          enabled = !tmdbChecking,
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp),
-          shape = MaterialTheme.shapes.large,
-        ) {
-          if (tmdbChecking) {
-            StreamMd3LoadingIndicator(size = 24.dp, description = "Checking TMDB")
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Checking TMDB...")
-          } else {
-            Text("Save TMDB key")
-          }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          val status = when {
-            tmdbChecking -> null
-            tmdbStatus != null -> tmdbStatus
-            savedTmdbKey.isBlank() ->
-              StremioClient.TmdbConnection.NOT_CONNECTED
-            else -> null
-          }
-          when {
-            tmdbChecking -> {
-              StreamMd3LoadingIndicator(size = 20.dp, description = "Checking TMDB")
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                "Checking TMDB connection...",
-                style = MaterialTheme.typography.bodyMedium,
-              )
-            }
-            status == StremioClient.TmdbConnection.CONNECTED -> {
-              Icon(
-                Icons.Filled.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                "Connected",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-            status == StremioClient.TmdbConnection.INVALID_KEY -> {
-              Icon(
-                Icons.Filled.Error,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                "Disconnected — invalid TMDB key",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.error,
-              )
-            }
-            status == StremioClient.TmdbConnection.DISCONNECTED -> {
-              Icon(
-                Icons.Filled.Error,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                "Disconnected — TMDB did not respond",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.error,
-              )
-            }
-            status == StremioClient.TmdbConnection.NOT_CONNECTED -> {
-              Icon(
-                Icons.Filled.CloudOff,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(20.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                "Not connected",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.outline,
-              )
-            }
-            else -> {
-              Icon(
-                Icons.Filled.CloudOff,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(20.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                "Key saved — tap Save to check connection",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.outline,
-              )
-            }
-          }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = "Optional. With your own free TMDB API key " +
-            "(themoviedb.org), cast photos load on details pages " +
-            "when addons give names only. Empty = initials only.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.outline,
-        )
-      }
-    }
 
     // All subtitle controls grouped under one option. Auto-load and
     // disable-by-default are the main app's own Subtitles preferences

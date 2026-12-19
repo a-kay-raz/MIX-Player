@@ -288,7 +288,6 @@ object StreamLibraryStore {
   private const val KEY_HIDDEN_CATALOGS = "hidden_catalogs"
   private const val KEY_CATALOG_ORDER = "catalog_order"
   private const val KEY_SUBTITLE_LANG = "subtitle_language"
-  private const val KEY_TMDB_API_KEY = "tmdb_api_key"
   private const val KEY_LAST_USED = "last_used_streams_json"
   private const val MAX_LAST_USED = 300
   private const val MAX_CONTINUE = 100
@@ -333,10 +332,6 @@ object StreamLibraryStore {
   private val _subtitleLanguage = MutableStateFlow("")
   val subtitleLanguage: StateFlow<String> = _subtitleLanguage
 
-  /** User's own TMDB API key for cast photos; empty = feature off. */
-  private val _tmdbApiKey = MutableStateFlow("")
-  val tmdbApiKey: StateFlow<String> = _tmdbApiKey
-
   @Volatile
   private var loaded = false
 
@@ -375,7 +370,8 @@ object StreamLibraryStore {
       try {
       val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       _subtitleLanguage.value = prefsString(prefs, KEY_SUBTITLE_LANG) ?: ""
-      _tmdbApiKey.value = prefsString(prefs, KEY_TMDB_API_KEY) ?: ""
+      // Legacy TMDB key from the removed cast-photo system.
+      prefs.edit().remove("tmdb_api_key").apply()
       _watched.value = prefsStringSet(prefs, KEY_WATCHED)
       manualUnwatched = prefsStringSet(prefs, KEY_MANUAL_UNWATCHED)
       _hiddenCatalogs.value = prefsStringSet(prefs, KEY_HIDDEN_CATALOGS)
@@ -803,14 +799,6 @@ object StreamLibraryStore {
         ?.distinct()
         ?: emptyList()
     }.getOrDefault(emptyList())
-  }
-
-  fun setTmdbApiKey(context: Context, key: String) {
-    ensureLoaded(context)
-    synchronized(this) {
-      _tmdbApiKey.value = key.trim()
-      prefs(context).edit().putString(KEY_TMDB_API_KEY, key.trim()).apply()
-    }
   }
 
   fun setSubtitleLanguage(context: Context, code: String) {
