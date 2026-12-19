@@ -80,7 +80,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -142,24 +141,50 @@ sealed interface StreamRoute {
 
 // ------------------------------------------------------------------ shared UI
 
-/** Stremio-style logo: purple rounded square with a white play triangle. */
+/** New Stremio logo: blue-to-purple gradient diamond with a white play triangle. */
 @Composable
 internal fun StremioLogoIcon(modifier: Modifier = Modifier) {
   Canvas(modifier = modifier) {
     val w = size.width
     val h = size.height
-    drawRoundRect(
+    // Diamond (rotated square) with lightly rounded corners.
+    val points = listOf(
+      Offset(w * 0.50f, h * 0.02f),
+      Offset(w * 0.98f, h * 0.50f),
+      Offset(w * 0.50f, h * 0.98f),
+      Offset(w * 0.02f, h * 0.50f),
+    )
+    val corner = w * 0.10f
+    val diamond = Path().apply {
+      for (i in points.indices) {
+        val prev = points[(i + points.size - 1) % points.size]
+        val curr = points[i]
+        val next = points[(i + 1) % points.size]
+        fun toward(from: Offset, to: Offset): Offset {
+          val dx = to.x - from.x
+          val dy = to.y - from.y
+          val len = kotlin.math.hypot(dx, dy)
+          return Offset(from.x + dx / len * corner, from.y + dy / len * corner)
+        }
+        val start = toward(curr, prev)
+        val end = toward(curr, next)
+        if (i == 0) moveTo(start.x, start.y) else lineTo(start.x, start.y)
+        quadraticBezierTo(curr.x, curr.y, end.x, end.y)
+      }
+      close()
+    }
+    drawPath(
+      diamond,
       brush = Brush.linearGradient(
-        colors = listOf(Color(0xFF8B5CF6), Color(0xFF5B2EE5)),
+        colors = listOf(Color(0xFF1155D9), Color(0xFF7B5BF5)),
         start = Offset(0f, 0f),
         end = Offset(w, h),
       ),
-      cornerRadius = CornerRadius(w * 0.28f, h * 0.28f),
     )
     val triangle = Path().apply {
-      moveTo(w * 0.38f, h * 0.30f)
-      lineTo(w * 0.72f, h * 0.50f)
-      lineTo(w * 0.38f, h * 0.70f)
+      moveTo(w * 0.41f, h * 0.35f)
+      lineTo(w * 0.67f, h * 0.50f)
+      lineTo(w * 0.41f, h * 0.65f)
       close()
     }
     drawPath(triangle, color = Color.White)
