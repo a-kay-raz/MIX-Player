@@ -650,11 +650,13 @@ private fun StreamRow(
             overflow = TextOverflow.Ellipsis,
           )
         }
+        val language = remember(stream) { streamLanguageLabel(stream) }
         val badges = buildList {
           if (isLastUsed) add("Last used")
           episodeBadge?.let { add(it) }
           add(stream.addonName)
           stream.videoSizeBytes?.let { if (it > 0) add(formatBytes(it)) }
+          language?.let { add(it) }
           if (stream.isTorrent) add("Torrent - not supported")
           if (stream.ytId != null) add("YouTube - opens externally")
           if (stream.externalUrl != null && stream.url == null) add("Opens externally")

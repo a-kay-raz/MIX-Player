@@ -1574,6 +1574,36 @@ private val QUALITY_BARE_REGEX = Regex("""(?i)\b(2160|1440|1080|720|576|480|360)
 private val QUALITY_4K_REGEX = Regex("""(?i)\b(4k|uhd)\b""")
 private val QUALITY_FHD_REGEX = Regex("""(?i)\bfhd\b""")
 private val QUALITY_HD_REGEX = Regex("""(?i)\bhd\b""")
+private val STREAM_MULTI_AUDIO_REGEX =
+  Regex("""(?i)\bmulti[\s._-]?(?:audio|lang(?:uage)?)\b|(?-i:\bMULTi\b)""")
+private val STREAM_DUAL_AUDIO_REGEX =
+  Regex("""(?i)\bdual[\s._-]?audio\b""")
+private val STREAM_LANGUAGE_NAME_REGEX = Regex(
+  """(?i)\b(Hindi|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Marathi|""" +
+    """Punjabi|Gujarati|Urdu|Odia|Assamese|Korean|Japanese|Chinese|Spanish|""" +
+    """French|German|Italian|Russian|Arabic|Portuguese|Turkish|Thai|""" +
+    """Indonesian|Vietnamese)\b""",
+)
+// Uppercase scene codes only: lowercase "mar"/"ben"/"mal" are ordinary
+// words and would false-positive in a description.
+private val STREAM_LANGUAGE_CODE_REGEX = Regex(
+  """\b(HIN|ENG|TAM|TEL|MAL|KAN|BEN|MAR|PAN|PUN|GUJ|URD|KOR|JPN|SPA|""" +
+    """FRE|FRA|GER|DEU|ITA|RUS|ARA|POR)\b|\b(Hin|Eng)\b""",
+)
+private val STREAM_LANGUAGE_CODES = mapOf(
+  "HIN" to "Hindi", "Hin" to "Hindi", "ENG" to "English", "Eng" to "English",
+  "TAM" to "Tamil", "TEL" to "Telugu", "MAL" to "Malayalam",
+  "KAN" to "Kannada", "BEN" to "Bengali", "MAR" to "Marathi",
+  "PAN" to "Punjabi", "PUN" to "Punjabi", "GUJ" to "Gujarati",
+  "URD" to "Urdu", "KOR" to "Korean", "JPN" to "Japanese",
+  "SPA" to "Spanish", "FRE" to "French", "FRA" to "French",
+  "GER" to "German", "DEU" to "German", "ITA" to "Italian",
+  "RUS" to "Russian", "ARA" to "Arabic", "POR" to "Portuguese",
+)
+// "English subtitles" / "ESubs" describe subtitles, not the audio track.
+private val STREAM_SUBTITLE_PHRASE_REGEX = Regex(
+  """(?i)\b(?:with\s+)?(?:[a-z]+\s+)?(?:subtitles?|subs|esubs|msubs|subbed)\b""",
+)
 private val SEARCH_NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}\\p{M}\\u200C\\u200D]+")
 private val SEARCH_SPACES_REGEX = Regex("\\s+")
 private val SEARCH_YEAR_REGEX = Regex("\\d{4}")
@@ -1666,6 +1696,37 @@ internal fun qualityScore(stream: StremioStream): Int {
     QUALITY_HD_REGEX.containsMatchIn(text) -> 720
     else -> 0
   }
+}
+
+/**
+ * Audio language label for a stream row, detected from the filename /
+ * title / description / stream name addons send ("Hindi", "Dual Audio",
+ * "Hindi + English", "Multi Audio"), or null when nothing is stated -
+ * the row then shows no language instead of a guess. Subtitle mentions
+ * ("English subtitles", "ESubs") are stripped first so they never pass
+ * as the audio language.
+ */
+internal fun streamLanguageLabel(stream: StremioStream): String? {
+  val text = listOf(stream.filename, stream.title, stream.description, stream.name)
+    .filterNotNull().joinToString(" ")
+    .replace(STREAM_SUBTITLE_PHRASE_REGEX, " ")
+  if (text.isBlank()) return null
+  if (STREAM_MULTI_AUDIO_REGEX.containsMatchIn(text)) return "Multi Audio"
+  val found = linkedSetOf<String>()
+  val hits = mutableListOf<Pair<Int, String>>()
+  STREAM_LANGUAGE_NAME_REGEX.findAll(text).forEach { match ->
+    val name = match.groupValues[1].lowercase(java.util.Locale.ROOT)
+      .replaceFirstChar { it.uppercase(java.util.Locale.ROOT) }
+    hits += match.range.first to name
+  }
+  STREAM_LANGUAGE_CODE_REGEX.findAll(text).forEach { match ->
+    val code = match.groupValues[1].ifEmpty { match.groupValues[2] }
+    STREAM_LANGUAGE_CODES[code]?.let { hits += match.range.first to it }
+  }
+  hits.sortedBy { it.first }.forEach { found += it.second }
+  if (found.isNotEmpty()) return found.joinToString(" + ")
+  if (STREAM_DUAL_AUDIO_REGEX.containsMatchIn(text)) return "Dual Audio"
+  return null
 }
 
 fun formatBytes(bytes: Long): String {
