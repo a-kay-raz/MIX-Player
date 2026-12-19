@@ -60,6 +60,20 @@ object TelegramManager {
   // fetched, never the whole file (limit=0 caused auto-downloading).
   // 16 MiB ahead + 4 MiB back-buffer keeps the whole span within 20 MiB.
   private const val STREAM_WINDOW_BYTES = 16L * 1024L * 1024L
+  // Initial ramp: on play tap only this much ahead is fetched until
+  // playback is actually flowing, then the window expands to the full
+  // 16 MiB. First frame needs ~1-2 MiB; fetching the whole window up
+  // front made the data counter jump ~16 MiB before the video even
+  // started (and all of it was wasted on a quick back-out). The cap
+  // itself is unchanged: 16 MiB ahead / 4 MiB behind once expanded.
+  private const val STREAM_INITIAL_WINDOW_BYTES = 4L * 1024L * 1024L
+  // Expand once this many bytes have actually been served to mpv from
+  // the initial window (demuxer is consuming: playback started or is
+  // about to), or when room ahead drops to the critical margin below,
+  // or after the fallback delay while a stream is open -- whichever
+  // first, so a missed signal can never stall playback on 4 MiB.
+  private const val STREAM_RAMP_EXPAND_SERVED_BYTES = 2L * 1024L * 1024L
+  private const val STREAM_RAMP_FALLBACK_DELAY_MS = 8_000L
   // Extend/shift the window once the playhead is this close to its end.
   // Half the window: the shift (a fresh DownloadFile stretch) then happens
   // while 8 MiB of cushion is still buffered, not 4 MiB (~1-2 s at high
@@ -202,6 +216,11 @@ object TelegramManager {
     var windowEnd: Long = -1L
     var probeActive: Boolean = false
     var probeStartedAtMs: Long = 0L
+    // Initial-ramp state: window is capped at the initial size from
+    // rampAnchor until an expand trigger clears this (served bytes,
+    // critical room, fallback timer, or a seek which goes full at once).
+    var rampPending: Boolean = false
+    var rampAnchor: Long = 0L
   }
 
   /** Handle for one open HTTP range stream; release exactly once. */
@@ -1696,6 +1715,9 @@ object TelegramManager {
               start > mainPos + STREAM_WINDOW_BYTES)
           ) {
             session.mainEpoch++
+            // Seek jump: full window at once, ramp is only for the
+            // initial start.
+            session.rampPending = false
           }
           session.mainRefCount++
           session.mainPosition = start
@@ -1724,6 +1746,10 @@ object TelegramManager {
         ensureProbeWindow(handle, fileSize)
       } else {
         val session = streamSessions[handle.fileId]
+        // Fresh open with no window yet (no prefetch ran): arm the
+        // initial ramp here too. A seek inside an open session always
+        // has a window tracked, so it never re-arms.
+        if (session != null) armRampIfFresh(handle.fileId, session, handle.start)
         val outsideWindow = session == null || synchronized(session) {
           session.windowStart < 0L || handle.start < session.windowStart ||
             handle.start >= session.windowEnd
@@ -1733,13 +1759,60 @@ object TelegramManager {
     }
   }
 
+  /**
+   * Arms the initial ramp when no window is tracked yet for this open
+   * session, and schedules the fallback expansion. The fallback only
+   * fires while a main stream is open: a prefetch the user backed out
+   * of must not expand (that would defeat the data saving), and its
+   * own idle cancel still applies.
+   */
+  private fun armRampIfFresh(fileId: Int, session: StreamSession, anchor: Long) {
+    val armed = synchronized(session) {
+      if (session.windowStart >= 0L || session.rampPending) {
+        false
+      } else {
+        session.rampPending = true
+        session.rampAnchor = anchor
+        true
+      }
+    }
+    if (!armed) return
+    scope.launch {
+      delay(STREAM_RAMP_FALLBACK_DELAY_MS)
+      val expandAt = synchronized(session) {
+        if (session.rampPending && session.mainRefCount > 0) {
+          session.rampPending = false
+          session.mainPosition
+        } else {
+          null
+        }
+      }
+      if (expandAt != null) {
+        ensureMainWindow(fileId, expandAt, force = false)
+      }
+    }
+  }
+
   /** Tracks the main playhead so probe restore/extension aim at the right place. */
   fun noteStreamPosition(handle: StreamHandle, position: Long) {
     if (handle.isProbe || handle.isAuxiliary || handle.released) return
     if (isStaleMain(handle)) return
     val session = streamSessions[handle.fileId] ?: return
-    synchronized(session) {
+    val expand = synchronized(session) {
       if (position > session.mainPosition) session.mainPosition = position
+      // Bytes are flowing to the demuxer: playback has started (or is
+      // filling its cache to start), so expand to the full window.
+      if (session.rampPending &&
+        position - session.rampAnchor >= STREAM_RAMP_EXPAND_SERVED_BYTES
+      ) {
+        session.rampPending = false
+        true
+      } else {
+        false
+      }
+    }
+    if (expand) {
+      scope.launch { ensureMainWindow(handle.fileId, position, force = false) }
     }
   }
 
@@ -1777,6 +1850,7 @@ object TelegramManager {
         session.windowStart = -1L
         session.windowEnd = -1L
         session.probeActive = false
+        session.rampPending = false
       }
     }
     val restoreAt = restoreMainAt
@@ -1807,6 +1881,8 @@ object TelegramManager {
       session.mainRefCount > 0
     }
     if (alreadyPlaying) return
+    // Play tap: fetch only the initial window until playback flows.
+    armRampIfFresh(item.fileId, session, offset)
     scope.launch {
       ensureMainWindow(
         item.fileId, offset, force = false, fileSize = item.sizeBytes, allowIdle = true,
@@ -1944,7 +2020,12 @@ object TelegramManager {
             session.windowStart >= 0L &&
               cachedLocal.downloadOffset == session.windowStart &&
               offset >= session.windowStart &&
-              session.windowEnd - offset > STREAM_EXTEND_THRESHOLD_BYTES &&
+              (session.windowEnd - offset > STREAM_EXTEND_THRESHOLD_BYTES ||
+                // Initial ramp: 4 MiB room is the whole window; do not
+                // fall through to a GetFile on every duplicate ensure
+                // while it is downloading healthily.
+                (session.rampPending &&
+                  session.windowEnd - offset > STREAM_SHIFT_MIN_ROOM_BYTES)) &&
               !session.probeActive
           }))
       ) {
@@ -1968,15 +2049,34 @@ object TelegramManager {
 
       val windowStart: Long
       val windowEnd: Long
+      var rampActive: Boolean
       synchronized(session) {
         windowStart = session.windowStart
         windowEnd = session.windowEnd
         if (offset > session.mainPosition) session.mainPosition = offset
+        // Ramp applies only near its anchor (the initial start). An
+        // ensure far from the anchor is a seek/resume correction:
+        // full window at once.
+        rampActive = session.rampPending &&
+          offset >= session.rampAnchor - STREAM_INITIAL_WINDOW_BYTES &&
+          offset <= session.rampAnchor + STREAM_INITIAL_WINDOW_BYTES
+        if (session.rampPending && !rampActive) session.rampPending = false
       }
       val inWindow = windowStart >= 0L && offset >= windowStart && offset < windowEnd
       val roomAhead = if (inWindow) windowEnd - offset else 0L
+      // Room in the initial window is critical and playback has not
+      // triggered expansion yet: expand now rather than stall.
+      if (rampActive && inWindow && roomAhead <= STREAM_SHIFT_MIN_ROOM_BYTES) {
+        synchronized(session) { session.rampPending = false }
+        rampActive = false
+      }
       val windowReachesEof = size > 0L && windowEnd >= size
-      if (inWindow && (roomAhead > STREAM_EXTEND_THRESHOLD_BYTES || windowReachesEof)) {
+      if (inWindow && (roomAhead > STREAM_EXTEND_THRESHOLD_BYTES ||
+          windowReachesEof ||
+          // Initial window downloading with healthy room: no extension
+          // until an expand trigger clears the ramp.
+          (rampActive && roomAhead > STREAM_SHIFT_MIN_ROOM_BYTES))
+      ) {
         val downloadingElsewhere = local != null && local.downloadOffset != windowStart
         if (downloadingElsewhere || (!active && availableEnd(file, size) < windowEnd)) {
           // Window download stopped early (cancel/restart): resume it.
@@ -2018,7 +2118,19 @@ object TelegramManager {
         offset <= STREAM_BACK_BUFFER_BYTES -> 0L
         else -> offset - STREAM_BACK_BUFFER_BYTES
       }
-      var newEnd = offset + STREAM_WINDOW_BYTES
+      var newEnd = offset +
+        if (rampActive) STREAM_INITIAL_WINDOW_BYTES else STREAM_WINDOW_BYTES
+      if (rampActive) {
+        // Never fetch past anchor + initial size while ramping, even
+        // if this ensure's offset drifted ahead of the anchor.
+        val rampAnchor = synchronized(session) { session.rampAnchor }
+        newEnd = minOf(newEnd, rampAnchor + STREAM_INITIAL_WINDOW_BYTES)
+        if (newEnd <= offset) {
+          // Offset already at/past the ramp cap: expand to full.
+          synchronized(session) { session.rampPending = false }
+          newEnd = offset + STREAM_WINDOW_BYTES
+        }
+      }
       if (size > 0L) newEnd = minOf(newEnd, size)
       if (newEnd <= offset) newEnd = offset + 1
       val alreadyIssued = synchronized(session) {
@@ -2101,6 +2213,11 @@ object TelegramManager {
         // Kick window extension early, before the playhead reaches the end.
         val session = streamSessions[fileId]
         val needsExtend = session != null && synchronized(session) {
+          // During the initial ramp the window end is always within
+          // the extend threshold; only kick when room is critical
+          // (that ensure expands to the full window), not per read.
+          (!session.rampPending ||
+            session.windowEnd - offset <= STREAM_SHIFT_MIN_ROOM_BYTES) &&
           session.windowEnd in 1..(offset + STREAM_EXTEND_THRESHOLD_BYTES) &&
             (fileSize <= 0L || session.windowEnd < fileSize) &&
             // Mirror ensureMainWindow's deferred shift: while the
@@ -2362,6 +2479,8 @@ object TelegramManager {
             session.windowStart = -1L
             session.windowEnd = -1L
             session.probeActive = false
+            // Cache wipe mid-play is a recovery: next window is full.
+            session.rampPending = false
           }
         }
         _cacheSizeBytes.value = stats.size
