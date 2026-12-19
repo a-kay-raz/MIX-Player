@@ -2066,7 +2066,7 @@ private fun StreamDetails(
           StreamSectionHeader(title = "Cast")
           LazyRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
           ) {
             items(cast, key = { it.name }) { member ->
               // Normal rounded cast card: same family as the poster cards
@@ -2075,26 +2075,29 @@ private fun StreamDetails(
               // visible on pure black, like the settings rounded boxes.
               // Small uniform card: every box the same fixed size,
               // name/character areas reserved so rows never jump.
+              // Vertically compact: 56.dp photo + tight gaps = 148.dp tall.
               Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = amoledAwareCardColor(MaterialTheme.colorScheme.surface),
                 border = amoledAwareCardBorder(),
-                modifier = Modifier.width(80.dp).height(172.dp),
+                modifier = Modifier.width(80.dp).height(148.dp),
               ) {
-                Column(modifier = Modifier.padding(8.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                   if (!member.photo.isNullOrBlank()) {
                     PosterImage(
                       url = member.photo,
                       contentDescription = member.name,
                       modifier = Modifier
-                        .width(64.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .width(56.dp)
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(10.dp)),
                     )
                   } else {
                     Box(
                       modifier = Modifier
-                        .width(64.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .width(56.dp)
                         .aspectRatio(2f / 3f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -2108,14 +2111,14 @@ private fun StreamDetails(
                       )
                     }
                   }
-                  Spacer(modifier = Modifier.height(6.dp))
+                  Spacer(modifier = Modifier.height(4.dp))
                   Text(
                     text = member.name,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.height(34.dp),
+                    modifier = Modifier.height(32.dp),
                   )
                   Text(
                     text = member.character ?: "",
@@ -2123,7 +2126,7 @@ private fun StreamDetails(
                     color = MaterialTheme.colorScheme.outline,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.height(18.dp),
+                    modifier = Modifier.height(16.dp),
                   )
                 }
               }
