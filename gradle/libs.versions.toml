@@ -58,7 +58,7 @@ com-google-android-material = { group = "com.google.android.material", name = "m
 androidx-palette-ktx = { group = "androidx.palette", name = "palette-ktx", version.ref = "paletteKtx" }
 seeker = "com.github.abdallahmehiz:seeker:2.0.1"
 mediainfo-lib = "com.github.marlboro-advance:mediainfoAndroid:v1.0.0-fix"
-mpv-lib = "com.github.sfsakhawat999:mpvRex-libmpv:v0.1.0"
+mpv-lib = "com.github.sfsakhawat999:mpvRex-libmpv:v0.1.1"
 tdlib-core = { module = "io.github.tdlib-android:core", version.ref = "tdlib-android" }
 tdlib-ktx = { module = "io.github.tdlib-android:ktx", version.ref = "tdlib-android" }
 

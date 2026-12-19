@@ -351,12 +351,6 @@ fun GestureHandler(
     }
   }
 
-  // These keys restart the gesture below without its end code, for example when the next file starts
-  // during a hold.
-  DisposableEffect(gesturesBlocked, mediaIdentifier) {
-    onDispose { viewModel.endSpeedRamp() }
-  }
-
   Box(
     modifier = modifier
       .fillMaxSize()
@@ -551,17 +545,10 @@ fun GestureHandler(
                       playerPreferences.longPressSpeedForVideo(it, defaultSpeed = multipleSpeedGesture).get()
                     } ?: multipleSpeedGesture
                 }
-                // Ramp speed up incrementally to avoid audio filter stutter
-                viewModel.beginSpeedRamp()
-                val startSpeed = originalSpeed
-                val steps = 5
-                val stepDelay = 16L // ~one frame per step
-                for (i in 1..steps) {
-                  val t = i.toFloat() / steps
-                  val intermediateSpeed = startSpeed + (targetSpeed - startSpeed) * t
-                  MPVLib.setPropertyFloat("speed", intermediateSpeed)
-                  if (i < steps) delay(stepDelay)
-                }
+                // Apply target speed in a single step: libmpv trims and crossfades the
+                // software AO queue on speed change, whereas stepping intermediate speeds
+                // adds ~80 ms latency and consumes the queue trim on the first step.
+                MPVLib.setPropertyFloat("speed", targetSpeed)
 
                 if (showDynamicSpeedOverlay) {
                   isDynamicSpeedControlActive = true
@@ -845,28 +832,11 @@ fun GestureHandler(
             isDynamicSpeedControlActive = false
             hasSwipedEnough = false
             
-            // Only ramp back down if NOT locked
+            // Only restore speed if NOT locked
             if (!viewModel.isSpeedLocked.value) {
-                // Ramp speed back down incrementally to avoid audio filter stutter
-                val currentSpeed = MPVLib.getPropertyFloat("speed") ?: multipleSpeedGesture
-                val targetSpeed = originalSpeed
-                val steps = 5
-                val stepDelay = 16L
-                coroutineScope.launch {
-                  for (i in 1..steps) {
-                    val t = i.toFloat() / steps
-                    val intermediateSpeed = currentSpeed + (targetSpeed - currentSpeed) * t
-                    MPVLib.setPropertyFloat("speed", intermediateSpeed)
-                    if (i < steps) delay(stepDelay)
-                  }
-                  viewModel.endSpeedRamp()
-                }
-                viewModel.playerUpdate.update { PlayerUpdates.None }
-            } else {
-                viewModel.endSpeedRamp()
-                // If locked, just clear the hint overlay
-                viewModel.playerUpdate.update { PlayerUpdates.None }
+                MPVLib.setPropertyFloat("speed", originalSpeed)
             }
+            viewModel.playerUpdate.update { PlayerUpdates.None }
           }
 
           when (gestureType) {

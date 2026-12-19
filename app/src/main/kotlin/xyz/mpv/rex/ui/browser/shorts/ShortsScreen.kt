@@ -42,9 +42,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -56,7 +56,6 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
@@ -64,17 +63,17 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.scale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -102,7 +101,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -143,9 +145,11 @@ import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import xyz.mpv.rex.ui.motion.RexPress
 import xyz.mpv.rex.ui.player.HeadlessPlaybackController
 import xyz.mpv.rex.ui.player.PlayerActivity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlin.random.Random
 import kotlin.math.abs
@@ -225,6 +229,12 @@ data class ShortsScreen(
                 var currentPlaybackPaused by remember { mutableStateOf(false) }
                 var isManuallyPaused by remember { mutableStateOf(false) }
                 var isFreeModeEnabled by remember { mutableStateOf(false) }
+                // Temporary pinch zoom+pan of the video surface; springs back when fingers lift.
+                // While pinching the pager is scroll-locked so the gesture can't change shorts.
+                var pinchZoom by remember { mutableFloatStateOf(1f) }
+                var pinchPan by remember { mutableStateOf(Offset.Zero) }
+                var isPinching by remember { mutableStateOf(false) }
+                var pinchResetJob by remember { mutableStateOf<Job?>(null) }
                 
                 // Compute once: the feed now grows while the user watches, so keying this
                 // on `shorts` would restart the pager on every appended page.
@@ -283,8 +293,12 @@ data class ShortsScreen(
                             .fillMaxSize()
                             .background(Color.Black)
                             .graphicsLayer {
-                                translationY = -scrollOffset + (playingPageIndex * heightPx)
+                                translationX = pinchPan.x
+                                translationY = -scrollOffset + (playingPageIndex * heightPx) + pinchPan.y
                                 alpha = if (isPlayerReady && pagerState.settledPage < shorts.size) 1f else 0f
+                                scaleX = pinchZoom
+                                scaleY = pinchZoom
+                                transformOrigin = TransformOrigin(0f, 0f)
                             }
                     ) {
                         ShortsPlayerHost(
@@ -410,6 +424,51 @@ data class ShortsScreen(
                         playbackPaused = currentPlaybackPaused,
                         isFreeModeEnabled = isFreeModeEnabled,
                         onFreeModeToggle = { isFreeModeEnabled = !isFreeModeEnabled },
+                        pinchZoom = pinchZoom,
+                        pinchPan = pinchPan,
+                        isPinching = isPinching,
+                        onPinchStart = {
+                            // Lock pager scroll for the whole pinch (until every finger lifts)
+                            // and snap back instantly if the first finger had already started
+                            // scrolling — an animated settle can lose to the ongoing drag/fling.
+                            isPinching = true
+                            if (pagerState.currentPageOffsetFraction != 0f) {
+                                coroutineScope.launch {
+                                    pagerState.scrollToPage(pagerState.settledPage)
+                                }
+                            }
+                        },
+                        onPinchZoom = { zoom, pan ->
+                            pinchResetJob?.cancel()
+                            pinchZoom = zoom
+                            pinchPan = pan
+                            // Zooming back out below fit size exits free mode, restoring the UI.
+                            if (zoom < 1f) isFreeModeEnabled = false
+                        },
+                        onPinchEnd = { enterFreeMode ->
+                            pinchResetJob = coroutineScope.launch {
+                                val startZoom = pinchZoom
+                                val startPan = pinchPan
+                                Animatable(0f).animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring()
+                                ) {
+                                    pinchZoom = startZoom + (1f - startZoom) * value
+                                    pinchPan = startPan * (1f - value)
+                                }
+                                pinchZoom = 1f
+                                pinchPan = Offset.Zero
+                            }
+                            if (enterFreeMode) isFreeModeEnabled = true
+                        },
+                        onPinchReleased = {
+                            isPinching = false
+                            if (pagerState.currentPageOffsetFraction != 0f) {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(pagerState.settledPage)
+                                }
+                            }
+                        },
                         onTogglePause = {
                             val currentPause = MPVLib.getPropertyBoolean("pause") ?: false
                             val nextPause = !currentPause
@@ -417,13 +476,6 @@ data class ShortsScreen(
                             isManuallyPaused = nextPause
                         },
                         viewModel = viewModel,
-                        onBack = { 
-                            if (backstack.size > 1) {
-                                backstack.navigateBack()
-                            } else {
-                                MainScreen.requestPreviousTab()
-                            }
-                        },
                         onLove = { viewModel.toggleLove(it) },
                         onBlock = { viewModel.toggleBlock(it) },
                         onRestart = {
@@ -484,20 +536,42 @@ data class ShortsScreen(
     }
 }
 
-private val textWithStroke = TextStyle(
-    fontWeight = FontWeight.Bold,
+// Spread (pinch-out) past this zoom while pinching, then release, to enter free mode.
+private const val SHORTS_FREE_MODE_PINCH_THRESHOLD = 1.4f
+
+// Zooming out shrinks the video below its fit size (down to this scale) so it can be panned.
+private const val SHORTS_MIN_PINCH_ZOOM = 0.80f
+
+// Soft centred halo (Instagram-Reels style) instead of a hard offset drop shadow:
+// translucent black, near-zero offset, wide blur — feathered on every side rather
+// than a solid ghost glyph down-right. Weight is left to each caller (the old style
+// forced Bold onto, e.g., the 11sp seek timestamps).
+private val textWithSoftShadow = TextStyle(
     shadow = Shadow(
-        color = Color.Black,
-        offset = Offset(2f, 2f),
-        blurRadius = 4f
+        color = Color.Black.copy(alpha = 0.45f),
+        offset = Offset(0f, 1f),
+        blurRadius = 8f
     )
 )
+
+// Instagram-style scrub timestamps: always m:ss (0:23), never the "23s" chip
+// shorthand MediaFormatter uses for sub-minute durations elsewhere in the app.
+private fun formatScrubTimestamp(durationMs: Long): String {
+    val totalSeconds = (durationMs.coerceAtLeast(0L)) / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.getDefault(), "%d:%02d", minutes, seconds)
+    }
+}
 
 @Composable
 private fun FinishedPageItem(
     onRestart: () -> Unit,
-    onReshuffle: () -> Unit,
-    onBack: () -> Unit
+    onReshuffle: () -> Unit
 ) {
     val browserPreferences = koinInject<BrowserPreferences>()
     val enableGlass by browserPreferences.enableGlassShortsControls.collectAsState()
@@ -549,7 +623,7 @@ private fun FinishedPageItem(
                 color = Color.White,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
-                style = textWithStroke
+                style = textWithSoftShadow
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -635,35 +709,6 @@ private fun FinishedPageItem(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // 3. Go Back Button
-            TextButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.go_back),
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
         }
     }
 }
@@ -681,9 +726,15 @@ private fun ShortsPager(
     playbackPaused: Boolean,
     isFreeModeEnabled: Boolean,
     onFreeModeToggle: () -> Unit,
+    pinchZoom: Float,
+    pinchPan: Offset,
+    isPinching: Boolean,
+    onPinchStart: () -> Unit,
+    onPinchZoom: (Float, Offset) -> Unit,
+    onPinchEnd: (Boolean) -> Unit,
+    onPinchReleased: () -> Unit,
     onTogglePause: () -> Unit,
     viewModel: ShortsViewModel,
-    onBack: () -> Unit,
     onLove: (Video) -> Unit,
     onBlock: (Video) -> Unit,
     onRestart: () -> Unit,
@@ -692,6 +743,8 @@ private fun ShortsPager(
     VerticalPager(
         state = pagerState,
         modifier = Modifier.fillMaxSize(),
+        // A pinch must never scroll to another short.
+        userScrollEnabled = !isPinching,
         beyondViewportPageCount = 1,
         key = { page -> if (page < shorts.size) shorts[page].path else "finished_end_card" }
     ) { page ->
@@ -710,17 +763,22 @@ private fun ShortsPager(
                 playbackPaused = playbackPaused,
                 isFreeModeEnabled = isFreeModeEnabled,
                 onFreeModeToggle = onFreeModeToggle,
+                pinchZoom = pinchZoom,
+                pinchPan = pinchPan,
+                isPinching = isPinching,
+                onPinchStart = onPinchStart,
+                onPinchZoom = onPinchZoom,
+                onPinchEnd = onPinchEnd,
+                onPinchReleased = onPinchReleased,
                 onTogglePause = onTogglePause,
                 viewModel = viewModel,
-                onBack = onBack,
                 onLove = { onLove(video) },
                 onBlock = { onBlock(video) }
             )
         } else {
             FinishedPageItem(
                 onRestart = onRestart,
-                onReshuffle = onReshuffle,
-                onBack = onBack
+                onReshuffle = onReshuffle
             )
         }
     }
@@ -740,9 +798,15 @@ private fun ShortPageItem(
     playbackPaused: Boolean,
     isFreeModeEnabled: Boolean,
     onFreeModeToggle: () -> Unit,
+    pinchZoom: Float,
+    pinchPan: Offset,
+    isPinching: Boolean,
+    onPinchStart: () -> Unit,
+    onPinchZoom: (Float, Offset) -> Unit,
+    onPinchEnd: (Boolean) -> Unit,
+    onPinchReleased: () -> Unit,
     onTogglePause: () -> Unit,
     viewModel: ShortsViewModel,
-    onBack: () -> Unit,
     onLove: () -> Unit,
     onBlock: () -> Unit
 ) {
@@ -777,6 +841,14 @@ private fun ShortPageItem(
             isSpeedLockedState = false
             isLongPressSpeedActive = false
             MPVLib.setPropertyFloat("speed", 1.0f)
+        }
+    }
+
+    // A pinch starting on a side zone must not leave hold-to-speed running.
+    LaunchedEffect(isPinching) {
+        if (isPinching) {
+            isLongPressSpeedActive = false
+            MPVLib.setPropertyFloat("speed", if (isSpeedLockedState) holdForMultipleSpeed else 1.0f)
         }
     }
     
@@ -821,8 +893,10 @@ private fun ShortPageItem(
         }
     }
 
+    // Bar metrics: idle 2.5dp at reduced opacity, thickening to 5.5dp solid
+    // white while scrubbing.
     val progressBarHeight by animateDpAsState(
-        targetValue = if (isSeeking) 12.dp else 4.dp,
+        targetValue = if (isSeeking) 5.5.dp else 2.5.dp,
         animationSpec = tween(300)
     )
 
@@ -860,6 +934,99 @@ private fun ShortPageItem(
                     }
                 )
             }
+            // 2. Pinch zoom+pan while two fingers are down; springs back on release (host).
+            // Spreading past the threshold enters free mode on release. Pager scroll is
+            // locked via onPinchStart/onPinchReleased so this never changes shorts.
+            .pointerInput(isSettled, isSeeking) {
+                if (isSettled && !isSeeking) {
+                    awaitEachGesture {
+                        val first = awaitFirstDown(requireUnconsumed = false)
+                        val positions = mutableMapOf<PointerId, Offset>(first.id to first.position)
+                        var secondId: PointerId? = null
+                        var scale = 1f
+                        var peakScale = 1f
+                        var pan = Offset.Zero
+                        var prevDistance = 0f
+                        var prevCentroid = Offset.Zero
+                        var trackingTwo = false
+                        var pinchEnded = false
+                        try {
+                            while (true) {
+                                // Initial pass: consuming here means the pager's Main-pass
+                                // drag detector sees these changes as already consumed and
+                                // never accumulates a scroll/fling from a pinch.
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                var trackedReleased = false
+                                event.changes.forEach { change ->
+                                    if (change.pressed) {
+                                        positions[change.id] = change.position
+                                    } else {
+                                        if (change.id == first.id || change.id == secondId) {
+                                            trackedReleased = true
+                                        }
+                                        positions.remove(change.id)
+                                    }
+                                }
+                                if (secondId == null) {
+                                    secondId = positions.keys.firstOrNull { it != first.id }
+                                }
+                                val second = secondId
+                                val firstPos = positions[first.id]
+                                val secondPos = second?.let { positions[it] }
+                                if (trackedReleased || second == null || firstPos == null || secondPos == null) {
+                                    break
+                                }
+                                if (!trackingTwo) {
+                                    trackingTwo = true
+                                    onPinchStart()
+                                }
+                                val centroid = (firstPos + secondPos) / 2f
+                                val distance = (firstPos - secondPos).getDistance()
+                                if (prevDistance > 0f && distance > 0f) {
+                                    // Zoom about the moving centroid = zoom and pan in one step:
+                                    // the content point that was under the fingers last frame
+                                    // stays under them now, so spreading zooms and dragging
+                                    // both fingers (even at a constant distance) pans.
+                                    val newScale = (scale * distance / prevDistance)
+                                        .coerceIn(SHORTS_MIN_PINCH_ZOOM, 3f)
+                                    val contentPoint = (prevCentroid - pan) / scale
+                                    pan = centroid - contentPoint * newScale
+                                    scale = newScale
+                                    peakScale = maxOf(peakScale, scale)
+                                    // Pan range wide enough to bring any video corner to the
+                                    // screen centre at any scale (including shrunk below 1x),
+                                    // but no further (video can't be lost off-screen).
+                                    pan = Offset(
+                                        pan.x.coerceIn(size.width / 2f - scale * size.width, size.width / 2f),
+                                        pan.y.coerceIn(size.height / 2f - scale * size.height, size.height / 2f)
+                                    )
+                                    onPinchZoom(scale, pan)
+                                }
+                                prevCentroid = centroid
+                                prevDistance = distance
+                                event.changes.forEach { it.consume() }
+                            }
+                            if (trackingTwo) {
+                                // Keep the pager locked until every finger is up, so the
+                                // remaining finger can't be taken as a scroll drag.
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                    if (event.changes.none { it.pressed }) break
+                                }
+                                pinchEnded = true
+                                onPinchEnd(peakScale >= SHORTS_FREE_MODE_PINCH_THRESHOLD)
+                                onPinchReleased()
+                            }
+                        } finally {
+                            if (trackingTwo && !pinchEnded) {
+                                onPinchEnd(false)
+                                onPinchReleased()
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         // Match the video's fit/fill decision (see ShortsPlayerHost) so the thumbnail crops
         // the same way the frame will; display aspect is rotation-corrected. The page is
@@ -873,11 +1040,25 @@ private fun ShortPageItem(
             shouldFillShortsViewport(videoDisplayAspect, maxWidth / maxHeight)
 
         val showThumbnail = !isPlaying || !isPlayerReady
-        
+
+        // Pinch transform belongs to the settled page only: applying the shared zoom/pan
+        // to neighbour pages lets their scaled thumbnails overflow into this page.
+        val effectivePinchZoom = if (isSettled) pinchZoom else 1f
+        val effectivePinchPan = if (isSettled) pinchPan else Offset.Zero
+
         Crossfade(
             targetState = showThumbnail,
             animationSpec = tween(300),
-            label = "thumbnail_fade"
+            label = "thumbnail_fade",
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = effectivePinchPan.x
+                    translationY = effectivePinchPan.y
+                    scaleX = effectivePinchZoom
+                    scaleY = effectivePinchZoom
+                    transformOrigin = TransformOrigin(0f, 0f)
+                }
         ) { targetShowThumbnail ->
             if (targetShowThumbnail) {
                 thumbnail?.let {
@@ -958,10 +1139,10 @@ private fun ShortPageItem(
                     .align(zone)
                     .fillMaxHeight()
                     .fillMaxWidth(0.35f)
-                    .pointerInput(isSettled, isPlaying, isPaused, holdForMultipleSpeed, isSpeedLockedState) {
+                    .pointerInput(isSettled, isPlaying, isPaused, isPinching, holdForMultipleSpeed, isSpeedLockedState) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
-                            if (!(isSettled && isPlaying && !isPaused)) return@awaitEachGesture
+                            if (!(isSettled && isPlaying && !isPaused && !isPinching)) return@awaitEachGesture
                             val releasedEarly = withTimeoutOrNull(400L) {
                                 do {
                                     val ev = awaitPointerEvent()
@@ -988,7 +1169,9 @@ private fun ShortPageItem(
             )
         }
 
-        val isUiVisible = (!isFreeModeEnabled || isPaused) && !isSeeking
+        // UI hides only while zoomed in; at or below fit size (zoomed out) it stays.
+        val isUiHiddenForZoom = isPinching && pinchZoom > 1f
+        val isUiVisible = (!isFreeModeEnabled || isPaused) && !isSeeking && !isUiHiddenForZoom
 
         if (isUiVisible) {
             Column(
@@ -1006,10 +1189,10 @@ private fun ShortPageItem(
                     text = video.displayName,
                     color = Color.White,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    style = textWithStroke
+                    style = textWithSoftShadow
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1028,12 +1211,13 @@ private fun ShortPageItem(
         // Full-width progress bar pinned to this page's bottom edge, so it slides
         // with the page (between the video content and the bottom navigation bar).
         // Always composed (not gated on isUiVisible) so a drag that hides the UI
-        // cannot cancel its own gesture.
+        // cannot cancel its own gesture; only faded out while zoomed in.
         Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(32.dp)
+                    .alpha(if (isUiHiddenForZoom) 0f else 1f)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -1068,44 +1252,68 @@ private fun ShortPageItem(
                     },
                 contentAlignment = Alignment.BottomStart
             ) {
-                val duration = MPVLib.getPropertyInt("duration") ?: 0
                 val shownProgress = if (isSeeking) seekProgress else progress
-                val currentMs = (shownProgress * duration * 1000f).toLong()
-                val totalMs = duration.toLong() * 1000L
-                if (isSeeking) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopStart)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = xyz.mpv.rex.utils.media.MediaFormatter.formatDuration(currentMs),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            style = textWithStroke
-                        )
-                        Text(
-                            text = xyz.mpv.rex.utils.media.MediaFormatter.formatDuration(totalMs),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            style = textWithStroke
-                        )
-                    }
-                }
-                LinearProgressIndicator(
-                    progress = { shownProgress },
+                // Plain square-edged bar, not Material3 LinearProgressIndicator:
+                // that draws rounded caps and a stop-indicator dot at the right
+                // end of the track, neither of which we want here.
+                // Idle: translucent white over the dark track; scrubbing: solid white.
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(progressBarHeight),
-                    color = if (isSeeking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
-                    trackColor = Color.White.copy(alpha = 0.25f)
-                )
+                        .height(progressBarHeight)
+                        .background(Color(0xFF363636))
+                ) {
+                    if (shownProgress > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(shownProgress.coerceIn(0f, 1f))
+                                .background(
+                                    if (isSeeking) Color.White
+                                    else Color.White.copy(alpha = 0.6f)
+                                )
+                        )
+                    }
+                }
             }
 
-            if (!isSeeking) ActionColumn(
+            // Scrub timestamps: a sibling of the 32dp progress box, NOT a child of it.
+            // Inside that box, a bottom-padded row was measured against the box's
+            // 32dp height, leaving <12dp for 15sp text and clipping the glyphs.
+            // Here it is measured against the full page and floats above the bar
+            // like Instagram's (16dp side insets, clear gap over the seeking bar).
+            if (isSeeking) {
+                val scrubDurationMs = (MPVLib.getPropertyInt("duration") ?: 0) * 1000L
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomStart)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = progressBarHeight + 14.dp
+                        ),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatScrubTimestamp((seekProgress * scrubDurationMs).toLong()),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = textWithSoftShadow
+                    )
+                    Text(
+                        text = formatScrubTimestamp(scrubDurationMs),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = textWithSoftShadow
+                    )
+                }
+            }
+
+            if (!isSeeking && !isUiHiddenForZoom) ActionColumn(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(bottom = 16.dp, end = 16.dp),
@@ -1115,34 +1323,47 @@ private fun ShortPageItem(
                 onLove = onLove,
                 onBlock = onBlock,
                 onFreeModeToggle = onFreeModeToggle,
-                onBack = onBack,
                 onMore = { showMore = true },
                 onLoveButtonPositioned = { loveButtonCenter = it }
             )
         }
 
         if (showInfo) {
-            AlertDialog(
+            ModalBottomSheet(
                 onDismissRequest = { showInfo = false },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                titleContentColor = MaterialTheme.colorScheme.onSurface,
-                textContentColor = MaterialTheme.colorScheme.onSurface,
-                title = { Text(text = stringResource(R.string.shorts_video_info_title)) },
-                text = {
-                    Column {
-                        Text(text = stringResource(R.string.name) + ": ${video.displayName}", fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = stringResource(R.string.shorts_video_info_resolution, video.width, video.height))
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(text = stringResource(R.string.path) + ": ${video.path}", fontSize = 12.sp)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showInfo = false }) {
-                        Text(stringResource(R.string.close))
-                    }
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                dragHandle = { ShortsSheetDragHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(bottom = 12.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    ShortsSheetHeader(
+                        icon = Icons.Default.Info,
+                        title = stringResource(R.string.shorts_video_info_title),
+                        subtitle = video.displayName
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ShortsInfoSheetRow(
+                        label = stringResource(R.string.name),
+                        value = video.displayName
+                    )
+                    ShortsInfoSheetRow(
+                        label = stringResource(R.string.field_resolution),
+                        value = "${video.width} x ${video.height}"
+                    )
+                    ShortsInfoSheetRow(
+                        label = stringResource(R.string.path),
+                        value = video.path
+                    )
                 }
-            )
+            }
         }
 
         if (showMore) {
@@ -1276,6 +1497,140 @@ private fun ConfettiBurst(trigger: Long, center: Offset) {
     }
 }
 
+@Composable
+private fun ShortsSheetDragHandle() {
+    Box(
+        modifier = Modifier
+            .padding(top = 16.dp, bottom = 10.dp)
+            .size(width = 36.dp, height = 4.dp)
+            .background(
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                shape = CircleShape,
+            )
+    )
+}
+
+@Composable
+private fun ShortsSheetHeader(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ShortsSheetActionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    supportingText: String? = null,
+    supportingColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onLongClick: (() -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(24.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Normal,
+                    color = tint,
+                )
+                if (!supportingText.isNullOrEmpty()) {
+                    Text(
+                        text = supportingText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = supportingColor,
+                    )
+                }
+            }
+            trailingContent?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun ShortsInfoSheetRow(label: String, value: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun MoreActionsSheet(
@@ -1296,35 +1651,27 @@ private fun MoreActionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .size(width = 32.dp, height = 4.dp)
-                    .background(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        shape = MaterialTheme.shapes.extraLarge
-                    )
-            )
-        }
+        dragHandle = { ShortsSheetDragHandle() }
     ) {
         Column(
             modifier = Modifier
+                .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 24.dp)
+                .padding(bottom = 12.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.auto_swipe_to_next_short)) },
-                supportingContent = { Text(stringResource(R.string.auto_swipe_to_next_short_desc)) },
-                leadingContent = { Icon(Icons.Default.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            ShortsSheetActionItem(
+                icon = Icons.Default.Speed,
+                label = stringResource(R.string.auto_swipe_to_next_short),
+                supportingText = stringResource(R.string.auto_swipe_to_next_short_desc),
+                onClick = onToggleAutoSwipe,
                 trailingContent = {
                     Switch(
                         checked = isAutoSwipeEnabled,
                         onCheckedChange = { onToggleAutoSwipe() },
-                        modifier = Modifier.scale(0.8f),
                         thumbContent = {
                             Crossfade(
                                 targetState = isAutoSwipeEnabled,
@@ -1349,20 +1696,31 @@ private fun MoreActionsSheet(
                             }
                         }
                     )
-                },
-                modifier = Modifier.clickable { onToggleAutoSwipe() },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                }
             )
-            
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.long_press_speed)) },
-                supportingContent = { 
-                    Text(
-                        text = stringResource(R.string.long_press_speed_desc),
-                        color = if (isSpeedLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+            ShortsSheetActionItem(
+                icon = Icons.Default.Speed,
+                label = stringResource(R.string.long_press_speed),
+                supportingText = stringResource(R.string.long_press_speed_desc),
+                supportingColor = if (isSpeedLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = {
+                    val nextSpeed = when (holdForMultipleSpeed) {
+                        1.5f -> 2.0f
+                        2.0f -> 2.5f
+                        2.5f -> 3.0f
+                        3.0f -> 4.0f
+                        else -> 1.5f
+                    }
+                    playerPreferences.holdForMultipleSpeed.set(nextSpeed)
+                    if (isSpeedLocked) {
+                        MPVLib.setPropertyFloat("speed", nextSpeed)
+                    }
                 },
-                leadingContent = { Icon(Icons.Default.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onLongClick = {
+                    onToggleSpeedLock(!isSpeedLocked)
+                    view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                },
                 trailingContent = {
                     Box(
                         modifier = Modifier
@@ -1380,60 +1738,34 @@ private fun MoreActionsSheet(
                             fontSize = 13.sp
                         )
                     }
-                },
-                modifier = Modifier.combinedClickable(
-                    onClick = {
-                        val nextSpeed = when (holdForMultipleSpeed) {
-                            1.5f -> 2.0f
-                            2.0f -> 2.5f
-                            2.5f -> 3.0f
-                            3.0f -> 4.0f
-                            else -> 1.5f
-                        }
-                        playerPreferences.holdForMultipleSpeed.set(nextSpeed)
-                        if (isSpeedLocked) {
-                            MPVLib.setPropertyFloat("speed", nextSpeed)
-                        }
-                    },
-                    onLongClick = {
-                        onToggleSpeedLock(!isSpeedLocked)
-                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                    }
-                ),
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                }
             )
 
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.generic_share)) },
-                leadingContent = { Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                modifier = Modifier.clickable { onShare() },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            ShortsSheetActionItem(
+                icon = Icons.Default.Share,
+                label = stringResource(R.string.generic_share),
+                onClick = onShare
             )
 
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.video_information)) },
-                leadingContent = { Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                modifier = Modifier.clickable { onShowInfo() },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            ShortsSheetActionItem(
+                icon = Icons.Default.Info,
+                label = stringResource(R.string.video_information),
+                onClick = onShowInfo
             )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.blocked_videos_manager)) },
-                leadingContent = { Icon(Icons.Default.Block, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                modifier = Modifier.clickable { onShowBlocked() },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+
+            ShortsSheetActionItem(
+                icon = Icons.Default.Block,
+                label = stringResource(R.string.blocked_videos_manager),
+                onClick = onShowBlocked
             )
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.delete_short), color = MaterialTheme.colorScheme.error) },
-                supportingContent = { Text(stringResource(R.string.delete_short_desc), color = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)) },
-                leadingContent = { 
-                    Icon(
-                        Icons.Default.Delete, 
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error
-                    ) 
-                },
-                modifier = Modifier.clickable { onDeleteShort() },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+
+            ShortsSheetActionItem(
+                icon = Icons.Default.Delete,
+                label = stringResource(R.string.delete_short),
+                supportingText = stringResource(R.string.delete_short_desc),
+                tint = MaterialTheme.colorScheme.error,
+                supportingColor = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                onClick = onDeleteShort
             )
         }
     }
@@ -1448,69 +1780,55 @@ private fun ActionColumn(
     onLove: () -> Unit,
     onBlock: () -> Unit,
     onFreeModeToggle: () -> Unit,
-    onBack: () -> Unit,
     onMore: () -> Unit,
     onLoveButtonPositioned: (Offset) -> Unit
 ) {
-    val browserPreferences = koinInject<BrowserPreferences>()
-    val showBackButton by browserPreferences.showShortsBackButton.collectAsState()
-
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Love Button (Semi-transparent as requested)
-        Box(modifier = Modifier.alpha(0.8f)) {
+        if (isFreeModeEnabled) {
+            // Free mode (entered by pinch-out) hides the action buttons; this single
+            // exit button, where More was, brings them back.
             ActionButton(
-                icon = if (isLoved) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                label = if (isLoved) stringResource(R.string.shorts_action_loved) else stringResource(R.string.shorts_action_love),
-                iconColor = if (isLoved) Color.Red else Color.White,
-                onClick = onLove,
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    val position = coords.positionInRoot()
-                    onLoveButtonPositioned(
-                        Offset(
-                            position.x + coords.size.width / 2,
-                            position.y + coords.size.height / 2
+                icon = Icons.Filled.FullscreenExit,
+                label = stringResource(R.string.shorts_action_free),
+                iconColor = MaterialTheme.colorScheme.primary,
+                onClick = onFreeModeToggle
+            )
+        } else {
+            // Love Button (Semi-transparent as requested)
+            Box(modifier = Modifier.alpha(0.8f)) {
+                ActionButton(
+                    icon = if (isLoved) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    label = if (isLoved) stringResource(R.string.shorts_action_loved) else stringResource(R.string.shorts_action_love),
+                    iconColor = if (isLoved) Color.Red else Color.White,
+                    onClick = onLove,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val position = coords.positionInRoot()
+                        onLoveButtonPositioned(
+                            Offset(
+                                position.x + coords.size.width / 2,
+                                position.y + coords.size.height / 2
+                            )
                         )
-                    )
-                }
-            )
-        }
-        
-        Spacer(modifier = Modifier.height(12.dp))
-        
-        ActionButton(
-            icon = Icons.Filled.Block, 
-            label = if (isBlocked) stringResource(R.string.shorts_action_blocked) else stringResource(R.string.shorts_action_block), 
-            iconColor = if (isBlocked) Color.Red else Color.White,
-            onClick = onBlock
-        )
-        
-        Spacer(modifier = Modifier.height(12.dp))
-        
-        // Free button (Clean UI Toggle)
-        ActionButton(
-            icon = if (isFreeModeEnabled) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen, 
-            label = stringResource(R.string.shorts_action_free), 
-            iconColor = if (isFreeModeEnabled) MaterialTheme.colorScheme.primary else Color.White,
-            onClick = onFreeModeToggle
-        )
-        
-        if (showBackButton) {
+                    }
+                )
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
-            
-            // Back Button (replaces speed button)
+
             ActionButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack, 
-                label = stringResource(R.string.shorts_action_back), 
-                onClick = onBack
+                icon = Icons.Filled.Block,
+                label = if (isBlocked) stringResource(R.string.shorts_action_blocked) else stringResource(R.string.shorts_action_block),
+                iconColor = if (isBlocked) Color.Red else Color.White,
+                onClick = onBlock
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            ActionButton(icon = Icons.Filled.MoreVert, label = stringResource(R.string.shorts_action_more), onClick = onMore)
         }
-        
-        Spacer(modifier = Modifier.height(12.dp))
-        
-        ActionButton(icon = Icons.Filled.MoreVert, label = stringResource(R.string.shorts_action_more), onClick = onMore)
     }
 }
 
@@ -1565,11 +1883,14 @@ private fun ActionButton(
                 .padding(4.dp)
         ) {
             Box {
+                // Soft centred halo behind the glyph (same position, blurred) instead
+                // of a solid black copy shifted 1px down-right, which read as a hard
+                // duplicate edge on light frames.
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = Color.Black,
-                    modifier = Modifier.size(24.dp).graphicsLayer { translationX = 1f; translationY = 1f }
+                    tint = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.size(24.dp).blur(1.5.dp)
                 )
                 Icon(
                     imageVector = icon,
@@ -1585,7 +1906,7 @@ private fun ActionButton(
             color = Color.White.copy(alpha = 0.9f),
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            style = textWithStroke
+            style = textWithSoftShadow
         )
     }
 }
