@@ -2283,10 +2283,12 @@ private fun StreamDetails(
             Icon(Icons.Filled.PlayArrow, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              if (isResume) {
-                "Continue ${episodeCode(nextEpisode)}"
-              } else {
-                "Next episode ${episodeCode(nextEpisode)}"
+              when {
+                isResume -> "Continue ${episodeCode(nextEpisode)}"
+                // Nothing watched yet: S1E1 is the start, not "next".
+                nextEpisode.season == 1 && nextEpisode.episode == 1 ->
+                  "Play ${episodeCode(nextEpisode)}"
+                else -> "Next episode ${episodeCode(nextEpisode)}"
               },
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
