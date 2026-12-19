@@ -158,14 +158,14 @@ fun LockHint(
 
   val surfaceColor = when {
     enableGlass && !matchTheme -> Color.Transparent
-    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
     else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
   }
 
   val contentColor = when {
-    enableGlass && !matchTheme -> Color.White
+    enableGlass && !matchTheme -> MaterialTheme.colorScheme.primary
     matchTheme -> MaterialTheme.colorScheme.onPrimaryContainer
-    else -> MaterialTheme.colorScheme.onSurface
+    else -> MaterialTheme.colorScheme.primary
   }
 
   val border = when {

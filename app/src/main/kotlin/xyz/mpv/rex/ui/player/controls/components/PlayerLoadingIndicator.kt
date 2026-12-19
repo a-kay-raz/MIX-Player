@@ -174,14 +174,14 @@ internal fun PlayerLoadingIndicator(
 
       val surfaceColor = when {
         enableGlass && !matchTheme -> Color.Transparent
-        matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+        matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
       }
 
       val contentColor = when {
-        enableGlass && !matchTheme -> Color.White
+        enableGlass && !matchTheme -> MaterialTheme.colorScheme.primary
         matchTheme -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.primary
       }
 
       val border = when {

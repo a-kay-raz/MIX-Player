@@ -90,7 +90,7 @@ fun SlideToUnlock(
   } else {
     Modifier
       .background(
-        if (matchTheme) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        if (matchTheme) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
         else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
         containerShape
       )
@@ -142,9 +142,9 @@ fun SlideToUnlock(
 
     // Background text - slightly to the right
     val textColor = when {
-      enableGlass && !matchTheme -> Color.White.copy(alpha = 0.7f)
+      enableGlass && !matchTheme -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
       matchTheme -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-      else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+      else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
     }
 
     Box(

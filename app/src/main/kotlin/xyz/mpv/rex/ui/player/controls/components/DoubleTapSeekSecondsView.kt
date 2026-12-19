@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -64,6 +65,6 @@ private fun DoubleTapArrow(alpha: Float) {
       Modifier
         .size(width = 16.dp, height = 20.dp)
         .alpha(alpha = alpha),
-    tint = Color.White,
+    tint = MaterialTheme.colorScheme.primary,
   )
 }

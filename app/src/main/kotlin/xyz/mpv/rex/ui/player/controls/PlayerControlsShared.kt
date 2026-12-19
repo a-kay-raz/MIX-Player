@@ -153,9 +153,9 @@ fun RenderPlayerButton(
   // Active state follows the app theme accent in every mode (glass included).
   val activeSurfaceColor = when {
     !style.showBackground -> Color.Transparent
-    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
-    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-    else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f * style.backgroundOpacity)
+    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 1.0f * style.backgroundOpacity)
+    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
   }
 
   val activeContentColor = MaterialTheme.colorScheme.primary
@@ -163,8 +163,8 @@ fun RenderPlayerButton(
   val activeBorderColor = when {
     !style.showBackground || activeBorderAlpha <= 0f -> null
     matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f * activeBorderAlpha))
-    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
-    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f * activeBorderAlpha))
+    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f * activeBorderAlpha))
+    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f * activeBorderAlpha))
   }
 
   val clickEvent = LocalPlayerButtonsClickEvent.current

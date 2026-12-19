@@ -189,7 +189,7 @@ fun CompactSpeedIndicator(
             Spacer(modifier = Modifier.size(MaterialTheme.spacing.small))
             Surface(
                 shape = resetShape,
-                color = if (matchTheme) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else if (enableGlass) Color.White.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                color = if (matchTheme) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f) else if (enableGlass) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier
                     .size(24.dp)
                     .clip(resetShape)

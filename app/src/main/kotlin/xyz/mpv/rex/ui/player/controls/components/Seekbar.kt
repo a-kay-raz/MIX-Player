@@ -880,9 +880,6 @@ fun VideoTimer(
   onClick: () -> Unit = {},
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  val appearancePreferences = koinInject<AppearancePreferences>()
-  val matchTheme by appearancePreferences.matchPlayerControlsToTheme.collectAsState()
-  
   val timeText = Utils.prettyTime(value().toInt(), isInverted)
   
   AnimatedDigitTickerText(
@@ -897,7 +894,7 @@ fun VideoTimer(
         .wrapContentHeight(Alignment.CenterVertically)
         .wrapContentWidth(contentAlignment),
     text = timeText,
-    color = if (matchTheme) MaterialTheme.colorScheme.primary else Color.White,
+    color = MaterialTheme.colorScheme.primary,
     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
     fontWeight = FontWeight.Normal,
   )

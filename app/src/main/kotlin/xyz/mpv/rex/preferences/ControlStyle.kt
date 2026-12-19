@@ -7,7 +7,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import xyz.mpv.rex.ui.theme.controlColor
 import kotlinx.serialization.Serializable
 
 /**
@@ -92,16 +91,12 @@ fun ControlStyle.surfaceColors(
   matchTheme: Boolean = false,
 ): ControlSurfaceColors {
   val showBg = (showBackground || forceBackground) && !inDock
-  val hideBackground = !showBackground
 
   if (!showBg) {
     // Transparent surface: content must stay readable over the video.
-    val content =
-      when {
-        matchTheme -> MaterialTheme.colorScheme.primary
-        inDock -> if (hideBackground) controlColor else MaterialTheme.colorScheme.onSurface
-        else -> controlColor
-      }
+    // Accent content in every mode: match OFF must not leave half the controls
+    // white while the title/rotation already use the accent.
+    val content = MaterialTheme.colorScheme.primary
     return ControlSurfaceColors(
       surface = Color.Transparent,
       content = content,
@@ -120,7 +115,7 @@ fun ControlStyle.surfaceColors(
   if (useGlass && !matchTheme) {
     return ControlSurfaceColors(
       surface = Color.Transparent,
-      content = Color.White,
+      content = MaterialTheme.colorScheme.primary,
       border = null,
       useGlass = true,
       glassBackground = Color.White.copy(alpha = 0.05f * alpha),
@@ -130,12 +125,12 @@ fun ControlStyle.surfaceColors(
 
   val surface =
     if (matchTheme) {
-      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f * alpha)
+      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f * alpha)
     } else {
       MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f * alpha)
     }
   val content =
-    if (matchTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    if (matchTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
   val border =
     if (borderAlpha <= 0f) {
       null

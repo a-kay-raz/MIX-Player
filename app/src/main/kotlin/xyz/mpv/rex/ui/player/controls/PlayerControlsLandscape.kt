@@ -74,9 +74,7 @@ fun TopLeftPlayerControlsLandscape(
           .width(1.dp)
           .height(16.dp)
           .background(
-            if (matchTheme) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-            else if (enableGlass) Color.White.copy(alpha = 0.18f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
           )
       )
     }

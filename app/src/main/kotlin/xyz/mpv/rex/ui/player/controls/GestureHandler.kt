@@ -1486,7 +1486,7 @@ fun DoubleTapToSeekOvals(
                           fontSize = 22.sp,
                           fontWeight = FontWeight.Bold,
                           textAlign = TextAlign.Center,
-                          color = Color.White,
+                          color = MaterialTheme.colorScheme.primary,
                           modifier = Modifier.scale(scale)
                       )
                   } else {
@@ -1495,7 +1495,7 @@ fun DoubleTapToSeekOvals(
                           fontSize = 22.sp,
                           fontWeight = FontWeight.Bold,
                           textAlign = TextAlign.Center,
-                          color = Color.White,
+                          color = MaterialTheme.colorScheme.primary,
                           modifier = Modifier.scale(scale)
                       )
                       Spacer(modifier = Modifier.width(8.dp))
@@ -1550,7 +1550,7 @@ fun CombiningChevronsAnimation(
              Icon(
                 imageVector = if (isRight) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowLeft,
                 contentDescription = null,
-                tint = Color.White,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(48.dp)
             )
             
@@ -1589,7 +1589,7 @@ fun MovingChevron(
     Icon(
         imageVector = if (isRight) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowLeft,
         contentDescription = null,
-        tint = Color.White,
+        tint = MaterialTheme.colorScheme.primary,
         modifier = Modifier
             .size(48.dp)
             .alpha(alpha)

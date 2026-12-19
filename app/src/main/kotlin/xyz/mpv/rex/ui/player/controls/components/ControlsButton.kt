@@ -83,9 +83,9 @@ fun ControlsButton(
   // accent icon on an accent wash, like the nav pill selected tab.
   val activeSurfaceColor = when {
     hideBackground -> Color.Transparent
-    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
-    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-    else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f * style.backgroundOpacity)
+    matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 1.0f * style.backgroundOpacity)
+    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
   }
 
   val activeContentColor = MaterialTheme.colorScheme.primary
@@ -94,8 +94,8 @@ fun ControlsButton(
   val activeBorderColor = when {
     hideBackground || activeBorderAlpha <= 0f -> null
     matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f * activeBorderAlpha))
-    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
-    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f * activeBorderAlpha))
+    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f * activeBorderAlpha))
+    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f * activeBorderAlpha))
   }
 
   val normalSurfaceColor = colors.surface
@@ -111,8 +111,8 @@ fun ControlsButton(
   val glassModifier = if (colors.useGlass) {
     Modifier.glassSurface(
       shape = buttonShape,
-      backgroundColor = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else colors.glassBackground,
-      borderColor = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else colors.glassBorder,
+      backgroundColor = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else colors.glassBackground,
+      borderColor = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else colors.glassBorder,
       borderWidth = 1.dp,
       outerShadowColor = Color.Black.copy(alpha = 0.00f),
       outerShadowBlur = 0.dp,
