@@ -1707,12 +1707,19 @@ private fun StreamDetails(
       // answer may be a catalog/stream addon whose meta has no episodes
       // or cast, while a real meta addon further down the list has both.
       // fetchBestMeta caps the wait, so this always terminates.
-      meta = StremioClient.fetchBestMeta(
+      val fetched = StremioClient.fetchBestMeta(
         addons = addons,
         type = preview.type,
         id = preview.id,
         preferredBaseUrl = preview.addonBaseUrl,
       )
+      // Cast photos from TMDB when the user saved their own API key and
+      // the meta addons gave names only (Cinemeta). No key = no call.
+      meta = fetched?.let {
+        StremioClient.enrichCastWithTmdb(
+          it, preview.type, preview.id, StreamLibraryStore.tmdbApiKey.value,
+        )
+      }
     } catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -2020,11 +2027,13 @@ private fun StreamDetails(
               // (14.dp photo radius), photo + name inside one rounded box.
               // AMOLED gets the lifted fill + border so the box stays
               // visible on pure black, like the settings rounded boxes.
+              // Small uniform card: every box the same fixed size,
+              // name/character areas reserved so rows never jump.
               Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = amoledAwareCardColor(MaterialTheme.colorScheme.surface),
                 border = amoledAwareCardBorder(),
-                modifier = Modifier.width(100.dp),
+                modifier = Modifier.width(80.dp).height(172.dp),
               ) {
                 Column(modifier = Modifier.padding(8.dp)) {
                   if (!member.photo.isNullOrBlank()) {
@@ -2032,22 +2041,22 @@ private fun StreamDetails(
                       url = member.photo,
                       contentDescription = member.name,
                       modifier = Modifier
-                        .width(84.dp)
+                        .width(64.dp)
                         .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .clip(RoundedCornerShape(10.dp)),
                     )
                   } else {
                     Box(
                       modifier = Modifier
-                        .width(84.dp)
+                        .width(64.dp)
                         .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                       contentAlignment = Alignment.Center,
                     ) {
                       Text(
                         text = member.name.trim().firstOrNull()?.uppercase() ?: "?",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Bold,
                       )
@@ -2060,16 +2069,16 @@ private fun StreamDetails(
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.height(34.dp),
                   )
-                  if (!member.character.isNullOrBlank()) {
-                    Text(
-                      text = member.character,
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.outline,
-                      maxLines = 2,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
+                  Text(
+                    text = member.character ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.height(18.dp),
+                  )
                 }
               }
             }

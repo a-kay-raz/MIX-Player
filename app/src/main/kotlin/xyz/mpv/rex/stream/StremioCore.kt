@@ -713,7 +713,7 @@ object StremioClient {
     return primary.copy(
       preview = preview,
       runtime = primary.runtime ?: firstNonNull { it.runtime },
-      cast = primary.cast.ifEmpty { firstNonEmpty { it.cast } },
+      cast = mergeCast(results, primary),
       director = primary.director.ifEmpty { firstNonEmpty { it.director } },
       videos = primary.videos.ifEmpty { firstNonEmpty { it.videos } },
       writer = primary.writer.ifEmpty { firstNonEmpty { it.writer } },
@@ -723,6 +723,122 @@ object StremioClient {
       awards = primary.awards ?: firstNonNull { it.awards },
       trailerYtId = primary.trailerYtId ?: firstNonNull { it.trailerYtId },
     )
+  }
+
+  /**
+   * The primary meta often wins on description/episodes while its cast is
+   * names-only (Cinemeta), and another addon (e.g. a TMDB meta addon)
+   * returned the same people with photos. Keep the primary order, but
+   * fill each member's missing photo/character from any other answer
+   * with the exact same name.
+   */
+  private fun mergeCast(
+    results: List<StremioMeta>,
+    primary: StremioMeta,
+  ): List<StremioCastMember> {
+    val base = primary.cast.ifEmpty {
+      results.maxByOrNull { it.cast.size }?.cast ?: emptyList()
+    }
+    if (base.isEmpty()) return base
+    val byName = HashMap<String, StremioCastMember>()
+    for (meta in results) {
+      for (member in meta.cast) {
+        val key = member.name.lowercase()
+        val existing = byName[key]
+        byName[key] = if (existing == null) member else existing.copy(
+          character = existing.character ?: member.character,
+          photo = existing.photo ?: member.photo,
+        )
+      }
+    }
+    return base.map { member ->
+      val other = byName[member.name.lowercase()]
+      member.copy(
+        character = member.character ?: other?.character,
+        photo = member.photo ?: other?.photo,
+      )
+    }
+  }
+
+  // TMDB credits by IMDb id, cached per title for the session. Only runs
+  // when the user saved their own TMDB API key in StreaM Settings; no
+  // key is bundled with the app.
+  private val tmdbCastCache = HashMap<String, List<StremioCastMember>>()
+
+  suspend fun enrichCastWithTmdb(
+    meta: StremioMeta,
+    type: String,
+    id: String,
+    apiKey: String,
+  ): StremioMeta {
+    val key = apiKey.trim()
+    if (key.isEmpty()) return meta
+    if (meta.cast.isNotEmpty() && meta.cast.all { !it.photo.isNullOrBlank() }) {
+      return meta
+    }
+    val imdbId = Regex("tt\\d+").find(id)?.value ?: return meta
+    val tmdbCast = synchronized(tmdbCastCache) { tmdbCastCache[imdbId] }
+      ?: fetchTmdbCast(key, type, imdbId).also { fetched ->
+        synchronized(tmdbCastCache) { tmdbCastCache[imdbId] = fetched }
+      }
+    if (tmdbCast.isEmpty()) return meta
+    if (meta.cast.isEmpty()) return meta.copy(cast = tmdbCast.take(20))
+    val byName = tmdbCast.associateBy { it.name.lowercase() }
+    return meta.copy(
+      cast = meta.cast.map { member ->
+        val match = byName[member.name.lowercase()] ?: return@map member
+        member.copy(
+          character = member.character ?: match.character,
+          photo = member.photo ?: match.photo,
+        )
+      },
+    )
+  }
+
+  private suspend fun fetchTmdbCast(
+    apiKey: String,
+    type: String,
+    imdbId: String,
+  ): List<StremioCastMember> {
+    return try {
+      val find = getJson(
+        "https://api.themoviedb.org/3/find/$imdbId" +
+          "?api_key=${encodeSegment(apiKey)}&external_source=imdb_id",
+      )
+      val resultsKey = if (type == "series") "tv_results" else "movie_results"
+      val first = (find[resultsKey] as? JsonArray)
+        ?.firstOrNull() as? JsonObject ?: return emptyList()
+      val tmdbId = first.int("id") ?: return emptyList()
+      val kind = if (type == "series") "tv" else "movie"
+      val credits = getJson(
+        "https://api.themoviedb.org/3/$kind/$tmdbId/credits" +
+          "?api_key=${encodeSegment(apiKey)}",
+      )
+      ((credits["cast"] as? JsonArray) ?: return emptyList()).mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val name = obj.str("name") ?: return@mapNotNull null
+        StremioCastMember(
+          name = name,
+          character = obj.str("character"),
+          photo = normalizeCastPhoto(obj.str("profile_path")),
+        )
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      emptyList()
+    }
+  }
+
+  /** TMDB-style relative profile paths become full image URLs. */
+  private fun normalizeCastPhoto(photo: String?): String? {
+    val value = photo?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+      value.startsWith("http://", true) || value.startsWith("https://", true) -> value
+      value.startsWith("//") -> "https:$value"
+      value.startsWith("/") -> "https://image.tmdb.org/t/p/w185$value"
+      else -> value
+    }
   }
 
   /**
@@ -736,7 +852,7 @@ object StremioClient {
     (metaObj["cast"] as? JsonArray)?.forEachIndexed { index, element ->
       when (element) {
         is JsonPrimitive -> element.contentOrNull?.takeIf { it.isNotBlank() }?.let { name ->
-          members.add(StremioCastMember(name = name, photo = photos.getOrNull(index)))
+          members.add(StremioCastMember(name = name, photo = normalizeCastPhoto(photos.getOrNull(index))))
         }
         is JsonObject -> {
           val name = element.str("name") ?: element.str("actor") ?: return@forEachIndexed
@@ -744,9 +860,11 @@ object StremioClient {
             StremioCastMember(
               name = name,
               character = element.str("character") ?: element.str("role"),
-              photo = element.str("photo") ?: element.str("profilePath")
-                ?: element.str("profile_path") ?: element.str("img") ?: element.str("image")
-                ?: photos.getOrNull(index),
+              photo = normalizeCastPhoto(
+                element.str("photo") ?: element.str("profilePath")
+                  ?: element.str("profile_path") ?: element.str("img")
+                  ?: element.str("image") ?: photos.getOrNull(index),
+              ),
             )
           )
         }
@@ -762,8 +880,10 @@ object StremioClient {
           StremioCastMember(
             name = name,
             character = obj.str("character") ?: obj.str("role"),
-            photo = obj.str("photo") ?: obj.str("profilePath") ?: obj.str("profile_path")
-              ?: obj.str("img") ?: obj.str("image"),
+            photo = normalizeCastPhoto(
+              obj.str("photo") ?: obj.str("profilePath") ?: obj.str("profile_path")
+                ?: obj.str("img") ?: obj.str("image"),
+            ),
           )
         )
       }

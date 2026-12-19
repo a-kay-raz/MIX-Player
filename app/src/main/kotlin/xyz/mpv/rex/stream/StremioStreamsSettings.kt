@@ -750,6 +750,8 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var addError by remember { mutableStateOf<String?>(null) }
   var refreshing by remember { mutableStateOf(false) }
   var catalogsExpanded by remember { mutableStateOf(false) }
+  val savedTmdbKey by StreamLibraryStore.tmdbApiKey.collectAsState()
+  var tmdbKeyInput by remember(savedTmdbKey) { mutableStateOf(savedTmdbKey) }
   var subtitlesExpanded by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
   val catalogOrder by StreamLibraryStore.catalogOrder.collectAsState()
@@ -1056,6 +1058,53 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
       }
     }
 
+
+    item(key = "tmdb-header") {
+      StreamSectionHeader(title = "Cast photos (TMDB)")
+    }
+    item(key = "tmdb-key-form") {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp),
+      ) {
+        OutlinedTextField(
+          value = tmdbKeyInput,
+          onValueChange = { tmdbKeyInput = it },
+          placeholder = { Text("TMDB API key") },
+          label = { Text("TMDB API key") },
+          singleLine = true,
+          shape = MaterialTheme.shapes.large,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+          onClick = {
+            StreamLibraryStore.setTmdbApiKey(context, tmdbKeyInput)
+            Toast.makeText(
+              context,
+              if (tmdbKeyInput.isBlank()) "TMDB key removed"
+              else "TMDB key saved",
+              Toast.LENGTH_SHORT,
+            ).show()
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp),
+          shape = MaterialTheme.shapes.large,
+        ) {
+          Text("Save TMDB key")
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = "Optional. With your own free TMDB API key " +
+            "(themoviedb.org), cast photos load on details pages " +
+            "when addons give names only. Empty = initials only.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.outline,
+        )
+      }
+    }
 
     // All subtitle controls grouped under one option. Auto-load and
     // disable-by-default are the main app's own Subtitles preferences
