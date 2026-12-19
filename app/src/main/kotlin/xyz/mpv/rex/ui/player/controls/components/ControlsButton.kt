@@ -58,6 +58,9 @@ fun ControlsButton(
   title: String? = null,
   color: Color? = null,
   isActive: Boolean = false,
+  // Accent-coloured icon only: normal surface/border, no active wash or rounded
+  // background of its own (rotation button).
+  accentIcon: Boolean = false,
   enabled: Boolean = true,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
@@ -80,8 +83,8 @@ fun ControlsButton(
   // accent icon on an accent wash, like the nav pill selected tab.
   val activeSurfaceColor = when {
     hideBackground -> Color.Transparent
-    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
+    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f * style.backgroundOpacity)
   }
 
@@ -90,8 +93,8 @@ fun ControlsButton(
   val activeBorderAlpha = if (style.showBorder) style.borderOpacity else 0f
   val activeBorderColor = when {
     hideBackground || activeBorderAlpha <= 0f -> null
-    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
     matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f * activeBorderAlpha))
+    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
     else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f * activeBorderAlpha))
   }
 
@@ -102,7 +105,7 @@ fun ControlsButton(
   val normalBorderColor = colors.border
 
   val surfaceColor = if (isActive) activeSurfaceColor else normalSurfaceColor
-  val contentColor = if (isActive) activeContentColor else normalContentColor
+  val contentColor = if (isActive || accentIcon) activeContentColor else normalContentColor
   val border = if (isActive) activeBorderColor else normalBorderColor
 
   val glassModifier = if (colors.useGlass) {

@@ -68,7 +68,7 @@ fun SlideToUnlock(
   val offsetX = remember { Animatable(0f) }
   var isDragging by remember { mutableStateOf(false) }
   
-  val containerModifier = if (enableGlass) {
+  val containerModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = containerShape,
       backgroundColor = Color.White.copy(alpha = 0.05f),
@@ -102,7 +102,7 @@ fun SlideToUnlock(
       )
   }
 
-  val sliderModifier = if (enableGlass) {
+  val sliderModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = sliderShape,
       backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
@@ -142,7 +142,7 @@ fun SlideToUnlock(
 
     // Background text - slightly to the right
     val textColor = when {
-      enableGlass -> Color.White.copy(alpha = 0.7f)
+      enableGlass && !matchTheme -> Color.White.copy(alpha = 0.7f)
       matchTheme -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
       else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
     }

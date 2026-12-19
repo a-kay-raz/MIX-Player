@@ -153,8 +153,8 @@ fun RenderPlayerButton(
   // Active state follows the app theme accent in every mode (glass included).
   val activeSurfaceColor = when {
     !style.showBackground -> Color.Transparent
-    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f * style.backgroundOpacity)
+    enableGlass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f * style.backgroundOpacity)
   }
 
@@ -162,8 +162,8 @@ fun RenderPlayerButton(
 
   val activeBorderColor = when {
     !style.showBackground || activeBorderAlpha <= 0f -> null
-    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
     matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f * activeBorderAlpha))
+    enableGlass -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f * activeBorderAlpha))
     else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f * activeBorderAlpha))
   }
 
@@ -528,15 +528,15 @@ fun RenderPlayerButton(
     }
 
     PlayerButton.SCREEN_ROTATION -> {
-      // Rotation has no ON/OFF state, but KING wants it always in the theme accent,
-      // exactly like every other active button: same active treatment in the
-      // controls and the same active chip (icon + label) in the More sheet.
+      // Rotation has no ON/OFF state: accent icon + label only, on the same
+      // normal surface/border as every other inactive button/chip. No active
+      // wash, so no always-on rounded background around it.
       if (isMoreSheet) {
           Surface(
             shape = itemShape,
-            color = activeSurfaceColor,
+            color = surfaceColor,
             contentColor = activeContentColor,
-            border = activeBorderColor,
+            border = borderColor,
             modifier = Modifier
               .height(buttonSize)
               .clip(itemShape)
@@ -564,7 +564,7 @@ fun RenderPlayerButton(
             icon = Icons.Default.ScreenRotation,
             onClick = viewModel::cycleScreenRotations,
             enabled = interactive,
-            isActive = true,
+            accentIcon = true,
             modifier = Modifier.size(buttonSize),
           )
       }
@@ -1647,6 +1647,7 @@ fun Surface(
     val inDock = xyz.mpv.rex.ui.player.controls.components.LocalInControlsDock.current
     val appearancePreferences = org.koin.compose.koinInject<xyz.mpv.rex.preferences.AppearancePreferences>()
     val enableGlass by appearancePreferences.enableGlassPlayerControls.collectAsState()
+    val matchTheme by appearancePreferences.matchPlayerControlsToTheme.collectAsState()
     val style = xyz.mpv.rex.preferences.LocalControlStyle.current
 
     // Material `Surface` only honours `clip` when the colour is translucent, otherwise it leaves
@@ -1656,7 +1657,7 @@ fun Surface(
     // A transparent colour means the caller wants no fill (e.g. an inactive chip inside a capsule).
     val wantsFill = color != androidx.compose.ui.graphics.Color.Transparent
 
-    val glassModifier = if (enableGlass && style.showBackground && !inDock && wantsFill) {
+    val glassModifier = if (enableGlass && !matchTheme && style.showBackground && !inDock && wantsFill) {
         Modifier.glassSurface(
             shape = effectiveShape as? RoundedCornerShape ?: RoundedCornerShape(12.dp),
             backgroundColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.05f * style.backgroundOpacity),

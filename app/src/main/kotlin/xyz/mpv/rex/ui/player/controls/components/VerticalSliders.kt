@@ -111,7 +111,7 @@ fun VerticalSlider(
   val trackWidth = trackWidthAnim.value.dp
 
   val (trackShape, trackStyle) = rememberSliderStyle(enableGlass, matchTheme)
-  val trackModifier = if (enableGlass) {
+  val trackModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = trackShape,
       backgroundColor = trackStyle.glassBackground,
@@ -209,6 +209,7 @@ fun VerticalSlider(
   val appearancePrefs = koinInject<AppearancePreferences>()
   val enableBounceAnimation by appearancePrefs.enableBounceAnimation.collectAsState()
   val enableGlass by appearancePrefs.enableGlassPlayerControls.collectAsState()
+  val matchTheme by appearancePrefs.matchPlayerControlsToTheme.collectAsState()
 
   val trackWidthAnim = remember { Animatable(22f) }
 
@@ -240,8 +241,8 @@ fun VerticalSlider(
 
   val trackWidth = trackWidthAnim.value.dp
 
-  val (trackShape, trackStyle) = rememberSliderStyle(enableGlass, false)
-  val trackModifier = if (enableGlass) {
+  val (trackShape, trackStyle) = rememberSliderStyle(enableGlass, matchTheme)
+  val trackModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = trackShape,
       backgroundColor = trackStyle.glassBackground,
@@ -319,7 +320,7 @@ fun BrightnessSlider(
   val matchTheme by appearancePrefs.matchPlayerControlsToTheme.collectAsState()
 
   val (sliderShape, sliderStyle) = rememberSliderStyle(enableGlass, matchTheme)
-  val glassModifier = if (enableGlass) {
+  val glassModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = sliderShape,
       backgroundColor = sliderStyle.glassBackground,
@@ -394,7 +395,7 @@ fun VolumeSlider(
   val matchTheme by appearancePrefs.matchPlayerControlsToTheme.collectAsState()
 
   val (sliderShape, sliderStyle) = rememberSliderStyle(enableGlass, matchTheme)
-  val glassModifier = if (enableGlass) {
+  val glassModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = sliderShape,
       backgroundColor = sliderStyle.glassBackground,

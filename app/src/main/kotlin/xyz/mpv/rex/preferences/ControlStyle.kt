@@ -115,7 +115,9 @@ fun ControlStyle.surfaceColors(
   val alpha = ControlStyle.coerceOpacity(backgroundOpacity)
   val borderAlpha = if (showBorder) ControlStyle.coerceOpacity(borderOpacity) else 0f
 
-  if (useGlass) {
+  // Match-theme wins over glass: turning it on must visibly recolour the controls
+  // with theme colours even when Glass player controls are also enabled.
+  if (useGlass && !matchTheme) {
     return ControlSurfaceColors(
       surface = Color.Transparent,
       content = Color.White,

@@ -1333,7 +1333,7 @@ fun DoubleTapToSeekOvals(
     val circleModifier: Modifier = when {
       // No background requested: draw nothing, let text/chevrons sit on video.
       !doubleTapStyle.showBackground -> Modifier
-      enableGlass -> {
+      enableGlass && !matchTheme -> {
         // Glass path: honour showBorder by zeroing the border alpha when the user turned it off.
         val glassBg = doubleTapResolved.glassBackground
         val glassBorder = if (doubleTapStyle.showBorder) doubleTapResolved.glassBorder else Color.Transparent

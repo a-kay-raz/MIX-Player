@@ -84,7 +84,7 @@ fun CompactSpeedIndicator(
     style.surfaceColors(useGlass = enableGlass, matchTheme = matchTheme)
   val contentColor = resolved.content
 
-  val glassModifier = if (enableGlass) {
+  val glassModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = chipShape,
       backgroundColor = resolved.glassBackground,
@@ -189,7 +189,7 @@ fun CompactSpeedIndicator(
             Spacer(modifier = Modifier.size(MaterialTheme.spacing.small))
             Surface(
                 shape = resetShape,
-                color = if (enableGlass) Color.White.copy(alpha = 0.15f) else if (matchTheme) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                color = if (matchTheme) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else if (enableGlass) Color.White.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier
                     .size(24.dp)
                     .clip(resetShape)
@@ -200,7 +200,7 @@ fun CompactSpeedIndicator(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Reset Speed",
                         modifier = Modifier.size(14.dp),
-                        tint = if (matchTheme && !enableGlass) MaterialTheme.colorScheme.primary else contentColor
+                        tint = if (matchTheme) MaterialTheme.colorScheme.primary else contentColor
                     )
                 }
             }

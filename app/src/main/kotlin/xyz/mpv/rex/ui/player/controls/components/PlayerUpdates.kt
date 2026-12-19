@@ -60,7 +60,7 @@ fun PlayerUpdate(
   val resolved: ControlSurfaceColors =
     style.surfaceColors(useGlass = enableGlass, matchTheme = matchTheme)
 
-  val glassModifier = if (enableGlass) {
+  val glassModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = updateShape,
       backgroundColor = resolved.glassBackground,
@@ -133,7 +133,7 @@ fun LockHint(
   val matchTheme by appearancePreferences.matchPlayerControlsToTheme.collectAsState()
 
   val hintShape = RoundedCornerShape(14.dp)
-  val glassModifier = if (enableGlass) {
+  val glassModifier = if (enableGlass && !matchTheme) {
     Modifier.glassSurface(
       shape = hintShape,
       backgroundColor = Color.White.copy(alpha = 0.08f),
@@ -157,19 +157,19 @@ fun LockHint(
   }
 
   val surfaceColor = when {
-    enableGlass -> Color.Transparent
+    enableGlass && !matchTheme -> Color.Transparent
     matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
     else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
   }
 
   val contentColor = when {
-    enableGlass -> Color.White
+    enableGlass && !matchTheme -> Color.White
     matchTheme -> MaterialTheme.colorScheme.onPrimaryContainer
     else -> MaterialTheme.colorScheme.onSurface
   }
 
   val border = when {
-    enableGlass -> null
+    enableGlass && !matchTheme -> null
     matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
     else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
   }

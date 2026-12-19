@@ -149,7 +149,7 @@ internal fun PlayerLoadingIndicator(
       val matchTheme by appearancePreferences.matchPlayerControlsToTheme.collectAsState()
 
       val chipShape = RoundedCornerShape(12.dp)
-      val glassModifier = if (enableGlass) {
+      val glassModifier = if (enableGlass && !matchTheme) {
         Modifier.glassSurface(
           shape = chipShape,
           backgroundColor = Color.White.copy(alpha = 0.05f),
@@ -173,19 +173,19 @@ internal fun PlayerLoadingIndicator(
       }
 
       val surfaceColor = when {
-        enableGlass -> Color.Transparent
+        enableGlass && !matchTheme -> Color.Transparent
         matchTheme -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
       }
 
       val contentColor = when {
-        enableGlass -> Color.White
+        enableGlass && !matchTheme -> Color.White
         matchTheme -> MaterialTheme.colorScheme.onPrimaryContainer
         else -> MaterialTheme.colorScheme.onSurface
       }
 
       val border = when {
-        enableGlass -> null
+        enableGlass && !matchTheme -> null
         matchTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
       }
