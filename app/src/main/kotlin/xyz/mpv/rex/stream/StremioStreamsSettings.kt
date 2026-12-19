@@ -33,6 +33,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -859,6 +862,10 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
   var catalogsExpanded by remember { mutableStateOf(false) }
   val savedTmdbKey by StreamLibraryStore.tmdbApiKey.collectAsState()
   var tmdbKeyInput by remember(savedTmdbKey) { mutableStateOf(savedTmdbKey) }
+  var tmdbStatus by remember {
+    mutableStateOf<StremioClient.TmdbConnection?>(null)
+  }
+  var tmdbChecking by remember { mutableStateOf(false) }
   var subtitlesExpanded by remember { mutableStateOf(false) }
   val addonStatus by StremioStore.addonStatus.collectAsState()
   val catalogOrder by StreamLibraryStore.catalogOrder.collectAsState()
@@ -1187,20 +1194,132 @@ internal fun StreamSettings(addons: List<StremioAddon>, onConfigure: (StremioAdd
         Spacer(modifier = Modifier.height(8.dp))
         Button(
           onClick = {
-            StreamLibraryStore.setTmdbApiKey(context, tmdbKeyInput)
-            Toast.makeText(
-              context,
-              if (tmdbKeyInput.isBlank()) "TMDB key removed"
-              else "TMDB key saved",
-              Toast.LENGTH_SHORT,
-            ).show()
+            if (tmdbChecking) return@Button
+            val keyToSave = tmdbKeyInput.trim()
+            StreamLibraryStore.setTmdbApiKey(context, keyToSave)
+            if (keyToSave.isBlank()) {
+              tmdbStatus = StremioClient.TmdbConnection.NOT_CONNECTED
+              Toast.makeText(
+                context, "TMDB key removed", Toast.LENGTH_SHORT,
+              ).show()
+            } else {
+              tmdbChecking = true
+              tmdbStatus = null
+              scope.launch {
+                try {
+                  tmdbStatus = StremioClient.validateTmdbKey(keyToSave)
+                } finally {
+                  tmdbChecking = false
+                }
+              }
+            }
           },
+          enabled = !tmdbChecking,
           modifier = Modifier
             .fillMaxWidth()
             .height(52.dp),
           shape = MaterialTheme.shapes.large,
         ) {
-          Text("Save TMDB key")
+          if (tmdbChecking) {
+            StreamMd3LoadingIndicator(size = 24.dp, description = "Checking TMDB")
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Checking TMDB...")
+          } else {
+            Text("Save TMDB key")
+          }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          val status = when {
+            tmdbChecking -> null
+            tmdbStatus != null -> tmdbStatus
+            savedTmdbKey.isBlank() ->
+              StremioClient.TmdbConnection.NOT_CONNECTED
+            else -> null
+          }
+          when {
+            tmdbChecking -> {
+              StreamMd3LoadingIndicator(size = 20.dp, description = "Checking TMDB")
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Checking TMDB connection...",
+                style = MaterialTheme.typography.bodyMedium,
+              )
+            }
+            status == StremioClient.TmdbConnection.CONNECTED -> {
+              Icon(
+                Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Connected",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            status == StremioClient.TmdbConnection.INVALID_KEY -> {
+              Icon(
+                Icons.Filled.Error,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Disconnected — invalid TMDB key",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+            status == StremioClient.TmdbConnection.DISCONNECTED -> {
+              Icon(
+                Icons.Filled.Error,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Disconnected — TMDB did not respond",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+            status == StremioClient.TmdbConnection.NOT_CONNECTED -> {
+              Icon(
+                Icons.Filled.CloudOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Not connected",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.outline,
+              )
+            }
+            else -> {
+              Icon(
+                Icons.Filled.CloudOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                "Key saved — tap Save to check connection",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.outline,
+              )
+            }
+          }
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(

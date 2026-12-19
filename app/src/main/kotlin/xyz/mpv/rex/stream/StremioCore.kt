@@ -310,10 +310,10 @@ object StremioClient {
    * 4xx and bad JSON fail at once. The browser-compatible User-Agent keeps
    * Cloudflare-fronted addons from blocking an unknown client string.
    */
-  private suspend fun getJson(url: String): JsonObject {
+  private suspend fun getJson(url: String, maxAttempts: Int = 3): JsonObject {
     var lastError: Exception? = null
     var retryDelayMs = 0L
-    repeat(3) { attempt ->
+    repeat(maxAttempts.coerceAtLeast(1)) { attempt ->
       if (attempt > 0) {
         // Jitter so parallel addons on one host do not retry in lockstep.
         delay(retryDelayMs + kotlin.random.Random.nextLong(0L, 300L))
@@ -632,6 +632,7 @@ object StremioClient {
     type: String,
     id: String,
     preferredBaseUrl: String? = null,
+    onPartial: ((StremioMeta) -> Unit)? = null,
   ): StremioMeta? {
     val candidates = addons
       .filter { it.manifest.hasResource("meta", type, id) }
@@ -642,7 +643,10 @@ object StremioClient {
     // (3 attempts x 20s call timeout), even when another addon had
     // already answered with full meta. Take a rich answer as soon as
     // one lands (plus a short grace for the merge), cap the whole
-    // fetch at 12s, and cancel whatever is still hanging.
+    // fetch at 8s, and cancel whatever is still hanging. Every answer
+    // that lands is merged and handed to onPartial at once, so the
+    // details page shows real content immediately and only fills in
+    // fields in the background instead of sitting on the spinner.
     fun isRich(meta: StremioMeta): Boolean =
       if (type == "series") {
         meta.videos.isNotEmpty()
@@ -662,27 +666,37 @@ object StremioClient {
           }
         }
       }
-      val deadline = System.currentTimeMillis() + 12_000
+      val deadline = System.currentTimeMillis() + 8_000
       var richSince = 0L
+      var emittedCount = 0
       while (deferreds.any { !it.isCompleted } &&
         System.currentTimeMillis() < deadline
       ) {
         val done = deferreds
           .filter { it.isCompleted && it.getCompletionExceptionOrNull() == null }
           .mapNotNull { it.await() }
+        if (done.size > emittedCount) {
+          emittedCount = done.size
+          mergeMetaResults(done)?.let { onPartial?.invoke(it) }
+        }
         if (done.any { isRich(it) }) {
           if (richSince == 0L) richSince = System.currentTimeMillis()
           // Short grace so a near-simultaneous answer can still fill
           // fields the rich one lacks, then stop waiting.
-          if (System.currentTimeMillis() - richSince >= 1_500) break
+          if (System.currentTimeMillis() - richSince >= 700) break
         }
-        delay(200)
+        delay(100)
       }
       deferreds.forEach { if (!it.isCompleted) it.cancel() }
       deferreds
         .filter { it.isCompleted && it.getCompletionExceptionOrNull() == null }
         .mapNotNull { it.await() }
     }
+    return mergeMetaResults(results)
+  }
+
+  /** Richest answer as base, missing fields filled from the others. */
+  private fun mergeMetaResults(results: List<StremioMeta>): StremioMeta? {
     if (results.isEmpty()) return null
     fun score(meta: StremioMeta): Int =
       (if (meta.videos.isNotEmpty()) 100 else 0) +
@@ -765,6 +779,42 @@ object StremioClient {
   // key is bundled with the app.
   private val tmdbCastCache = HashMap<String, List<StremioCastMember>>()
 
+  enum class TmdbConnection { NOT_CONNECTED, CONNECTED, INVALID_KEY, DISCONNECTED }
+
+  // Hash only, never the key itself: a key TMDB rejected is not retried
+  // on every details page until the user saves a different one.
+  @Volatile private var invalidTmdbKeyHash: Int? = null
+
+  /**
+   * One cheap TMDB call to prove a saved key works, for the Settings
+   * status line. No retry: a wrong key must answer at once, and the
+   * key itself is never logged.
+   */
+  suspend fun validateTmdbKey(apiKey: String): TmdbConnection {
+    val key = apiKey.trim()
+    if (key.isEmpty()) return TmdbConnection.NOT_CONNECTED
+    return try {
+      getJson(
+        "https://api.themoviedb.org/3/configuration?api_key=" +
+          URLEncoder.encode(key, "UTF-8"),
+        maxAttempts = 1,
+      )
+      if (invalidTmdbKeyHash == key.hashCode()) invalidTmdbKeyHash = null
+      TmdbConnection.CONNECTED
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: HttpStatusException) {
+      if (e.code == 401 || e.code == 403) {
+        invalidTmdbKeyHash = key.hashCode()
+        TmdbConnection.INVALID_KEY
+      } else {
+        TmdbConnection.DISCONNECTED
+      }
+    } catch (e: Exception) {
+      TmdbConnection.DISCONNECTED
+    }
+  }
+
   suspend fun enrichCastWithTmdb(
     meta: StremioMeta,
     type: String,
@@ -772,7 +822,7 @@ object StremioClient {
     apiKey: String,
   ): StremioMeta {
     val key = apiKey.trim()
-    if (key.isEmpty()) return meta
+    if (key.isEmpty() || invalidTmdbKeyHash == key.hashCode()) return meta
     if (meta.cast.isNotEmpty() && meta.cast.all { !it.photo.isNullOrBlank() }) {
       return meta
     }
@@ -804,6 +854,7 @@ object StremioClient {
       val find = getJson(
         "https://api.themoviedb.org/3/find/$imdbId" +
           "?api_key=${encodeSegment(apiKey)}&external_source=imdb_id",
+        maxAttempts = 1,
       )
       val resultsKey = if (type == "series") "tv_results" else "movie_results"
       val first = (find[resultsKey] as? JsonArray)
@@ -813,6 +864,7 @@ object StremioClient {
       val credits = getJson(
         "https://api.themoviedb.org/3/$kind/$tmdbId/credits" +
           "?api_key=${encodeSegment(apiKey)}",
+        maxAttempts = 1,
       )
       ((credits["cast"] as? JsonArray) ?: return emptyList()).mapNotNull { element ->
         val obj = element as? JsonObject ?: return@mapNotNull null
@@ -825,6 +877,11 @@ object StremioClient {
       }
     } catch (e: CancellationException) {
       throw e
+    } catch (e: HttpStatusException) {
+      if (e.code == 401 || e.code == 403) {
+        invalidTmdbKeyHash = apiKey.trim().hashCode()
+      }
+      emptyList()
     } catch (e: Exception) {
       emptyList()
     }

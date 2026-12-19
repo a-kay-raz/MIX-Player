@@ -1735,25 +1735,47 @@ private fun StreamDetails(
       // answer may be a catalog/stream addon whose meta has no episodes
       // or cast, while a real meta addon further down the list has both.
       // fetchBestMeta caps the wait, so this always terminates.
+      // Progressive: the first addon answer shows at once (spinner
+      // off), later answers only fill fields in the background. The
+      // slowest addon no longer holds the whole page.
       val fetched = StremioClient.fetchBestMeta(
         addons = addons,
         type = preview.type,
         id = preview.id,
         preferredBaseUrl = preview.addonBaseUrl,
+        onPartial = { partial ->
+          meta = partial
+          loading = false
+        },
       )
-      // Cast photos from TMDB when the user saved their own API key and
-      // the meta addons gave names only (Cinemeta). No key = no call.
-      meta = fetched?.let {
-        StremioClient.enrichCastWithTmdb(
-          it, preview.type, preview.id, StreamLibraryStore.tmdbApiKey.value,
-        )
-      }
+      if (fetched != null) meta = fetched
     } catch (e: kotlinx.coroutines.CancellationException) {
       throw e
     } catch (e: Exception) {
       meta = null
     } finally {
       loading = false
+    }
+  }
+
+  // Cast photos from TMDB run fully in the background: details never
+  // wait on TMDB, and a slow/wrong key only means initials stay.
+  val tmdbKey by StreamLibraryStore.tmdbApiKey.collectAsState()
+  val baseMeta = meta
+  LaunchedEffect(preview.type, preview.id, tmdbKey, baseMeta) {
+    val current = baseMeta ?: return@LaunchedEffect
+    if (tmdbKey.isBlank()) return@LaunchedEffect
+    if (current.cast.isNotEmpty() &&
+      current.cast.all { !it.photo.isNullOrBlank() }
+    ) {
+      return@LaunchedEffect
+    }
+    val enriched = StremioClient.enrichCastWithTmdb(
+      current, preview.type, preview.id, tmdbKey,
+    )
+    // Only apply if the page still shows this title's meta.
+    if (enriched != current && meta == current) {
+      meta = enriched
     }
   }
 
@@ -1868,7 +1890,7 @@ private fun StreamDetails(
         if (loading) {
           Spacer(modifier = Modifier.height(16.dp))
           Row(verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+            StreamMd3LoadingIndicator(size = 24.dp, description = "Loading details")
             Spacer(modifier = Modifier.width(8.dp))
             Text("Loading details...", style = MaterialTheme.typography.bodyMedium)
           }
