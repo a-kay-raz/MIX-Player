@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -378,7 +379,86 @@ object LibrariesScreen : Screen {
       showBackButton = true,
       onBackClick = backstack::navigateBack,
     ) { contentModifier ->
-      Box(modifier = contentModifier)
+      val context = LocalContext.current
+      val libraries = remember {
+        listOf(
+          LibraryInfo("mpv / libmpv", "v0.1.1", "LGPL/GPL", "https://github.com/mpv-player/mpv"),
+          LibraryInfo("FFmpeg", "", "LGPL/GPL", "https://ffmpeg.org"),
+          LibraryInfo("TDLib (Telegram)", "0.1.6", "Boost 1.0", "https://github.com/tdlib/td"),
+          LibraryInfo("Jetpack Compose / Material 3", "2026.02.01", "Apache-2.0", "https://developer.android.com/jetpack/compose"),
+          LibraryInfo("AndroidX (Activity, AppCompat, Media, Palette)", "", "Apache-2.0", "https://developer.android.com/jetpack/androidx"),
+          LibraryInfo("Room", "2.8.4", "Apache-2.0", "https://developer.android.com/training/data-storage/room"),
+          LibraryInfo("Navigation 3", "1.0.1", "Apache-2.0", "https://developer.android.com/guide/navigation"),
+          LibraryInfo("Kotlin / Coroutines / Serialization", "2.4.10", "Apache-2.0", "https://kotlinlang.org"),
+          LibraryInfo("Koin", "4.1.1", "Apache-2.0", "https://insert-koin.io"),
+          LibraryInfo("OkHttp", "5.3.2", "Apache-2.0", "https://square.github.io/okhttp"),
+          LibraryInfo("NanoHTTPD", "2.3.1", "BSD", "https://github.com/NanoHttpd/nanohttpd"),
+          LibraryInfo("MediaInfo", "v1.0.0-fix", "BSD", "https://mediaarea.net/en/MediaInfo"),
+          LibraryInfo("SMBJ", "0.14.0", "Apache-2.0", "https://github.com/hierynomus/smbj"),
+          LibraryInfo("Apache Commons Net", "3.12.0", "Apache-2.0", "https://commons.apache.org/proper/commons-net"),
+          LibraryInfo("Sardine Android (WebDAV)", "0.8", "Apache-2.0", "https://github.com/thegrizzlylabs/sardine-android"),
+          LibraryInfo("Accompanist Permissions", "0.37.3", "Apache-2.0", "https://github.com/google/accompanist"),
+          LibraryInfo("Compose Preference", "2.1.1", "Apache-2.0", "https://github.com/zhanghai/ComposePreference"),
+          LibraryInfo("Seeker", "2.0.1", "Apache-2.0", "https://github.com/abdallahmehiz/seeker"),
+          LibraryInfo("Reorderable", "3.0.0", "Apache-2.0", "https://github.com/Calvin-LL/Reorderable"),
+          LibraryInfo("Compose Markdown", "0.5.0", "MIT", "https://github.com/jeziellago/compose-markdown"),
+          LibraryInfo("LazyColumnScrollbar", "2.2.0", "MIT", "https://github.com/nanihadesuka/LazyColumnScrollbar"),
+          LibraryInfo("TrueType Parser", "2.1.4", "Apache-2.0", "https://github.com/Yubyf/TrueTypeParser"),
+          LibraryInfo("Fuck-Storage-Access-Framework", "1.1.3", "Apache-2.0", "https://github.com/K1rakishou/Fuck-Storage-Access-Framework"),
+        )
+      }
+      Column(
+        modifier = contentModifier.verticalScroll(rememberScrollState()),
+      ) {
+        GroupedListColumn {
+          libraries.forEachIndexed { index, library ->
+            val position = when {
+              libraries.size == 1 -> GroupPosition.ONLY
+              index == 0 -> GroupPosition.FIRST
+              index == libraries.lastIndex -> GroupPosition.LAST
+              else -> GroupPosition.MIDDLE
+            }
+            GroupedPreferenceCard(
+              position = position,
+              color = MaterialTheme.colorScheme.surface,
+              tonalElevation = 0.dp,
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable {
+                    runCatching {
+                      context.startActivity(Intent(Intent.ACTION_VIEW, library.url.toUri()))
+                    }
+                  }
+                  .padding(horizontal = 16.dp, vertical = 12.dp),
+              ) {
+                Text(
+                  text = library.name,
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                  text = listOf(library.version, library.license)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" • "),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.outline,
+                )
+              }
+            }
+          }
+        }
+        Spacer(Modifier.height(xyz.mpv.rex.ui.browser.LocalNavigationBarHeight.current + 16.dp))
+      }
     }
   }
 }
+
+private data class LibraryInfo(
+  val name: String,
+  val version: String,
+  val license: String,
+  val url: String,
+)
