@@ -299,6 +299,10 @@ fun PlayerSheets(
           )
       }
 
+      val skipSilenceEnabled by viewModel.isSkipSilenceEnabled.composeCollectAsState()
+      val isNetworkStream by viewModel.isNetworkStream.composeCollectAsState()
+      val isSkipSilenceTrimSupported by viewModel.isSkipSilenceTrimSupported.composeCollectAsState()
+
       AudioTracksSheet(
         tracks = audioTracks,
         onSelect = onSelectAudio,
@@ -307,6 +311,10 @@ fun PlayerSheets(
         onDismissRequest,
         alternateTracks = alternateAudio,
         onSelectAlternate = onSelectAlternateAudio,
+        onAudioChannelsChange = viewModel::setAudioChannels,
+        skipSilenceEnabled = skipSilenceEnabled,
+        onSkipSilenceEnabledChange = viewModel::setSkipSilenceEnabled,
+        isNetworkStream = isNetworkStream || !isSkipSilenceTrimSupported,
       )
     }
 

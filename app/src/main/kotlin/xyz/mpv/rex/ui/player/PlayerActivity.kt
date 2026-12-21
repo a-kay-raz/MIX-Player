@@ -296,14 +296,41 @@ class PlayerActivity :
         }
       }
 
+      override fun onSpeedChanged(speed: Double) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.onMpvSpeedChanged(speed.toFloat())
+      }
+
+      override fun onTimePosChanged(timePosSec: Double) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.onSkipSilenceTimePosChanged(timePosSec)
+      }
+
+      override fun onAudioDelayChanged(delaySec: Double) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onAudioDelayChanged(delaySec)
+      }
+
       override fun onPauseStateChanged(isPaused: Boolean) {
+        viewModel.skipSilenceManager.onPauseChanged(isPaused)
         handlePauseStateChange(isPaused)
         if (!isPaused && !isReady && !viewModel.isLoadingFile.value && !isAutoAdvancing && !streamRetryInProgress) {
           isReady = true
         }
       }
 
+      override fun onPausedForCacheChanged(isBuffering: Boolean) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onPausedForCacheChanged(isBuffering)
+      }
+
+      override fun onSeekingChanged(isSeeking: Boolean) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onSeekingChanged(isSeeking)
+      }
+
       override fun onEofReached(isEof: Boolean) {
+        viewModel.skipSilenceManager.onEofChanged(isEof)
         if (isEof && (!isReady || isAutoAdvancing || viewModel.isLoadingFile.value)) {
           Log.w(
             TAG,
@@ -314,12 +341,23 @@ class PlayerActivity :
         handleEndOfFile(isEof)
       }
 
+      override fun onAudioTrackChanged(aid: String) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onAudioTrackChanged(aid)
+      }
+
+      override fun onSkipSilenceLevelChanged(levelDb: String) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onLevelMetadataChanged(levelDb)
+      }
+
       override fun onLuaInvocation(property: String, value: String) {
         viewModel.handleLuaInvocation(property, value)
       }
 
       override fun onStartFile() {
         isReady = false
+        viewModel.onSkipSilenceStartFile()
         webSubtitlesJob?.cancel()
         webSubtitlesJob = null
 
@@ -388,11 +426,21 @@ class PlayerActivity :
             recordStreamEvent("Stream loaded, decoder=" + hwdec)
           }
         }
+        notifySkipSilenceMediaReady()
 
         val subs = pendingWebSubtitles
         pendingWebSubtitles = null
         if (!subs.isNullOrEmpty()) {
           loadWebSubtitlesAsync(subs)
+        }
+
+        // Web (yt-dlp) streams carry no embedded chapter track — YouTube chapters come from the
+        // add-on's metadata (StreamExtractionResult.chapters). mpv's ytdl_hook does the same by
+        // writing "chapter-list" after load; a fresh loadfile resets it, so reapply on every load.
+        val webChapters = pendingWebChapters
+        pendingWebChapters = null
+        if (!webChapters.isNullOrEmpty()) {
+          applyWebChapters(webChapters)
         }
 
         val extraAudio = pendingRemoteAudio
@@ -406,9 +454,15 @@ class PlayerActivity :
         }
       }
 
+      override fun onSeek() {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onSeekStarted()
+      }
+
       override fun onPlaybackRestart() {
         if (isFinishing || isUserFinishing || player.isExiting || MPVLifecycleLock.isTearingDown.value) return
         player.isExiting = false
+        viewModel.skipSilenceManager.onPlaybackRestart()
         if (!isReady && !viewModel.isLoadingFile.value && !isAutoAdvancing && !streamRetryInProgress) {
           isReady = true
         }
@@ -534,6 +588,12 @@ class PlayerActivity :
    */
   internal var mediaIdentifier = ""
 
+  /** Local file path (if known) used to compute content-keyed playback state (`size + duration`). */
+  internal var playbackStateFilePath: String? = null
+
+  /** `content://` URI for local document/MediaStore playback when no direct file path is known. */
+  internal var playbackStateUri: Uri? = null
+
   internal var activeNetworkStreamId: String?
     get() = playlistLoader.activeNetworkStreamId
     set(value) {
@@ -588,6 +648,7 @@ class PlayerActivity :
   private val playbackLoadCommandLock = Any()
   private var pendingWebSubtitles: Map<String, String>? = null
   private var pendingRemoteAudio: List<xyz.mpv.rex.domain.ytdl.model.AudioTrack>? = null
+  private var pendingWebChapters: List<xyz.mpv.rex.domain.ytdl.model.StreamChapter>? = null
   private var currentActiveWebSubtitles: Map<String, String>? = null
   private var currentResolvedStream: ResolvedStream? = null
   private var isQualitySwitching = false
@@ -719,6 +780,9 @@ class PlayerActivity :
     }
     MediaPlaybackService.createNotificationChannel(this)
     setupAudio()
+    if (attachExistingSession) {
+      notifySkipSilenceMediaReady()
+    }
     setupBackPressHandler()
     setupPlayerControls()
     setupPipHelper()
@@ -820,6 +884,7 @@ class PlayerActivity :
             }
           }
           val titles = playlistItems.map { it.fileName }
+          val durations = playlistItems.map { (it.videoDurationSeconds?.takeIf { s -> s > 0 } ?: 0).toLong() * 1000L }
           val totalCount = items.size
 
           withContext(Dispatchers.Main) {
@@ -829,7 +894,8 @@ class PlayerActivity :
               id = pid,
               totalCount = totalCount,
               isM3u = isM3u,
-              titles = titles
+              titles = titles,
+              durations = durations,
             )
             Log.d(TAG, "Loaded all $totalCount items from playlist $pid (isM3U: $isM3u)")
             updateMiniPlayerPlaylistState()
@@ -862,6 +928,8 @@ class PlayerActivity :
       fileName = if (!mpvTitle.isNullOrBlank()) mpvTitle else (intent.data?.lastPathSegment ?: "Unknown Video")
     }
     mediaIdentifier = getMediaIdentifier(intent, fileName)
+    playbackStateFilePath = playlistLoader.getPlaybackStateFilePath(intent)
+    playbackStateUri = playlistLoader.getPlaybackStateContentUri(intent)
     viewModel.setMediaTitle(fileName)
     viewModel.setMediaIdentifier(mediaIdentifier)
 
@@ -1032,9 +1100,13 @@ class PlayerActivity :
       .onFailure { Log.w(TAG, "Could not pause before preparing playback load", it) }
 
     val loadIdentifier = mediaIdentifier
+    val loadFilePath = playbackStateFilePath
+    val loadContentUri = playbackStateUri
     val explicitPositionMs = getInitialIntentPosition()
     val preparedState = playbackStateController.preparePlaybackState(
       mediaIdentifier = loadIdentifier,
+      filePath = loadFilePath,
+      contentUri = loadContentUri,
       generation = generation,
       explicitPositionMs = explicitPositionMs,
     )
@@ -1209,32 +1281,45 @@ class PlayerActivity :
     isReady = false
     currentResolvedStream = null
     currentActiveWebSubtitles = null
+    pendingWebChapters = null
+    pendingWebSubtitles = null
     viewModel.clearVideoQualities()
     lifecycleScope.launch {
       loadMediaWithPlaybackState(playableUri, generation)
     }
   }
 
-  internal fun loadMediaOrResolveWebStream(playableUri: String) {
-    val generation = beginPlaybackLoadRequest()
+  internal fun loadMediaOrResolveWebStream(
+    playableUri: String,
+    generation: Long = beginPlaybackLoadRequest(),
+    sourceUri: Uri? = null,
+  ) {
     val isNetwork = HttpUtils.isNetworkStream(runCatching { Uri.parse(playableUri) }.getOrNull()) || ytDlClient.requiresYtdl(playableUri)
     viewModel.onFileStartLoading(isNetwork = isNetwork)
     if (ytDlClient.requiresYtdl(playableUri)) {
-      resolveWebStream(playableUri, generation)
+      resolveWebStream(playableUri, generation, sourceUri)
       return
     }
 
     val uri = runCatching { Uri.parse(playableUri) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase()
+    val host = uri?.host?.lowercase().orEmpty()
+    val isRemoteHttp =
+      (scheme == "http" || scheme == "https") &&
+        host != "localhost" &&
+        host != "127.0.0.1" &&
+        !host.startsWith("192.168.") &&
+        !host.startsWith("10.")
     val isDirectMedia = uri != null && HttpUtils.isDirectMediaUrl(uri)
 
-    // For unknown URLs when addon is installed: probe Content-Type if auto-detection is enabled
-    if (!isDirectMedia && ytDlClient.isAddonInstalled() && ytdlPreferences.autoDetectWebPages.get()) {
+    // For unknown remote HTTP(S) URLs when addon is installed: probe Content-Type if auto-detection is enabled
+    if (isRemoteHttp && !isDirectMedia && ytDlClient.isAddonInstalled() && ytdlPreferences.autoDetectWebPages.get()) {
       lifecycleScope.launch {
         val isWebPage = HttpUtils.probeIsHtmlWebPage(playableUri)
         if (!isPlaybackLoadRequestCurrent(generation)) return@launch
         if (isWebPage) {
           Log.d(TAG, "Auto-detected HTML web page for unknown URL: $playableUri. Resolving via yt-dlp.")
-          resolveWebStream(playableUri, generation)
+          resolveWebStream(playableUri, generation, sourceUri)
         } else {
           Log.d(TAG, "Probed URL is direct media/stream: $playableUri. Playing directly via MPV.")
           playDirectMedia(playableUri, generation)
@@ -1246,7 +1331,11 @@ class PlayerActivity :
     playDirectMedia(playableUri, generation)
   }
 
-  private fun resolveWebStream(playableUri: String, generation: Long) {
+  private fun resolveWebStream(
+    playableUri: String,
+    generation: Long,
+    sourceUri: Uri? = null,
+  ) {
     if (!ytDlClient.isAddonInstalled()) {
       Log.w(TAG, "Web stream URL requires REX Ytdlp, but addon is not installed: $playableUri")
       android.widget.Toast.makeText(
@@ -1298,10 +1387,18 @@ class PlayerActivity :
         // Set custom title for OSD and MediaSession
         val mediaTitle = resolved.title ?: fileName.ifBlank { "Web Stream" }
         fileName = mediaTitle
-        mediaIdentifier = getMediaIdentifier(intent, fileName)
+        mediaIdentifier = if (sourceUri != null) {
+          getMediaIdentifierFromUri(sourceUri, fileName)
+        } else {
+          getMediaIdentifier(intent, fileName)
+        }
+        playbackStateFilePath = playlistLoader.getPlaybackStateFilePathFromUri(sourceUri)
+        playbackStateUri = sourceUri?.takeIf { it.scheme == "content" }
         viewModel.setMediaTitle(fileName)
         viewModel.setMediaIdentifier(mediaIdentifier)
-        intent.putExtra("title", mediaTitle)
+        if (sourceUri == null) {
+          intent.putExtra("title", mediaTitle)
+        }
         runCatching { MPVLib.setPropertyString("force-media-title", mediaTitle) }
 
         // Construct playback stream URL: use MPV EDL for DASH multi-stream
@@ -1314,6 +1411,7 @@ class PlayerActivity :
         }
 
         currentResolvedStream = resolved
+        pendingWebChapters = resolved.chapters.takeIf { it.isNotEmpty() }
         currentActiveWebSubtitles = resolved.subtitles.takeIf { it.isNotEmpty() }
         pendingWebSubtitles = currentActiveWebSubtitles
         val ytdlPref = ytdlPreferences.qualityPreference.get()
@@ -1383,8 +1481,10 @@ class PlayerActivity :
     isQualitySwitching = true
     viewModel.onQualitySwitchStarted(currentPos)
 
-    // Preserve pending subtitles so they reload once the new stream is loaded
+    // Preserve pending subtitles and chapters so they reload once the new stream is loaded.
+    // A fresh loadfile resets mpv's chapter-list, so the injected chapters must be reapplied.
     pendingWebSubtitles = currentActiveWebSubtitles
+    pendingWebChapters = resolved.chapters.takeIf { it.isNotEmpty() }
 
     val loadOptions = buildList {
       add(if (isPaused) "pause=yes" else "pause=no")
@@ -1483,25 +1583,13 @@ class PlayerActivity :
     pipController.pipHelper
   }
 
-  // Last af chain this activity wrote; null until first write so an empty
-  // chain never wipes a user mpv.conf af, but toggling filters off after
-  // they were on does clear our chain.
-  private var lastAppliedAfChain: String? = null
-
   private suspend fun applyAudioPreferences() {
     awaitMpvReady()
     runCatching {
-      val channels = audioPreferences.audioChannels.get()
-      safeSetPropertyString("audio-channels", channels.value)
-      val afChain = AudioFilterChain.build(
-        channels = channels,
-        volumeNormalization = audioPreferences.volumeNormalization.get(),
-        nightMode = audioPreferences.nightMode.get(),
-      )
-      if (afChain != lastAppliedAfChain && (afChain.isNotEmpty() || lastAppliedAfChain != null)) {
-        safeSetPropertyString("af", afChain)
-        lastAppliedAfChain = afChain
-      }
+      // Labeled filters via AudioFilterManager (skip-silence, night mode,
+      // normalization, reverse stereo) — never a whole-`af` overwrite, so
+      // sibling/user filters are never clobbered or duplicated.
+      viewModel.syncAudioFiltersFromPreferences()
       MPVLib.setPropertyBoolean(
         "audio-pitch-correction",
         audioPreferences.audioPitchCorrection.get(),
@@ -1512,10 +1600,15 @@ class PlayerActivity :
   }
 
   private fun setupAudio() {
+    runCatching {
+      viewModel.syncAudioFiltersFromPreferences()
+    }.onFailure { e ->
+      Log.e(TAG, "Error syncing audio filters from preferences", e)
+    }
+
     // Live-apply: Settings and the player audio sheet write the same prefs;
-    // this collector is the only runtime writer of audio-channels/af/pitch,
-    // so a change anywhere applies to the running player immediately and
-    // the af chain is always rebuilt whole by AudioFilterChain.
+    // these collectors re-sync the labeled audio filters (and pitch) so a
+    // change anywhere applies to the running player immediately.
     listOf(
       audioPreferences.audioChannels.changes(),
       audioPreferences.volumeNormalization.changes(),
@@ -1528,6 +1621,24 @@ class PlayerActivity :
     }
 
     audioController.setupAudioFocus(serviceBound, playerPreferences.autoplayOnOpen.get())
+  }
+
+  private fun notifySkipSilenceMediaReady() {
+    val currentUri = viewModel.playlistManager.getCurrentUri()
+      ?: extractUriFromIntent(intent)
+      ?: viewModel.currentPlaybackUri()
+    val isNetwork = viewModel.isNetworkStream.value ||
+      (currentUri != null && HttpUtils.isNetworkStream(currentUri))
+    val hasVideoTrack = runCatching {
+      val vid = MPVLib.getPropertyString("vid")?.trim()?.lowercase()
+      val isAlbumArt = MPVLib.getPropertyBoolean("current-tracks/video/albumart") == true
+      !vid.isNullOrEmpty() && vid != "no" && vid != "false" && vid != "0" && !isAlbumArt
+    }.getOrDefault(true)
+    viewModel.onSkipSilenceMediaReady(
+      uri = currentUri,
+      isNetwork = isNetwork,
+      hasVideoTrack = hasVideoTrack,
+    )
   }
 
   /**
@@ -1623,6 +1734,7 @@ class PlayerActivity :
 
     player.isExiting = true
     viewModel.playbackManager.cancelPendingJobs()
+    runCatching { viewModel.teardownSkipSilenceAndSpeed() }
 
     // Stop media notification service when activity is destroyed
     endBackgroundPlayback()
@@ -2539,9 +2651,13 @@ class PlayerActivity :
         fileName = intent.data?.lastPathSegment ?: "Unknown Video"
       }
       mediaIdentifier = getMediaIdentifier(intent, fileName)
+      playbackStateFilePath = playlistLoader.getPlaybackStateFilePath(intent)
+      playbackStateUri = playlistLoader.getPlaybackStateContentUri(intent)
     } else if (mediaIdentifier.isBlank()) {
       // If fileName was already set, but mediaIdentifier is missing, set it for safety
       mediaIdentifier = getMediaIdentifier(intent, fileName)
+      playbackStateFilePath = playlistLoader.getPlaybackStateFilePath(intent)
+      playbackStateUri = playlistLoader.getPlaybackStateContentUri(intent)
     }
 
     // Start media notification service only when going to background (like stock mpv-android)
@@ -2591,6 +2707,8 @@ class PlayerActivity :
     isPlaybackStateLoaded = false
 
     val loadedMediaIdentifier = mediaIdentifier
+    val loadedFilePath = playbackStateFilePath
+    val loadedContentUri = playbackStateUri
     val loadedMediaTitle = fileName
     val loadGeneration = preparedState?.generation ?: playbackLoadGeneration.get()
     val isPlaylistNavigation = isAutoplayNextTriggered
@@ -2608,7 +2726,7 @@ class PlayerActivity :
     // pair disagree.
     val backgroundPlayback = isInBackgroundPlayback
     playbackStateLoadJob = lifecycleScope.launch(Dispatchers.IO) {
-      val hasState = loadVideoPlaybackState(loadedMediaTitle, preparedState, loadedMediaIdentifier)
+      val hasState = loadVideoPlaybackState(loadedMediaTitle, preparedState, loadedMediaIdentifier, loadedFilePath, loadedContentUri)
       if (!isPlaybackLoadRequestCurrent(loadGeneration)) return@launch
 
       // Re-enable the video/album-art track when loading a file in the foreground.
@@ -2758,7 +2876,10 @@ class PlayerActivity :
       viewModel.setMediaTitle(fileName)
     }
 
-    val isWebStream = ytDlClient.requiresYtdl(parsePathFromIntent(intent) ?: "")
+    val isWebStream = currentResolvedStream != null ||
+      ytDlClient.requiresYtdl(
+        viewModel.playlistManager.getCurrentUri()?.toString() ?: parsePathFromIntent(intent) ?: "",
+      )
     // Telegram loopback and StreaM streams have no sibling subtitle files:
     // autoload would guess .srt/.ass URLs beside the video URL, and the
     // Telegram bridge ignores the filename segment, so each guess would
@@ -3048,6 +3169,32 @@ class PlayerActivity :
   }
 
   /**
+   * Publishes yt-dlp chapter markers (e.g. YouTube chapters) to mpv's `chapter-list` property.
+   *
+   * Web/DASH streams have no embedded chapter track, and the `edl://` multi-stream wrapper
+   * explicitly suppresses EDL-generated chapters (`!no_chapters`), so the list is injected
+   * after the file has loaded. This mirrors mpv's own ytdl_hook, which sets the same property
+   * from the extractor's `chapters` JSON. Must be called after load; a new `loadfile` resets it.
+   */
+  private fun applyWebChapters(chapters: List<xyz.mpv.rex.domain.ytdl.model.StreamChapter>) {
+    if (chapters.isEmpty()) return
+    try {
+      val nodes = chapters.map { chapter ->
+        MPVNode.MapNode(
+          mapOf(
+            "title" to MPVNode.StringNode(chapter.title),
+            "time" to MPVNode.DoubleNode(chapter.startTimeSeconds),
+          ),
+        )
+      }
+      MPVLib.setPropertyNode("chapter-list", MPVNode.ArrayNode(nodes.toTypedArray()))
+      Log.d(TAG, "Applied ${chapters.size} web chapter(s) to mpv")
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to apply web chapters: ${e.message}", e)
+    }
+  }
+
+  /**
    * Asynchronously loads web subtitles extracted by yt-dlp on a background IO thread.
    * Prioritizes preferred language and system locale, and paces requests to prevent
    * blocking libmpv's command queue or overwhelming network resources.
@@ -3117,8 +3264,16 @@ class PlayerActivity :
     mediaTitle: String,
     preparedState: PlayerPlaybackStateController.PreparedPlaybackState? = null,
     expectedMediaIdentifier: String = mediaIdentifier,
+    expectedFilePath: String? = playbackStateFilePath,
+    expectedContentUri: Uri? = playbackStateUri,
   ): Boolean {
-    return playbackStateController.loadVideoPlaybackState(mediaTitle, preparedState, expectedMediaIdentifier)
+    return playbackStateController.loadVideoPlaybackState(
+      mediaTitle = mediaTitle,
+      preparedState = preparedState,
+      expectedMediaIdentifier = expectedMediaIdentifier,
+      expectedFilePath = expectedFilePath,
+      expectedContentUri = expectedContentUri,
+    )
   }
 
   /**

@@ -14,6 +14,7 @@ import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.domain.bookmark.repository.BookmarkRepository
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
 import xyz.mpv.rex.domain.thumbnail.ThumbnailRepository
+import xyz.mpv.rex.domain.thumbnail.YouTubeArtworkCache
 import xyz.mpv.rex.utils.storage.FolderAggregateRepository
 import xyz.mpv.rex.utils.storage.FolderAggregateSource
 import xyz.mpv.rex.utils.storage.MediaTreeStore
@@ -630,11 +631,69 @@ val MIGRATION_19_20 = object : Migration(19, 20) {
   }
 }
 
+/**
+ * Adds [column] to [table] only when it is not already there. Needed because
+ * this fork and upstream both used version 21 for different columns (fork:
+ * RecentlyPlayedEntity posterUrl/playbackKey; upstream: PlaylistEntity
+ * sourceType + PlaylistItemEntity videoDurationSeconds), so a database
+ * arriving at a migration may already carry some of its columns.
+ */
+private fun SupportSQLiteDatabase.addColumnIfMissing(table: String, column: String, definition: String) {
+  val exists = query("PRAGMA table_info(`$table`)").use { cursor ->
+    val nameIndex = cursor.getColumnIndex("name")
+    var found = false
+    while (cursor.moveToNext()) {
+      if (cursor.getString(nameIndex) == column) {
+        found = true
+        break
+      }
+    }
+    found
+  }
+  if (!exists) {
+    execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+  }
+}
+
+/**
+ * Migration from version 20 to version 21
+ *
+ * Changes:
+ * - Adds `posterUrl`/`playbackKey` to RecentlyPlayedEntity (history poster +
+ *   resume identity for Telegram/StreaM entries)
+ * - Adds `sourceType` column to PlaylistEntity for playlist origin tracking
+ *   (null = local, 'm3u' = M3U network playlist, 'web' = yt-dlp imported playlist)
+ * - Adds `videoDurationSeconds` column to PlaylistItemEntity for remote item durations (YouTube import)
+ */
 val MIGRATION_20_21 = object : Migration(20, 21) {
   override fun migrate(db: SupportSQLiteDatabase) {
-    // History poster + resume identity (Telegram/StreaM entries).
-    db.execSQL("ALTER TABLE RecentlyPlayedEntity ADD COLUMN posterUrl TEXT")
-    db.execSQL("ALTER TABLE RecentlyPlayedEntity ADD COLUMN playbackKey TEXT")
+    db.addColumnIfMissing("RecentlyPlayedEntity", "posterUrl", "TEXT")
+    db.addColumnIfMissing("RecentlyPlayedEntity", "playbackKey", "TEXT")
+    db.addColumnIfMissing("PlaylistEntity", "sourceType", "TEXT DEFAULT NULL")
+    db.addColumnIfMissing("PlaylistItemEntity", "videoDurationSeconds", "INTEGER DEFAULT NULL")
+    // Backfill: pre-existing M3U playlists keep their exact behavior under the new column
+    db.execSQL("UPDATE `PlaylistEntity` SET `sourceType` = 'm3u' WHERE `isM3uPlaylist` = 1 AND `sourceType` IS NULL")
+  }
+}
+
+/**
+ * Migration from version 21 to version 22
+ *
+ * Changes:
+ * - Adds `autoSyncPeriod` column to PlaylistEntity for scheduled YouTube playlist auto-sync
+ * - Adds `lastSyncedAt` column to PlaylistEntity to track when a remote playlist was last synced
+ * - Also adds the upstream-v21 playlist columns when missing: installs that
+ *   reached v21 through this fork's posterUrl/playbackKey migration do not
+ *   have them yet.
+ */
+val MIGRATION_21_22 = object : Migration(21, 22) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    db.addColumnIfMissing("PlaylistEntity", "sourceType", "TEXT DEFAULT NULL")
+    db.addColumnIfMissing("PlaylistItemEntity", "videoDurationSeconds", "INTEGER DEFAULT NULL")
+    db.execSQL("UPDATE `PlaylistEntity` SET `sourceType` = 'm3u' WHERE `isM3uPlaylist` = 1 AND `sourceType` IS NULL")
+    db.addColumnIfMissing("PlaylistEntity", "autoSyncPeriod", "TEXT DEFAULT NULL")
+    db.addColumnIfMissing("PlaylistEntity", "lastSyncedAt", "INTEGER NOT NULL DEFAULT 0")
+    db.execSQL("UPDATE `PlaylistEntity` SET `lastSyncedAt` = `updatedAt` WHERE `sourceType` = 'web'")
   }
 }
 
@@ -652,7 +711,7 @@ val DatabaseModule =
       Room
         .databaseBuilder(context, MpvExDatabase::class.java, "mpvex.db")
         .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)
         // NOT safe by itself: if a version bump ever ships without a
         // migration path above, Room destroys and recreates the database
         // (all history/resume state lost). false only limits the drop to
@@ -674,7 +733,7 @@ val DatabaseModule =
       RecentlyPlayedRepositoryImpl(get<MpvExDatabase>().recentlyPlayedDao())
     }
 
-    single { ThumbnailRepository(androidContext()) }
+    single { ThumbnailRepository(androidContext(), youtubeArtworkCache = YouTubeArtworkCache()) }
 
     single {
       xyz.mpv.rex.database.repository.VideoMetadataCacheRepository(
@@ -712,6 +771,9 @@ val DatabaseModule =
     single {
       PlaylistRepository(
         playlistDao = get<MpvExDatabase>().playlistDao(),
+        ytDlClient = get(),
+        ytdlPreferences = get(),
+        appContext = androidContext(),
       )
     }
 

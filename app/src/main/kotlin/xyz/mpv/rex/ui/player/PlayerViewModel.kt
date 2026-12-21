@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import xyz.mpv.rex.R
 import xyz.mpv.rex.database.entities.BookmarkEntity
+import xyz.mpv.rex.preferences.AudioChannels
 import xyz.mpv.rex.preferences.AudioPreferences
 import xyz.mpv.rex.preferences.DecoderPreferences
 import xyz.mpv.rex.preferences.GesturePreferences
@@ -62,13 +63,21 @@ import xyz.mpv.rex.preferences.AdvancedPreferences
 import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
+import xyz.mpv.rex.ui.player.managers.AudioEnvelopeScanner
+import xyz.mpv.rex.ui.player.managers.AudioFilterManager
 import xyz.mpv.rex.ui.player.managers.CustomButtonManager
 import xyz.mpv.rex.ui.player.managers.FinishedPlayback
 import xyz.mpv.rex.ui.player.managers.BookmarkManager
 import xyz.mpv.rex.ui.player.managers.PlaybackManager
+import xyz.mpv.rex.ui.player.managers.PlaybackSpeedController
 import xyz.mpv.rex.ui.player.managers.PlayerGestureManager
 import xyz.mpv.rex.ui.player.managers.PlayerSnapshotManager
 import xyz.mpv.rex.ui.player.managers.PlaylistManager
+import xyz.mpv.rex.ui.player.managers.ScanTarget
+import xyz.mpv.rex.ui.player.managers.SkipSilenceConfig
+import xyz.mpv.rex.ui.player.managers.SkipSilenceManager
+import xyz.mpv.rex.ui.player.managers.SkipSilenceMode
+import xyz.mpv.rex.ui.player.managers.isLocallyScannableUri
 import xyz.mpv.rex.ui.player.managers.SubtitleManager
 import xyz.mpv.rex.ui.player.managers.TrackManager
 import xyz.mpv.rex.ui.player.managers.VideoFlipFilterManager
@@ -536,7 +545,45 @@ class PlayerViewModel(
   val sheetShown = MutableStateFlow(Sheets.None)
   val lastMoreSheetTab = playerPreferences.lastMoreSheetTab
   val panelShown = MutableStateFlow(Panels.None)
-  val isSpeedLocked = MutableStateFlow(false)
+
+  val audioFilterManager = AudioFilterManager()
+
+  private val playbackSpeedController = PlaybackSpeedController(
+    initialBaseSpeed = playerPreferences.defaultSpeed.get(),
+  )
+
+  val baseSpeed: StateFlow<Float> = playbackSpeedController.baseSpeed
+  val userSpeed: StateFlow<Float> = playbackSpeedController.userSpeed
+  val isSpeedLocked: StateFlow<Boolean> = playbackSpeedController.isSpeedLocked
+  val isSkippingSilence: StateFlow<Boolean> = playbackSpeedController.isSkippingSilence
+
+  // Starts ON when the user opted into "always on" in AudioPreferences, otherwise OFF per session.
+  private val _isSkipSilenceEnabled = MutableStateFlow(audioPreferences.skipSilenceAlwaysOn.get())
+  val isSkipSilenceEnabled: StateFlow<Boolean> = _isSkipSilenceEnabled.asStateFlow()
+
+  private val _isSkipSilenceTrimSupported = MutableStateFlow(true)
+  val isSkipSilenceTrimSupported: StateFlow<Boolean> = _isSkipSilenceTrimSupported.asStateFlow()
+
+  @Volatile
+  private var currentSkipSilenceUri: Uri? = null
+
+  private val audioEnvelopeScanner: AudioEnvelopeScanner = AudioEnvelopeScanner(
+    scope = viewModelScope,
+    openContentFd = { uri ->
+      runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+    },
+  )
+
+  val skipSilenceManager: SkipSilenceManager = SkipSilenceManager(
+    scope = viewModelScope,
+    audioFilterManager = audioFilterManager,
+    onSilenceBoostChanged = { boostSpeed ->
+      playbackSpeedController.setSilenceBoostSpeed(boostSpeed)
+    },
+    onPreScanRequested = { active ->
+      handleSkipSilencePreScanRequest(active)
+    },
+  )
 
   // Web stream video qualities
   val availableVideoQualities = MutableStateFlow<List<VideoQuality>>(emptyList())
@@ -810,6 +857,27 @@ class PlayerViewModel(
       }
     }
 
+    // Observe session skip-silence toggle + remembered tuning preferences for live updates
+    viewModelScope.launch {
+      combine(
+        _isSkipSilenceEnabled,
+        audioPreferences.skipSilenceMode.changes(),
+        audioPreferences.skipSilenceSpeed.changes(),
+        audioPreferences.skipSilenceThresholdDb.changes(),
+        audioPreferences.skipSilenceMinDurationMs.changes(),
+      ) { enabled, mode, speed, thresholdDb, minDurationMs ->
+        SkipSilenceConfig(
+          enabled = enabled,
+          mode = mode,
+          boostSpeed = speed,
+          thresholdDb = thresholdDb,
+          minDurationMs = minDurationMs,
+        )
+      }.collect { config ->
+        skipSilenceManager.updateConfig(config)
+      }
+    }
+
     // Monitor duration and AB loop changes to automatically enable precise seeking
     viewModelScope.launch {
       combine(
@@ -927,6 +995,162 @@ class PlayerViewModel(
 
   fun onMpvCoreInitialized() {
     _customButtonManager.onMpvInitialized()
+    val currentMpvSpeed = runCatching { MPVLib.getPropertyFloat("speed") }.getOrNull()
+    playbackSpeedController.syncSessionStart(
+      currentMpvSpeed = currentMpvSpeed,
+      defaultSpeed = playerPreferences.defaultSpeed.get(),
+    )
+    val initialPaused = runCatching { MPVLib.getPropertyBoolean("pause") }.getOrNull()
+    if (initialPaused != null) {
+      skipSilenceManager.onPauseChanged(initialPaused)
+    }
+    val initialAid = runCatching { MPVLib.getPropertyString("aid") }.getOrNull()
+    if (initialAid != null) {
+      skipSilenceManager.onAudioTrackChanged(initialAid)
+    }
+    val initialAudioDelay = runCatching { MPVLib.getPropertyDouble("audio-delay") }.getOrNull()
+    if (initialAudioDelay != null) {
+      skipSilenceManager.onAudioDelayChanged(initialAudioDelay)
+    }
+  }
+
+  fun syncAudioFiltersFromPreferences() {
+    val skipEnabled = _isSkipSilenceEnabled.value
+    audioFilterManager.syncFromPreferences(
+      volumeNormalization = audioPreferences.volumeNormalization.get(),
+      audioChannels = audioPreferences.audioChannels.get(),
+      skipSilenceEnabled = skipSilenceManager.isLiveFilterNeeded(),
+      nightMode = audioPreferences.nightMode.get(),
+    )
+    skipSilenceManager.updateConfig(
+      SkipSilenceConfig(
+        enabled = skipEnabled,
+        mode = audioPreferences.skipSilenceMode.get(),
+        boostSpeed = audioPreferences.skipSilenceSpeed.get(),
+        thresholdDb = audioPreferences.skipSilenceThresholdDb.get(),
+        minDurationMs = audioPreferences.skipSilenceMinDurationMs.get(),
+      ),
+    )
+  }
+
+  fun setSkipSilenceEnabled(enabled: Boolean) {
+    _isSkipSilenceEnabled.value = enabled
+  }
+
+  fun onSkipSilenceStartFile() {
+    currentSkipSilenceUri = null
+    audioEnvelopeScanner.stop()
+    skipSilenceManager.onStartFile()
+  }
+
+  fun onSkipSilenceMediaReady(
+    uri: Uri?,
+    isNetwork: Boolean,
+    hasVideoTrack: Boolean,
+  ) {
+    currentSkipSilenceUri = uri
+    val effectivelyNetwork = isNetwork || !isLocallyScannableUri(uri)
+    _isSkipSilenceTrimSupported.value = !effectivelyNetwork
+    skipSilenceManager.onMediaContextChanged(
+      isNetwork = effectivelyNetwork,
+      hasVideoTrack = hasVideoTrack,
+    )
+  }
+
+  fun onSkipSilenceTimePosChanged(timePosSec: Double) {
+    skipSilenceManager.onTimePosChanged(timePosSec)
+    audioEnvelopeScanner.updatePlayhead(timePosSec)
+  }
+
+  private data class SelectedAudioTrackMetadata(
+    val ffIndex: Int = -1,
+    val isExternal: Boolean = false,
+    val externalFilename: String? = null,
+  )
+
+  private fun resolveSelectedAudioTrackMetadata(): SelectedAudioTrackMetadata {
+    return runCatching {
+      val count = MPVLib.getPropertyInt("track-list/count") ?: 0
+      for (i in 0 until count) {
+        val type = MPVLib.getPropertyString("track-list/$i/type") ?: continue
+        if (type != "audio") continue
+        val selected = MPVLib.getPropertyBoolean("track-list/$i/selected") ?: false
+        if (!selected) continue
+        val ffIndex = MPVLib.getPropertyInt("track-list/$i/ff-index") ?: -1
+        val isExternal = MPVLib.getPropertyBoolean("track-list/$i/external") ?: false
+        val externalFilename = if (isExternal) {
+          MPVLib.getPropertyString("track-list/$i/external-filename")
+        } else {
+          null
+        }
+        return@runCatching SelectedAudioTrackMetadata(
+          ffIndex = ffIndex,
+          isExternal = isExternal,
+          externalFilename = externalFilename,
+        )
+      }
+      SelectedAudioTrackMetadata()
+    }.getOrDefault(SelectedAudioTrackMetadata())
+  }
+
+  private fun handleSkipSilencePreScanRequest(active: Boolean) {
+    if (!active) {
+      audioEnvelopeScanner.stop()
+      return
+    }
+
+    val trackMeta = resolveSelectedAudioTrackMetadata()
+    val scanTarget: ScanTarget? = if (trackMeta.isExternal) {
+      val extName = trackMeta.externalFilename?.takeIf { it.isNotBlank() }
+      val extUri = extName?.let {
+        if (it.contains("://") || it.startsWith("content:")) {
+          Uri.parse(it)
+        } else {
+          Uri.fromFile(java.io.File(it))
+        }
+      }
+      if (extUri != null && isLocallyScannableUri(extUri)) {
+        ScanTarget(uri = extUri, audioStreamIndex = -1)
+      } else {
+        null
+      }
+    } else {
+      val mediaUri = currentSkipSilenceUri ?: currentPlaybackUri()
+      if (mediaUri != null && isLocallyScannableUri(mediaUri)) {
+        ScanTarget(uri = mediaUri, audioStreamIndex = trackMeta.ffIndex)
+      } else {
+        null
+      }
+    }
+
+    if (scanTarget == null) {
+      skipSilenceManager.onPreScanFailed()
+      return
+    }
+
+    val initialPlayheadSec = runCatching { MPVLib.getPropertyDouble("time-pos") }.getOrNull() ?: 0.0
+    audioEnvelopeScanner.start(
+      target = scanTarget,
+      initialPlayheadSec = initialPlayheadSec,
+      onEnvelopeUpdated = { env ->
+        skipSilenceManager.onEnvelopeUpdated(env)
+      },
+      onScanFailed = { reason ->
+        Log.w(TAG, "SkipSilence pre-scan failed ($reason); falling back to live astats")
+        skipSilenceManager.onPreScanFailed()
+      },
+    )
+  }
+
+  fun setAudioChannels(channels: AudioChannels) {
+    audioFilterManager.setAudioChannels(channels)
+  }
+
+  fun teardownSkipSilenceAndSpeed() {
+    _isSkipSilenceEnabled.value = audioPreferences.skipSilenceAlwaysOn.get()
+    audioEnvelopeScanner.stop()
+    skipSilenceManager.teardown()
+    playbackSpeedController.restoreBaseSpeedForExit()
   }
 
   // ==================== Custom Buttons ====================
@@ -1385,12 +1609,40 @@ class PlayerViewModel(
     }
   }
 
+  fun setBaseSpeed(speed: Float) {
+    playbackSpeedController.setBaseSpeed(speed)
+  }
+
   fun setPlaybackSpeed(speed: Float) {
-    _playbackManager.setSpeed(speed)
+    setBaseSpeed(speed)
   }
 
   fun resetPlaybackSpeed() {
-    _playbackManager.resetSpeed()
+    playbackSpeedController.resetSpeed()
+  }
+
+  fun startGestureSpeed(speed: Float) {
+    playbackSpeedController.startGestureSpeed(speed)
+  }
+
+  fun updateGestureSpeed(speed: Float) {
+    playbackSpeedController.updateGestureSpeed(speed)
+  }
+
+  fun setSpeedLocked(locked: Boolean) {
+    playbackSpeedController.setSpeedLocked(locked)
+  }
+
+  fun endGestureSpeed() {
+    playbackSpeedController.endGestureSpeed()
+  }
+
+  fun unlockSpeed() {
+    playbackSpeedController.unlockSpeed()
+  }
+
+  fun onMpvSpeedChanged(speed: Float) {
+    playbackSpeedController.onMpvSpeedObserved(speed)
   }
 
   fun setSubtitleSpeed(speed: Double) {
@@ -2495,6 +2747,8 @@ class PlayerViewModel(
 
   override fun onCleared() {
     super.onCleared()
+    audioEnvelopeScanner.stop()
+    skipSilenceManager.teardown()
     _playbackManager.cancelPendingJobs()
     _bookmarkManager.cancel()
     optimisticStopJob?.cancel()

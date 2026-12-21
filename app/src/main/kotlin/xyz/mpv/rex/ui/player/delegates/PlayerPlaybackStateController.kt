@@ -1,6 +1,7 @@
 package xyz.mpv.rex.ui.player.delegates
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import `is`.xyz.mpv.MPVLib
@@ -18,6 +19,7 @@ import xyz.mpv.rex.ui.player.PlayerOrientation
 import xyz.mpv.rex.ui.player.PlayerUpdates
 import xyz.mpv.rex.ui.player.ResumePlaybackMode
 import xyz.mpv.rex.ui.player.VideoAspect
+import xyz.mpv.rex.utils.media.PlaybackStateKeys
 import java.util.Locale
 
 /**
@@ -44,6 +46,10 @@ class PlayerPlaybackStateController(
 
   @Volatile
   private var activeVisualsUseSharedMode = activity.playerPreferences.rememberVideoAspect.get()
+
+  /** Last resolved content key for the currently loaded media: (mediaIdentifier, contentKey). */
+  @Volatile
+  private var activePlaybackStateKey: Pair<String, String>? = null
 
   var savePlaybackStateJob: Job? = null
 
@@ -113,11 +119,22 @@ class PlayerPlaybackStateController(
     // Nothing has played yet (async MPV init still running): the native
     // property reads below would hit an uninitialized singleton.
     if (!activity.mpvInitialized) return
+    // Capture source metadata synchronously before any playlist switch mutates activity fields.
+    val stateFilePath = activity.playbackStateFilePath
+    val stateContentUri = activity.playbackStateUri
+    val mpvFileSize = if (stateFilePath == null && stateContentUri != null) {
+      runCatching { MPVLib.getPropertyDouble("file-size")?.toLong() ?: 0L }.getOrDefault(0L)
+    } else {
+      0L
+    }
+    val preparedContentKey = activePlaybackStateKey
+      ?.takeIf { it.first == identifier && PlaybackStateKeys.isContentKey(it.second) }
+      ?.second
 
     // Capture current playback state before switching files
     val currentPos = activity.viewModel.pos ?: 0
     val currentDuration = activity.viewModel.duration ?: 0
-    val currentSpeed = MPVLib.getPropertyDouble("speed") ?: DEFAULT_PLAYBACK_SPEED
+    val currentSpeed = activity.viewModel.baseSpeed.value.toDouble()
     val isStateLoaded = isPlaybackStateLoaded
     val currentZoom = activity.viewModel.videoZoom.value
     val currentAspect = activity.viewModel.videoAspect.value.name
@@ -143,8 +160,33 @@ class PlayerPlaybackStateController(
     // Launch new save job and track it
     savePlaybackStateJob = activity.lifecycleScope.launch(Dispatchers.IO) {
       runCatching {
-        val oldState = activity.playbackStateRepository.getVideoDataByTitle(identifier)
-        Log.d(TAG, "Saving playback state for: $mediaTitle (identifier: $identifier) at position: $currentPos")
+        val durationMs = if (currentDuration > 0) currentDuration * 1000L else 0L
+        val resolvedSizeBytes = when {
+          mpvFileSize > 0L -> mpvFileSize
+          stateFilePath == null && stateContentUri != null -> queryContentUriSize(stateContentUri)
+          else -> 0L
+        }
+        val resolved = PlaybackStateKeys.resolve(
+          repository = activity.playbackStateRepository,
+          filePath = stateFilePath,
+          legacyName = identifier,
+          knownSizeBytes = resolvedSizeBytes,
+          knownDurationMs = durationMs,
+          metadataCache = if (stateFilePath != null) activity.metadataCache else null,
+        )
+        // Prefer the resolved content key; if duration was momentarily unavailable, keep the
+        // content key already resolved when loading instead of falling back to a bare name.
+        val stateKey = when {
+          PlaybackStateKeys.isContentKey(resolved.key) -> resolved.key
+          preparedContentKey != null -> preparedContentKey
+          else -> resolved.key
+        }
+        val oldState = if (stateKey != resolved.key) {
+          activity.playbackStateRepository.getVideoDataByTitle(stateKey) ?: resolved.existing
+        } else {
+          resolved.existing
+        }
+        Log.d(TAG, "Saving playback state for: $mediaTitle (key: $stateKey) at position: $currentPos")
 
         val currentZoomToSave = when {
           rememberSharedVisuals -> oldState?.videoZoom ?: 0f
@@ -183,7 +225,7 @@ class PlayerPlaybackStateController(
 
         activity.playbackStateRepository.upsert(
           PlaybackStateEntity(
-            mediaTitle = identifier,
+            mediaTitle = stateKey,
             lastPosition = savePos,
             playbackSpeed = currentSpeed,
             videoZoom = currentZoomToSave,
@@ -212,23 +254,57 @@ class PlayerPlaybackStateController(
   }
 
   /**
+   * Resolves the playback state using the media's content fingerprint (`size + duration`),
+   * falling back to a legacy row keyed by [legacyKey] (the bare file name / identifier).
+   */
+  private suspend fun resolveState(
+    filePath: String?,
+    contentUri: Uri?,
+    legacyKey: String,
+  ): PlaybackStateKeys.Resolved {
+    val sizeBytes = if (filePath == null && contentUri != null) queryContentUriSize(contentUri) else 0L
+    return PlaybackStateKeys.resolve(
+      repository = activity.playbackStateRepository,
+      filePath = filePath,
+      legacyName = legacyKey,
+      knownSizeBytes = sizeBytes,
+      knownDurationMs = 0L,
+      metadataCache = if (filePath != null) activity.metadataCache else null,
+    )
+  }
+
+  private fun queryContentUriSize(uri: Uri): Long =
+    runCatching {
+      activity.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (index != -1 && !cursor.isNull(index)) cursor.getLong(index) else 0L
+        } else {
+          0L
+        }
+      } ?: 0L
+    }.getOrDefault(0L)
+
+  /**
    * Reads the resume record before MPV starts opening the media. The resulting state object is
    * carried through FILE_LOADED so restoration does not query the database or seek a second time.
    */
   suspend fun preparePlaybackState(
     mediaIdentifier: String,
+    filePath: String? = null,
+    contentUri: Uri? = null,
     generation: Long,
     explicitPositionMs: Long?,
   ): PreparedPlaybackState {
     val resumeMode = activity.playerPreferences.resumePlaybackMode.get()
     val autoResumeOnAsk = activity.playerPreferences.autoResumeOnAsk.get()
     val savePosition = activity.playerPreferences.savePositionOnQuit.get()
-    val state = if (mediaIdentifier.isBlank()) {
+    val resolved = if (mediaIdentifier.isBlank()) {
       null
     } else {
       try {
         withContext(Dispatchers.IO) {
-          activity.playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
+          resolveState(filePath, contentUri, mediaIdentifier)
         }
       } catch (e: CancellationException) {
         throw e
@@ -237,6 +313,12 @@ class PlayerPlaybackStateController(
         null
       }
     }
+    if (resolved != null && PlaybackStateKeys.isContentKey(resolved.key)) {
+      activePlaybackStateKey = mediaIdentifier to resolved.key
+    } else {
+      activePlaybackStateKey = null
+    }
+    val state = resolved?.existing
 
     val resumePosition = state?.takeIf {
       savePosition &&
@@ -277,6 +359,8 @@ class PlayerPlaybackStateController(
     mediaTitle: String,
     preparedState: PreparedPlaybackState? = null,
     expectedMediaIdentifier: String = activity.mediaIdentifier,
+    expectedFilePath: String? = activity.playbackStateFilePath,
+    expectedContentUri: Uri? = activity.playbackStateUri,
   ): Boolean {
     if (expectedMediaIdentifier.isBlank()) {
       withContext(Dispatchers.Main) {
@@ -293,7 +377,13 @@ class PlayerPlaybackStateController(
       val state = if (preparedState != null) {
         preparedState.state
       } else {
-        activity.playbackStateRepository.getVideoDataByTitle(expectedMediaIdentifier)
+        val resolved = resolveState(expectedFilePath, expectedContentUri, expectedMediaIdentifier)
+        activePlaybackStateKey = if (PlaybackStateKeys.isContentKey(resolved.key)) {
+          expectedMediaIdentifier to resolved.key
+        } else {
+          null
+        }
+        resolved.existing
       }
 
       stateForVisualRestore = state
@@ -398,7 +488,7 @@ class PlayerPlaybackStateController(
     }
 
     MPVLib.setPropertyDouble("sub-delay", subDelay)
-    MPVLib.setPropertyDouble("speed", state.playbackSpeed)
+    activity.viewModel.setBaseSpeed(state.playbackSpeed.toFloat())
     MPVLib.setPropertyDouble("audio-delay", audioDelay)
     MPVLib.setPropertyDouble("sub-speed", state.subSpeed)
 

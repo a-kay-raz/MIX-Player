@@ -421,6 +421,20 @@
     <string name="pref_audio_channels_stereo_reversed">Reversed Stereo</string>
     <string name="pref_audio_preferred_language">Audio language(s) to be selected by default on a video with multiple audio streams, Two- or three-letter languages codes work. Multiple values can be delimited by comma.</string>
     <string name="pref_audio_volume_boost_cap">Volume boost cap</string>
+    <string name="pref_audio_skip_silence_always_on_title">Skip silence by default</string>
+    <string name="pref_audio_skip_silence_always_on_summary">Automatically enable Skip silence whenever a video opens</string>
+    <string name="pref_audio_skip_silence_title">Skip silence</string>
+    <string name="pref_audio_skip_silence_summary">Automatically skip or speed up silent gaps</string>
+    <string name="pref_audio_skip_silence_inline_summary">Fast forward (%1$.2fx, %2$d dB)</string>
+    <string name="pref_audio_skip_silence_inline_summary_trim">Trim silences (≥ %1$.1f s, %2$d dB)</string>
+    <string name="pref_audio_skip_silence_mode_title">Skip mode</string>
+    <string name="pref_audio_skip_silence_mode_fast_forward">Fast forward</string>
+    <string name="pref_audio_skip_silence_mode_trim">Trim</string>
+    <string name="pref_audio_skip_silence_trim_local_only">Trim is available for local files only</string>
+    <string name="pref_audio_skip_silence_trim_short_gap_note">Short video silences still fast-forward smoothly</string>
+    <string name="pref_audio_skip_silence_speed_title">Silence skip speed</string>
+    <string name="pref_audio_skip_silence_threshold_title">Noise threshold</string>
+    <string name="pref_audio_skip_silence_min_duration_title">Minimum silence length</string>
 
     <string name="pref_advanced">Advanced</string>
     <string name="pref_advanced_summary">Configuration location, mpv.conf</string>
@@ -1004,6 +1018,15 @@
     <string name="n_videos_added_to">%1$d videos added to \"%2$s\"</string>
     <string name="playlist_videos_count">%1$d videos • %2$s</string>
     <string name="create_first_playlist_above">Create your first playlist above</string>
+    <string name="playlist_duplicate_title">Already in playlist</string>
+    <string name="playlist_duplicate_single_message">\"%1$s\" is already in \"%2$s\".</string>
+    <string name="playlist_duplicate_all_message">All %1$d selected videos are already in \"%2$s\":</string>
+    <string name="playlist_duplicate_partial_message">%1$d of %2$d selected videos are already in \"%3$s\":</string>
+    <string name="playlist_duplicate_skip">Skip duplicates</string>
+    <string name="playlist_duplicate_add_anyway">Add anyway</string>
+    <string name="playlist_duplicate_add_all">Add all</string>
+    <string name="playlist_added_skipped_one_duplicate">Added %1$d to \"%2$s\" (skipped 1 duplicate)</string>
+    <string name="playlist_added_skipped_duplicates">Added %1$d to \"%2$s\" (skipped %3$d duplicates)</string>
 
     <!-- Copy Paste Dialog Strings -->
     <string name="copying_files">Copying files</string>
@@ -1051,6 +1074,33 @@
     <string name="create_blank_playlist_desc">Create a new blank playlist</string>
     <string name="add_m3u_playlist_from_url">Add M3U Playlist from URL</string>
     <string name="import_playlist_url_desc">Import a playlist from a web URL</string>
+
+    <!-- YouTube playlist import -->
+    <string name="import_youtube_playlist">Import YouTube Playlist</string>
+    <string name="import_youtube_playlist_desc">Import a YouTube playlist via REX Ytdlp</string>
+    <string name="youtube_playlist">YouTube Playlist</string>
+    <string name="youtube_playlist_url_hint">playlist?list=… or any video from it</string>
+    <string name="playlist_name_optional">Playlist name (optional)</string>
+    <string name="import_action">Import</string>
+    <string name="importing_youtube_playlist">Fetching playlist from YouTube…</string>
+    <string name="youtube_playlist_imported">YouTube playlist added successfully</string>
+    <string name="youtube_playlist_imported_truncated">Imported %1$d of %2$d videos (playlist truncated)</string>
+    <string name="failed_import_youtube_playlist">Failed to import YouTube playlist</string>
+    <string name="youtube_playlist_url_invalid">Not a valid YouTube playlist URL</string>
+    <string name="youtube_playlist_synced">Playlist synced from YouTube</string>
+    <string name="failed_sync_youtube_playlist">Failed to sync playlist</string>
+    <string name="sync_playlist">Sync playlist</string>
+    <string name="install_ytdlp_hint">REX Ytdlp companion is required to play and import YouTube content</string>
+    <string name="open_ytdlp_settings">Open REX Ytdlp settings</string>
+    <string name="playlist_auto_sync">Auto sync</string>
+    <string name="playlist_auto_sync_desc">Resync automatically when opened</string>
+    <string name="playlist_auto_sync_period">Auto sync period</string>
+    <string name="playlist_auto_sync_every_time">Every time</string>
+    <string name="playlist_auto_sync_daily">Daily</string>
+    <string name="playlist_auto_sync_3_days">3 days</string>
+    <string name="playlist_auto_sync_weekly">Weekly</string>
+    <string name="edit">Edit</string>
+    <string name="edit_youtube_playlist">Edit YouTube Playlist</string>
 
     <!-- Component Strings -->
     <string name="more_options">More options</string>

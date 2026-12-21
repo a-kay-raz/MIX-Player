@@ -374,6 +374,8 @@ class MPVView(
       "track-list" to MPVLib.MpvFormat.MPV_FORMAT_NODE,
       "chapter-list" to MPVLib.MpvFormat.MPV_FORMAT_NODE,
       "speed" to MPVLib.MpvFormat.MPV_FORMAT_DOUBLE,
+      "aid" to MPVLib.MpvFormat.MPV_FORMAT_STRING,
+      xyz.mpv.rex.ui.player.managers.AudioFilterLabels.SKIP_SILENCE_METADATA_PROPERTY to MPVLib.MpvFormat.MPV_FORMAT_STRING,
       "chapter" to MPVLib.MpvFormat.MPV_FORMAT_INT64,
       "volume" to MPVLib.MpvFormat.MPV_FORMAT_INT64,
       "hwdec-current" to MPVLib.MpvFormat.MPV_FORMAT_STRING,
@@ -424,15 +426,19 @@ class MPVView(
     MPVLib.setOptionString("volume-max", (audioPreferences.volumeBoostCap.get() + 100).toString())
     
     MPVLib.setOptionString("audio-channels", audioPreferences.audioChannels.get().value)
-    // Whole af chain from the single builder; only set when non-empty so a
-    // user mpv.conf af is not wiped when every audio filter is off.
-    val afChain = AudioFilterChain.build(
-      channels = audioPreferences.audioChannels.get(),
-      volumeNormalization = audioPreferences.volumeNormalization.get(),
-      nightMode = audioPreferences.nightMode.get(),
-    )
-    if (afChain.isNotEmpty()) {
-      MPVLib.setOptionString("af", afChain)
+    // Labeled filters only (never overwrite global "af"), so skip-silence,
+    // night mode, normalization, reverse stereo and any user mpv.conf
+    // filters coexist; AudioFilterManager owns them at runtime and its
+    // has-filter guard keeps this init append from duplicating.
+    // Order: night compressor tames peaks before dynaudnorm evens loudness.
+    if (audioPreferences.nightMode.get()) {
+      MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.NIGHT_MODE_FILTER_SPEC)
+    }
+    if (audioPreferences.volumeNormalization.get()) {
+      MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.DYNAUDNORM_FILTER_SPEC)
+    }
+    if (audioPreferences.audioChannels.get() == xyz.mpv.rex.preferences.AudioChannels.ReverseStereo) {
+      MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.REVERSE_STEREO_FILTER_SPEC)
     }
   }
 

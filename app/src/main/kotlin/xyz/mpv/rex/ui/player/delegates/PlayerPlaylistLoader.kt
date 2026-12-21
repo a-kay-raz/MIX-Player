@@ -233,13 +233,16 @@ class PlayerPlaylistLoader(
     activity.fileName = if (!customTitle.isNullOrBlank()) customTitle else getFileNameFromUri(uri)
     // Generate new media identifier for playback state
     activity.mediaIdentifier = mediaIdentifierOverride ?: getMediaIdentifierFromUri(uri, activity.fileName)
+    val isOverride = mediaIdentifierOverride != null
+    activity.playbackStateFilePath = if (isOverride) null else getPlaybackStateFilePathFromUri(uri)
+    activity.playbackStateUri = if (isOverride || uri.scheme != "content") null else uri
     activity.viewModel.setMediaTitle(activity.fileName)
     activity.viewModel.setMediaIdentifier(activity.mediaIdentifier)
 
     val cachedDurationMs = activity.viewModel.playlistManager.getDurationAt(index)
     val fastDurationMs = if (cachedDurationMs > 0L) cachedDurationMs else getFastDurationMsForUri(uri)
     val fastDurationSec = if (fastDurationMs > 0L) fastDurationMs / 1000f else null
-    val isNetwork = HttpUtils.isNetworkStream(uri)
+    val isNetwork = HttpUtils.isNetworkStream(uri) || activity.ytDlClient.requiresYtdl(playableUri)
     activity.viewModel.prepareForFileLoad(fastDurationSec, isNetwork = isNetwork)
     val loadedTitle = activity.fileName
 
@@ -306,10 +309,14 @@ class PlayerPlaylistLoader(
       activity.safeSetPropertyString("vid", "no")
     }
     runCatching { MPVLib.setPropertyBoolean("pause", true) }
-    // Prepare the resume position and cached playback state before MPV opens the item.
-    activity.lifecycleScope.launch {
-      activity.loadMediaWithPlaybackState(playableUri, loadGeneration)
-    }
+    // Route through loadMediaOrResolveWebStream so web/YouTube playlist items
+    // (next/previous/jump) resolve via REX Ytdlp just like the initial launch,
+    // while local/direct items clear stale web-stream state and load directly.
+    activity.loadMediaOrResolveWebStream(
+      playableUri = playableUri,
+      generation = loadGeneration,
+      sourceUri = uri,
+    )
 
     // Update media title (this will trigger UI update)
     // Don't force media-title for standalone m3u/m3u8 streams - let MPV provide it
@@ -569,6 +576,32 @@ class PlayerPlaylistLoader(
    * For local/offline files, uses fileName (display name or path).
    * For network URIs (http/https/rtmp/etc.), uses a hash of the URI string to distinguish different streams.
    */
+  /**
+   * Resolves the local file path (when available) used for content-keyed playback state
+   * (`c:<sizeBytes>:<durationSeconds>`). Returns null for network streams and proxy URLs so they
+   * keep using their identifier key.
+   */
+  fun getPlaybackStateFilePath(intent: Intent): String? {
+    val networkFilePath = intent.getStringExtra("network_file_path")
+    val networkConnectionId = intent.getLongExtra("network_connection_id", -1L)
+    if (networkFilePath != null && networkConnectionId != -1L) return null
+    return getPlaybackStateFilePathFromUri(activity.extractUriFromIntent(intent))
+  }
+
+  fun getPlaybackStateFilePathFromUri(uri: Uri?): String? =
+    if (uri?.scheme == "file") uri.path else null
+
+  /**
+   * Returns the `content://` URI when playback state should still be keyed by content fingerprint
+   * (size + duration) for a local document/MediaStore URI, or null otherwise.
+   */
+  fun getPlaybackStateContentUri(intent: Intent): Uri? {
+    val networkFilePath = intent.getStringExtra("network_file_path")
+    val networkConnectionId = intent.getLongExtra("network_connection_id", -1L)
+    if (networkFilePath != null && networkConnectionId != -1L) return null
+    return activity.extractUriFromIntent(intent)?.takeIf { it.scheme == "content" }
+  }
+
   fun getMediaIdentifierFromUri(uri: Uri, fileName: String): String {
     // Playlist next/previous carries only URIs; derive the same stable
     // Telegram identity from the stream URL tail.

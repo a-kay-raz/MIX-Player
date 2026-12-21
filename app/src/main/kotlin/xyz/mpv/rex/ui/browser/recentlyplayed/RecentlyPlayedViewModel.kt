@@ -180,9 +180,10 @@ class RecentlyPlayedViewModel(application: Application) :
             )
             if (video != null) {
               // Resume state is keyed by the stable identity for Telegram/
-              // StreaM, by path/name for local files.
+              // StreaM; local files resolve by upstream's size+duration
+              // content fingerprint, then legacy path/name keys.
               val state = playbackIndex.forKey(playbackKey)
-                ?: playbackIndex.forVideoPathOrName(video.path, video.displayName)
+                ?: playbackIndex.forVideo(video)
 
               var progress: Float? = null
               var isWatched = false

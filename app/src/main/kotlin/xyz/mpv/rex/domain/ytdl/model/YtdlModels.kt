@@ -48,6 +48,12 @@ data class AudioTrack(
     val label: String? = null,
 )
 
+/** One chapter marker reported by the add-on (yt-dlp `chapters`: `start_time` + `title`). */
+data class StreamChapter(
+    val startTimeSeconds: Double,
+    val title: String,
+)
+
 data class ResolvedStream(
     val isSuccess: Boolean,
     val videoUrl: String? = null,
@@ -59,6 +65,7 @@ data class ResolvedStream(
     val uploader: String? = null,
     val httpHeaders: Map<String, String> = emptyMap(),
     val subtitles: Map<String, String> = emptyMap(),
+    val chapters: List<StreamChapter> = emptyList(),
     val availableQualities: List<VideoQuality> = emptyList(),
     val errorMessage: String? = null,
 ) {
@@ -89,6 +96,8 @@ data class ResolvedPlaylist(
     val title: String? = null,
     val entries: List<ResolvedPlaylistEntry> = emptyList(),
     val errorMessage: String? = null,
+    /** Total entries the source platform reports (yt-dlp `playlist_count`); 0 = unknown (legacy add-on). */
+    val totalCount: Int = 0,
 ) {
     companion object {
         fun failure(sourceUrl: String, message: String): ResolvedPlaylist =
@@ -108,4 +117,6 @@ data class StreamExtractionOptions(
     val cookiesFilePath: String? = null,
     val extractorArgs: String? = null,
     val geoBypass: Boolean = true,
+    /** Caps the number of playlist entries the add-on extracts (opt-in for imports); null = add-on default. */
+    val playlistLimit: Int? = null,
 )
