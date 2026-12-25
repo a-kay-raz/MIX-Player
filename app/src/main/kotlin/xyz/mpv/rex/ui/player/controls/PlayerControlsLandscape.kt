@@ -144,7 +144,8 @@ fun LandscapeControlsRegion(
     nodes = nodes,
     isPortrait = isPortrait,
     horizontalAlignment = horizontalAlignment,
-    expandTitle = expandTitle,
+     expandTitle = expandTitle,
+    isButtonVisible = context.rememberButtonVisibility(isPortrait),
     renderButton = { button, inDock, titleModifier ->
       context.Render(
         button,

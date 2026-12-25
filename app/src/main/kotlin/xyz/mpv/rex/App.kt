@@ -17,6 +17,7 @@ import xyz.mpv.rex.di.FileManagerModule
 import xyz.mpv.rex.di.PreferencesModule
 import xyz.mpv.rex.presentation.crash.CrashActivity
 import xyz.mpv.rex.presentation.crash.GlobalExceptionHandler
+import xyz.mpv.rex.repository.MediaFileRepository
 import xyz.mpv.rex.utils.media.MediaLibraryEvents
 import `is`.xyz.mpv.FastThumbnails
 import android.util.Log
@@ -83,8 +84,10 @@ class App : Application() {
     }
     applicationScope.launch {
       mediaStoreInvalidations
-        .debounce(1_000)
+        .debounce(350)
         .collect {
+          MediaFileRepository.clearCache()
+          MediaLibraryEvents.notifyChanged()
           runCatching { hybridMediaIndex.refreshMediaStore() }
         }
     }
@@ -92,6 +95,8 @@ class App : Application() {
       rootInvalidations
         .debounce(1_000)
         .collect {
+          MediaFileRepository.clearCache()
+          MediaLibraryEvents.notifyChanged()
           runCatching { hybridMediaIndex.ensureFresh(force = true) }
         }
     }

@@ -113,6 +113,7 @@ import xyz.mpv.rex.preferences.GesturePreferences
 import xyz.mpv.rex.preferences.LayoutNode
 import xyz.mpv.rex.preferences.LayoutRegion
 import xyz.mpv.rex.preferences.PlayerButton
+import xyz.mpv.rex.preferences.ControlStyle
 import xyz.mpv.rex.preferences.LocalControlStyle
 import xyz.mpv.rex.preferences.PlayerPreferences
 import xyz.mpv.rex.preferences.preference.collectAsState
@@ -564,9 +565,10 @@ fun PlayerControls(
         val currentZoom by viewModel.videoZoom.collectAsState()
 
         val rawMediaTitle by MPVLib.propString["media-title"].collectAsState()
-        val mediaTitle by remember(rawMediaTitle, activity, playlistItems, playlistIndex, playlistTitles) {
+        val vmMediaTitle by viewModel.mediaTitle.collectAsState()
+        val mediaTitle by remember(rawMediaTitle, vmMediaTitle, activity, playlistItems, playlistIndex, playlistTitles) {
           derivedStateOf {
-            val title = activity.getTitleForControls()
+            val title = activity.getTitleForControls().ifBlank { vmMediaTitle }
             val resolvedTitle =
               if (title.startsWith("http://") || title.startsWith("https://") ||
                   title.contains(".m3u8") || title.contains(".m3u")) {
@@ -1323,11 +1325,14 @@ fun PlayerControls(
             isPortrait = isPortrait,
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            compactDarkGroups = !run,
+             compactDarkGroups = !run,
+            isButtonVisible = regionContext.rememberButtonVisibility(isPortrait),
             renderButton = { button, inDock, _ ->
+              val inGroup = xyz.mpv.rex.ui.player.controls.components.LocalControlsButtonShape.current != null
               val size =
-                when (button) {
-                  PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 48.dp
+                when {
+                  inGroup && run -> ControlStyle.CAPSULE_HEIGHT
+                  button == PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 48.dp
                   else -> if (run) 38.dp else 40.dp
                 }
               regionContext.Render(

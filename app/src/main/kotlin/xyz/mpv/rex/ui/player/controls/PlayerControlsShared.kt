@@ -141,7 +141,7 @@ fun RenderPlayerButton(
   val style = xyz.mpv.rex.preferences.LocalControlStyle.current
   val inDock = xyz.mpv.rex.ui.player.controls.components.LocalInControlsDock.current
   // Same radius as capsules so a standalone button is as round as a grouped one (see ControlsButton).
-  val itemShape = style.shape
+  val itemShape = xyz.mpv.rex.ui.player.controls.components.LocalControlsButtonShape.current ?: style.shape
 
   // More-sheet chips sit on an opaque sheet, so they keep a background unless the user hid it.
   val resolved = style.surfaceColors(inDock = inDock, useGlass = enableGlass, matchTheme = matchTheme)

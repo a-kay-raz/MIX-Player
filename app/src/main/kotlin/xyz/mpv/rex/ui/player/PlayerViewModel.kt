@@ -33,6 +33,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
@@ -76,7 +77,12 @@ import xyz.mpv.rex.ui.player.managers.PlaylistManager
 import xyz.mpv.rex.ui.player.managers.ScanTarget
 import xyz.mpv.rex.ui.player.managers.SkipSilenceConfig
 import xyz.mpv.rex.ui.player.managers.SkipSilenceManager
+import xyz.mpv.rex.database.repository.UserStatisticsRepository
 import xyz.mpv.rex.ui.player.managers.SkipSilenceMode
+import xyz.mpv.rex.ui.player.managers.SkipSilenceSource
+import xyz.mpv.rex.ui.player.managers.SkipSilenceTimeTracker
+import xyz.mpv.rex.ui.player.managers.SubtitleGapFilter
+import xyz.mpv.rex.ui.player.managers.SubtitleTrackStatus
 import xyz.mpv.rex.ui.player.managers.isLocallyScannableUri
 import xyz.mpv.rex.ui.player.managers.SubtitleManager
 import xyz.mpv.rex.ui.player.managers.TrackManager
@@ -123,6 +129,7 @@ class PlayerViewModel(
   private val playbackStateRepository: xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository by inject()
   private val recentlyPlayedRepository: xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository by inject()
   private val wyzieRepository: WyzieSearchRepository by inject()
+  private val userStatisticsRepository: UserStatisticsRepository by inject()
 
   private val browserPreferences: xyz.mpv.rex.preferences.BrowserPreferences by inject()
   private val miniPlayerStateManager: MiniPlayerStateManager by inject()
@@ -344,10 +351,81 @@ class PlayerViewModel(
     _availableAlternateAudio.value = tracks
   }
 
+  private var alternateAudioSwitchJob: Job? = null
+  private var shouldResumeAfterAudioSwitch: Boolean = false
+
   /** Attaches and selects an alternate audio language chosen by the user. */
   fun selectAlternateAudio(track: xyz.mpv.rex.domain.ytdl.model.AudioTrack) {
     _availableAlternateAudio.value = _availableAlternateAudio.value.filterNot { it.url == track.url }
-    _trackManager.addRemoteAudio(track.url, track.label, select = true, lang = track.lang)
+    runRemoteAudioSwitch {
+      runCatching {
+        _trackManager.attachRemoteAudio(track.url, track.label, select = true, lang = track.lang)
+      }.onFailure { e ->
+        Log.e(TAG, "Error adding remote audio (${track.label ?: track.url})", e)
+      }.getOrDefault(false)
+    }
+  }
+
+  /**
+   * Pauses playback, displays the loading indicator, performs [switchAction] (attaching or
+   * selecting a remote audio track), resyncs to the current timestamp, and waits for mpv
+   * seeking/buffering to settle before resuming if playback was previously running.
+   */
+  private fun runRemoteAudioSwitch(switchAction: suspend () -> Boolean) {
+    val previousJob = alternateAudioSwitchJob
+    val wasPlaying = if (previousJob?.isActive == true) {
+      shouldResumeAfterAudioSwitch
+    } else {
+      runCatching { MPVLib.getPropertyBoolean("pause") == false }.getOrDefault(false)
+    }
+    shouldResumeAfterAudioSwitch = wasPlaying
+    previousJob?.cancel()
+
+    var currentJob: Job? = null
+    currentJob = viewModelScope.launch(Dispatchers.IO) {
+      try {
+        _isLoadingUrl.value = true
+        if (wasPlaying) {
+          runCatching { MPVLib.setPropertyBoolean("pause", true) }
+        }
+
+        val shouldResync = switchAction()
+        if (!isActive) return@launch
+
+        if (shouldResync) {
+          // Align the remote audio stream to the current playback position.
+          val timePos = runCatching { MPVLib.getPropertyDouble("time-pos") }.getOrNull()
+          if (timePos != null && timePos > 0.0) {
+            runCatching { MPVLib.command("seek", timePos.toString(), "absolute+keyframes") }
+          } else {
+            runCatching { MPVLib.command("seek", "0", "relative+keyframes") }
+          }
+
+          // Give mpv a moment to open/refill the stream and enter seeking/buffering state,
+          // then wait until buffering finishes (with a safety timeout).
+          delay(250)
+          val deadlineMs = System.currentTimeMillis() + 8_000L
+          while (isActive && System.currentTimeMillis() < deadlineMs) {
+            val isSeeking = runCatching { MPVLib.getPropertyBoolean("seeking") == true }.getOrDefault(false)
+            val isPausedForCache = runCatching { MPVLib.getPropertyBoolean("paused-for-cache") == true }.getOrDefault(false)
+            if (!isSeeking && !isPausedForCache) {
+              break
+            }
+            delay(60)
+          }
+        }
+      } finally {
+        if (alternateAudioSwitchJob === currentJob) {
+          _isLoadingUrl.value = false
+          val resume = shouldResumeAfterAudioSwitch
+          shouldResumeAfterAudioSwitch = false
+          if (resume) {
+            runCatching { MPVLib.setPropertyBoolean("pause", false) }
+          }
+        }
+      }
+    }
+    alternateAudioSwitchJob = currentJob
   }
 
   val chapters: StateFlow<List<dev.vivvvek.seeker.Segment>> =
@@ -548,8 +626,37 @@ class PlayerViewModel(
 
   val audioFilterManager = AudioFilterManager()
 
+  private val userStatisticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  private val skipSilenceTimeTracker = SkipSilenceTimeTracker(
+    onPersist = { trimSavedMs, trimSkipCount, fastForwardSavedMs, fastForwardSkipCount, subtitleFfSavedMs, subtitleFfSkipCount ->
+      userStatisticsScope.launch {
+        runCatching {
+          userStatisticsRepository.recordSkipSilenceSavings(
+            trimSavedMs = trimSavedMs,
+            trimSkipCount = trimSkipCount,
+            fastForwardSavedMs = fastForwardSavedMs,
+            fastForwardSkipCount = fastForwardSkipCount,
+            subtitleFfSavedMs = subtitleFfSavedMs,
+            subtitleFfSkipCount = subtitleFfSkipCount,
+          )
+        }.onFailure { e ->
+          Log.w(TAG, "Failed to persist skip silence user statistics", e)
+        }
+      }
+    },
+  )
+
   private val playbackSpeedController = PlaybackSpeedController(
     initialBaseSpeed = playerPreferences.defaultSpeed.get(),
+    onSpeedStateChanged = { isSkippingSilence, baseSpeed, effectiveSpeed, isGestureOverridden ->
+      skipSilenceTimeTracker.onPlaybackSpeedStateChanged(
+        isSkippingSilence = isSkippingSilence,
+        baseSpeed = baseSpeed,
+        effectiveSpeed = effectiveSpeed,
+        isGestureOverridden = isGestureOverridden,
+      )
+    },
   )
 
   val baseSpeed: StateFlow<Float> = playbackSpeedController.baseSpeed
@@ -583,7 +690,21 @@ class PlayerViewModel(
     onPreScanRequested = { active ->
       handleSkipSilencePreScanRequest(active)
     },
+    onTrimSeekConfirmed = { skippedMediaMs ->
+      skipSilenceTimeTracker.onTrimSeek(
+        skippedMediaMs = skippedMediaMs,
+        currentBaseSpeed = playbackSpeedController.baseSpeed.value,
+      )
+    },
+    onBoostSourceChanged = { source ->
+      skipSilenceTimeTracker.onBoostSourceChanged(source)
+    },
+    onFlushStats = {
+      skipSilenceTimeTracker.flush(force = true)
+    },
   )
+
+  val subtitleGapTrackStatus: StateFlow<SubtitleTrackStatus> = skipSilenceManager.subtitleTrackStatus
 
   // Web stream video qualities
   val availableVideoQualities = MutableStateFlow<List<VideoQuality>>(emptyList())
@@ -859,7 +980,7 @@ class PlayerViewModel(
 
     // Observe session skip-silence toggle + remembered tuning preferences for live updates
     viewModelScope.launch {
-      combine(
+      val audioConfigFlow = combine(
         _isSkipSilenceEnabled,
         audioPreferences.skipSilenceMode.changes(),
         audioPreferences.skipSilenceSpeed.changes(),
@@ -872,6 +993,20 @@ class PlayerViewModel(
           boostSpeed = speed,
           thresholdDb = thresholdDb,
           minDurationMs = minDurationMs,
+        )
+      }
+      val subtitleConfigFlow = combine(
+        audioPreferences.skipSilenceSource.changes(),
+        audioPreferences.skipSilenceSubGapDelayMs.changes(),
+        audioPreferences.skipSilenceIgnoreSdh.changes(),
+      ) { source, subGapDelayMs, ignoreSdh ->
+        Triple(source, subGapDelayMs, ignoreSdh)
+      }
+      combine(audioConfigFlow, subtitleConfigFlow) { base, (source, subGapDelayMs, ignoreSdh) ->
+        base.copy(
+          source = source,
+          subGapDelayMs = subGapDelayMs,
+          ignoreSdh = ignoreSdh,
         )
       }.collect { config ->
         skipSilenceManager.updateConfig(config)
@@ -1012,6 +1147,7 @@ class PlayerViewModel(
     if (initialAudioDelay != null) {
       skipSilenceManager.onAudioDelayChanged(initialAudioDelay)
     }
+    refreshSubtitleSkipSilenceContext()
   }
 
   fun syncAudioFiltersFromPreferences() {
@@ -1025,10 +1161,13 @@ class PlayerViewModel(
     skipSilenceManager.updateConfig(
       SkipSilenceConfig(
         enabled = skipEnabled,
+        source = audioPreferences.skipSilenceSource.get(),
         mode = audioPreferences.skipSilenceMode.get(),
         boostSpeed = audioPreferences.skipSilenceSpeed.get(),
         thresholdDb = audioPreferences.skipSilenceThresholdDb.get(),
         minDurationMs = audioPreferences.skipSilenceMinDurationMs.get(),
+        subGapDelayMs = audioPreferences.skipSilenceSubGapDelayMs.get(),
+        ignoreSdh = audioPreferences.skipSilenceIgnoreSdh.get(),
       ),
     )
   }
@@ -1041,6 +1180,7 @@ class PlayerViewModel(
     currentSkipSilenceUri = null
     audioEnvelopeScanner.stop()
     skipSilenceManager.onStartFile()
+    skipSilenceTimeTracker.flush(force = true)
   }
 
   fun onSkipSilenceMediaReady(
@@ -1060,6 +1200,82 @@ class PlayerViewModel(
   fun onSkipSilenceTimePosChanged(timePosSec: Double) {
     skipSilenceManager.onTimePosChanged(timePosSec)
     audioEnvelopeScanner.updatePlayhead(timePosSec)
+  }
+
+  fun onSkipSilenceSubtitleTextChanged(text: String) {
+    skipSilenceManager.onSubtitleTextChanged(text)
+  }
+
+  fun refreshSubtitleSkipSilenceContext(
+    sidOverride: String? = null,
+    visibleOverride: Boolean? = null,
+  ) {
+    val sid = sidOverride ?: runCatching { MPVLib.getPropertyString("sid") }.getOrNull()
+    val visible = visibleOverride ?: runCatching {
+      MPVLib.getPropertyBoolean("sub-visibility")
+        ?: (MPVLib.getPropertyString("sub-visibility")?.trim()?.lowercase() != "no")
+    }.getOrDefault(true)
+
+    val status = if (!SubtitleGapFilter.isSubtitleTrackSelected(sid)) {
+      SubtitleTrackStatus.NO_TRACK
+    } else {
+      val sidInt = sid?.trim()?.toIntOrNull()
+      val trackMeta = resolveSubtitleTrackMetadata(sidInt)
+      SubtitleGapFilter.classifySubtitleTrack(
+        sid = sid,
+        codec = trackMeta.codec,
+        forced = trackMeta.forced,
+        title = trackMeta.title,
+        visible = visible,
+      )
+    }
+    skipSilenceManager.onSubtitleTrackStatusChanged(status)
+  }
+
+  private data class SubtitleTrackMetadata(
+    val codec: String? = null,
+    val forced: Boolean = false,
+    val title: String? = null,
+  )
+
+  private fun resolveSubtitleTrackMetadata(sidInt: Int?): SubtitleTrackMetadata {
+    return runCatching {
+      val count = MPVLib.getPropertyInt("track-list/count") ?: 0
+      var selectedFallback: SubtitleTrackMetadata? = null
+      for (i in 0 until count) {
+        val type = MPVLib.getPropertyString("track-list/$i/type") ?: continue
+        if (type != "sub") continue
+        val id = MPVLib.getPropertyInt("track-list/$i/id")
+        val selected = MPVLib.getPropertyBoolean("track-list/$i/selected") ?: false
+        if (sidInt != null && id == sidInt) {
+          return@runCatching SubtitleTrackMetadata(
+            codec = MPVLib.getPropertyString("track-list/$i/codec"),
+            forced = MPVLib.getPropertyBoolean("track-list/$i/forced") ?: false,
+            title = MPVLib.getPropertyString("track-list/$i/title"),
+          )
+        }
+        if (selected && selectedFallback == null) {
+          selectedFallback = SubtitleTrackMetadata(
+            codec = MPVLib.getPropertyString("track-list/$i/codec"),
+            forced = MPVLib.getPropertyBoolean("track-list/$i/forced") ?: false,
+            title = MPVLib.getPropertyString("track-list/$i/title"),
+          )
+        }
+      }
+      if (selectedFallback != null) return@runCatching selectedFallback
+
+      val currentCodec = MPVLib.getPropertyString("current-tracks/sub/codec")
+      val currentId = MPVLib.getPropertyInt("current-tracks/sub/id")
+      if (currentCodec != null && (sidInt == null || currentId == sidInt)) {
+        SubtitleTrackMetadata(
+          codec = currentCodec,
+          forced = MPVLib.getPropertyBoolean("current-tracks/sub/forced") ?: false,
+          title = MPVLib.getPropertyString("current-tracks/sub/title"),
+        )
+      } else {
+        SubtitleTrackMetadata()
+      }
+    }.getOrDefault(SubtitleTrackMetadata())
   }
 
   private data class SelectedAudioTrackMetadata(
@@ -1151,6 +1367,7 @@ class PlayerViewModel(
     audioEnvelopeScanner.stop()
     skipSilenceManager.teardown()
     playbackSpeedController.restoreBaseSpeedForExit()
+    skipSilenceTimeTracker.flush(force = true)
   }
 
   // ==================== Custom Buttons ====================
@@ -1387,8 +1604,20 @@ class PlayerViewModel(
 
   fun isSubtitleSelected(id: Int): Boolean = _trackManager.isSubtitleSelected(id)
 
-  fun selectAudioTrack(id: Int, title: String?, lang: String?) =
-    _trackManager.selectAudioTrack(id, title, lang)
+  fun selectAudioTrack(id: Int, title: String?, lang: String?) {
+    val currentAid = runCatching { MPVLib.getPropertyInt("aid") ?: 0 }.getOrDefault(0)
+    if (isNetworkStream.value && currentAid != id) {
+      runRemoteAudioSwitch {
+        runCatching {
+          MPVLib.setPropertyInt("aid", id)
+          TrackSelector.rememberAudioTrack(title, lang)
+        }
+        true
+      }
+    } else {
+      _trackManager.selectAudioTrack(id, title, lang)
+    }
+  }
 
   private fun getFileNameFromUri(uri: Uri): String? =
     when (uri.scheme) {
@@ -2185,9 +2414,14 @@ class PlayerViewModel(
       val path = uri.toString()
       val isCurrentlyPlaying = index == _playlistManager.currentIndex.value
 
-      // Try to get from cache first (synchronized access)
+      // Try to get from cache first (synchronized access), falling back to playlist duration metadata
       val cacheKey = uri.toString()
-      val (durationStr, resolutionStr) = synchronized(metadataCache) { metadataCache[cacheKey] } ?: ("" to "")
+      val (cachedDurationStr, cachedResolutionStr) = synchronized(metadataCache) { metadataCache[cacheKey] } ?: ("" to "")
+      val playlistDurationMs = _playlistManager.getDurationAt(index)
+      val durationStr = cachedDurationStr.ifEmpty {
+        if (playlistDurationMs > 0L) formatDuration(playlistDurationMs) else ""
+      }
+      val resolutionStr = cachedResolutionStr
       
       val watchedThreshold = browserPreferences.watchedThreshold.get().toFloat()
 
@@ -2493,9 +2727,12 @@ class PlayerViewModel(
       items.chunked(batchSize).forEach { batch ->
         val updates = mutableMapOf<String, Pair<String, String>>()
 
-        // Extract metadata for the batch
+        // Extract metadata for the batch (skip remote/YouTube items so their pre-populated duration isn't cleared)
         batch.forEach { item ->
           val cacheKey = item.uri.toString()
+          if (xyz.mpv.rex.database.entities.PlaylistItemEntity.isRemotePath(cacheKey)) {
+            return@forEach
+          }
 
           // Skip if already in cache (LruCache is thread-safe)
           if (metadataCache.get(cacheKey) == null) {
@@ -2749,6 +2986,7 @@ class PlayerViewModel(
     super.onCleared()
     audioEnvelopeScanner.stop()
     skipSilenceManager.teardown()
+    skipSilenceTimeTracker.flush(force = true)
     _playbackManager.cancelPendingJobs()
     _bookmarkManager.cancel()
     optimisticStopJob?.cancel()
