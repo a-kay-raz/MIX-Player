@@ -94,3 +94,13 @@
 # java.util.regex when it is absent. Without this R8 fails the release build
 # on the missing com.google.re2j.Matcher reference.
 -dontwarn com.google.re2j.**
+# Jackson/Rhino/Conscrypt reference desktop-JDK and annotation classes that
+# do not exist on Android and are only touched behind runtime checks.
+# R8 reports them one build at a time; dontwarn the known optional set.
+-dontwarn java.beans.**
+-dontwarn javax.annotation.**
+-dontwarn javax.naming.**
+-dontwarn sun.misc.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn com.google.errorprone.**
+-dontwarn org.checkerframework.**
