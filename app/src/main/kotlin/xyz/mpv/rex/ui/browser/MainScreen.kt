@@ -303,7 +303,7 @@ object MainScreen : Screen {
         }
         // CS3 spike (test-cs3 branch only): always visible so KING can test it.
         add(
-          VisibleTab("cs3", "CS3", Icons.Filled.PlayCircle, null) {
+          VisibleTab("cs3", "CloudStream", Icons.Filled.PlayCircle, null) {
             Cs3TabContent()
           }
         )

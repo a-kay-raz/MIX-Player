@@ -111,6 +111,8 @@ fun Cs3TabContent() {
   var plugins by remember { mutableStateOf<List<Cs3PluginEntry>>(emptyList()) }
   var installed by remember { mutableStateOf(Cs3Runtime.installed(context)) }
   var providers by remember { mutableStateOf<List<String>>(emptyList()) }
+  var providerEntries by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+  var selectedProvider by remember { mutableStateOf<String?>(null) }
   var query by remember { mutableStateOf("") }
   var sections by remember { mutableStateOf<List<Pair<String, List<Cs3Item>>>>(emptyList()) }
   var results by remember { mutableStateOf<List<Cs3Item>>(emptyList()) }
@@ -123,14 +125,26 @@ fun Cs3TabContent() {
     repos = Cs3Runtime.savedRepos(context)
     installed = Cs3Runtime.installed(context)
     providers = Cs3Runtime.providerNames()
+    providerEntries = Cs3Runtime.providerEntries()
+    if (selectedProvider == null || providerEntries.none { it.first == selectedProvider }) {
+      selectedProvider = providerEntries.firstOrNull()?.first
+    }
   }
 
-  fun run(label: String, block: suspend () -> Unit) {
+  fun run(label: String, showError: Boolean = true, block: suspend () -> Unit) {
     scope.launch {
       busy = label
       error = null
       runCatching { block() }
-        .onFailure { error = it.message ?: it.javaClass.simpleName }
+        .onFailure {
+          // Raw error goes to Advanced > Dump logs (logcat); the home
+          // banner only shows a plain line, and only for a user action
+          // that really failed -- never for silent startup loading.
+          android.util.Log.e("Cs3Host", "$label failed", it)
+          if (showError) {
+            error = "Something failed. Details are in Advanced > Dump logs."
+          }
+        }
       refreshState()
       busy = null
     }
@@ -147,10 +161,10 @@ fun Cs3TabContent() {
   }
 
   LaunchedEffect(Unit) {
-    run("Loading installed providers") {
+    run("Loading installed providers", showError = false) {
       Cs3Runtime.loadInstalled(context)
       refreshState()
-      if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage()
+      if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage(selectedProvider)
     }
   }
 
@@ -167,10 +181,10 @@ fun Cs3TabContent() {
     topBar = {
       BrowserTopBar(
         title = when (val current = page) {
-          is Cs3Page.Settings -> "CS3 Settings"
+          is Cs3Page.Settings -> "CloudStream Settings"
           is Cs3Page.Details -> current.details.title
           is Cs3Page.Links -> "Links"
-          else -> "CS3"
+          else -> "CloudStream"
         },
         scrollBehavior = scrollBehavior,
         isInSelectionMode = false,
@@ -196,7 +210,7 @@ fun Cs3TabContent() {
         additionalActions = {
           if (page !is Cs3Page.Settings) {
             IconButton(onClick = { page = Cs3Page.Settings }) {
-              Icon(Icons.Filled.Settings, contentDescription = "CS3 Settings")
+              Icon(Icons.Filled.Settings, contentDescription = "CloudStream Settings")
             }
           }
         },
@@ -238,6 +252,31 @@ fun Cs3TabContent() {
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
+        if (providerEntries.size > 1) {
+          item {
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+              items(providerEntries, key = { it.first }) { (providerClass, name) ->
+                FilterChip(
+                  selected = selectedProvider == providerClass,
+                  enabled = busy == null,
+                  onClick = {
+                    if (selectedProvider != providerClass) {
+                      selectedProvider = providerClass
+                      results = emptyList()
+                      run("Loading $name") {
+                        sections = Cs3Runtime.mainPage(providerClass)
+                      }
+                    }
+                  },
+                  label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+              }
+            }
+          }
+        }
         item {
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -246,19 +285,19 @@ fun Cs3TabContent() {
             OutlinedTextField(
               value = query,
               onValueChange = { query = it },
-              label = { Text("Search providers") },
+              label = { Text("Search") },
               singleLine = true,
               modifier = Modifier.weight(1f),
             )
             IconButton(
               enabled = busy == null && query.isNotBlank() && providers.isNotEmpty(),
-              onClick = { run("Searching") { results = Cs3Runtime.search(query) } },
+              onClick = { run("Searching") { results = Cs3Runtime.search(query, selectedProvider) } },
             ) { Icon(Icons.Filled.Search, contentDescription = "Search") }
           }
           if (providers.isEmpty()) {
             Spacer(Modifier.height(12.dp))
             Text(
-              "No provider loaded yet. Open CS3 Settings to add a repository and install a provider.",
+              "No provider loaded yet. Open CloudStream Settings to add a repository and install a provider.",
               style = MaterialTheme.typography.bodyMedium,
               modifier = Modifier.padding(horizontal = 8.dp),
             )
@@ -266,7 +305,7 @@ fun Cs3TabContent() {
             Button(
               onClick = { page = Cs3Page.Settings },
               modifier = Modifier.padding(horizontal = 8.dp),
-            ) { Text("Open CS3 Settings") }
+            ) { Text("Open CloudStream Settings") }
           }
         }
         if (results.isNotEmpty()) {
@@ -426,7 +465,7 @@ fun Cs3TabContent() {
                     onCheckedChange = { enabled ->
                       run(if (enabled) "Enabling ${record.name}" else "Disabling ${record.name}") {
                         Cs3Runtime.setEnabled(context, record.internalName, enabled)
-                        if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage()
+                        if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage(selectedProvider)
                       }
                     },
                   )
@@ -455,7 +494,7 @@ fun Cs3TabContent() {
                       onClick = {
                         run("Updating ${available.name}") {
                           Cs3Runtime.installAndLoad(context, available)
-                          sections = Cs3Runtime.mainPage()
+                          sections = Cs3Runtime.mainPage(selectedProvider)
                         }
                       },
                     ) {
@@ -469,7 +508,7 @@ fun Cs3TabContent() {
                     onClick = {
                       Cs3Runtime.removePlugin(context, record.internalName)
                       refreshState()
-                      run("Refreshing home") { sections = Cs3Runtime.mainPage() }
+                      run("Refreshing home") { sections = Cs3Runtime.mainPage(selectedProvider) }
                     },
                   ) { Text("Remove") }
                 }
@@ -529,7 +568,7 @@ fun Cs3TabContent() {
                     run("Installing ${entry.name}") {
                       val names = Cs3Runtime.installAndLoad(context, entry)
                       if (names.isEmpty()) error = "Installed, but no provider registered"
-                      sections = Cs3Runtime.mainPage()
+                      sections = Cs3Runtime.mainPage(selectedProvider)
                     }
                   },
                 ) { Text(if (record != null) "Installed" else "Install") }

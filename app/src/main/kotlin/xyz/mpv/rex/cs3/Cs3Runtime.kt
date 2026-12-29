@@ -460,6 +460,10 @@ object Cs3Runtime {
 
   fun providerNames(): List<String> = loadedProviders.values.flatten().map { it.name }
 
+  /** Loaded providers for the home plugin switch: class name to display name. */
+  fun providerEntries(): List<Pair<String, String>> =
+    loadedProviders.values.flatten().map { it.javaClass.name to it.name }
+
   fun isLoaded(internalName: String): Boolean = loadedProviders.containsKey(internalName)
 
   private fun allApis(): List<MainAPI> = loadedProviders.values.flatten()
@@ -470,10 +474,10 @@ object Cs3Runtime {
 
   // ---------- provider calls (crash-isolated) ----------
 
-  suspend fun search(query: String): List<Cs3Item> = withContext(Dispatchers.IO) {
+  suspend fun search(query: String, providerClass: String? = null): List<Cs3Item> = withContext(Dispatchers.IO) {
     val results = Collections.synchronizedList(mutableListOf<Cs3Item>())
     coroutineScope {
-      allApis().map { api ->
+      allApis().filter { providerClass == null || it.javaClass.name == providerClass }.map { api ->
         async {
           if (api.implementsBaseOnly("search")) return@async
           runCatching {
@@ -487,10 +491,10 @@ object Cs3Runtime {
     synchronized(results) { results.toList().distinctBy { it.providerClass + it.url } }
   }
 
-  suspend fun mainPage(): List<Pair<String, List<Cs3Item>>> = withContext(Dispatchers.IO) {
+  suspend fun mainPage(providerClass: String? = null): List<Pair<String, List<Cs3Item>>> = withContext(Dispatchers.IO) {
     val sections = Collections.synchronizedList(mutableListOf<Pair<String, List<Cs3Item>>>())
     coroutineScope {
-      allApis().filter { it.hasMainPage || it.mainPage.isNotEmpty() }.map { api ->
+      allApis().filter { (providerClass == null || it.javaClass.name == providerClass) && (it.hasMainPage || it.mainPage.isNotEmpty()) }.map { api ->
         async {
           if (api.implementsBaseOnly("getMainPage")) return@async
           val requests = api.mainPage.ifEmpty {
@@ -504,7 +508,7 @@ object Cs3Runtime {
             }.onSuccess { response ->
               response?.items.orEmpty().forEach { section ->
                 val items = section.list.map { it.toItem(api) }
-                if (items.isNotEmpty()) sections += "${api.name} · ${section.name}" to items
+                if (items.isNotEmpty()) sections += (if (providerClass == null) "${api.name} · ${section.name}" else section.name) to items
               }
             }.onFailure { Log.w(TAG, "mainPage ${api.name} failed: ${it.message}") }
           }
