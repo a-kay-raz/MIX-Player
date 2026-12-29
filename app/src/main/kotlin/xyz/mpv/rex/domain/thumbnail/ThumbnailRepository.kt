@@ -810,7 +810,11 @@ class ThumbnailRepository(
     val ffmpegBitmap = runCatching {
       FastThumbnails.getEmbeddedPictureAsync(video.path, dimension)
     }.onFailure {
-      android.util.Log.e("ThumbnailRepository", "FFmpeg attachment extraction failed for ${video.displayName}", it)
+      // Scope leaving composition (tab switch/scroll) cancels extraction;
+      // that is not a failure, so do not log it as an error.
+      if (it !is kotlinx.coroutines.CancellationException) {
+        android.util.Log.e("ThumbnailRepository", "FFmpeg attachment extraction failed for ${video.displayName}", it)
+      }
     }.getOrNull()
     
     if (ffmpegBitmap != null) {

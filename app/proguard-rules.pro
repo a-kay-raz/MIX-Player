@@ -86,18 +86,41 @@
 # every .cs3 then dies with LinkageError "overrides final method"
 # (HDhub4uPlugin.load vs BasePlugin.load, build 48 dump log).
 -keep class com.lagradost.** { *; }
--keep class com.fasterxml.jackson.** { public protected *; }
--keep class org.jsoup.** { public protected *; }
--keep class com.fleeksoft.ksoup.** { public protected *; }
--keep class org.mozilla.javascript.** { public protected *; }
--keep class org.conscrypt.** { public protected *; }
--keep class dev.whyoleg.cryptography.** { public protected *; }
--keep class com.uwetrottmann.tmdb2.** { public protected *; }
--keep class io.ktor.** { public protected *; }
--keep class org.schabi.newpipe.** { public protected *; }
--keep class com.google.gson.** { public protected *; }
--keep class retrofit2.** { public protected *; }
--keep class me.xdrop.fuzzywuzzy.** { public protected *; }
+# Plugin dex also links against the host Kotlin stdlib and every shared
+# library by exact name/member. Keeping only public/protected members is
+# not enough: R8 stripped kotlin.Result.Companion (unused inside the app)
+# and every plugin then died at install with NoSuchFieldError
+# "No field Companion ... in class Lkotlin/Result;" (HDhub4u, Hdmovie2,
+# FourKHDHub, build 49 dump log). Keep the whole plugin-visible surface,
+# same proven set as StremBox.
+-keep class kotlin.** { *; }
+-keep interface kotlin.** { *; }
+-keep class kotlinx.** { *; }
+-keep interface kotlinx.** { *; }
+-keep class okhttp3.** { *; }
+-keep interface okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep interface okio.** { *; }
+-keep class androidx.** { *; }
+-keep interface androidx.** { *; }
+-keep class com.google.android.material.** { *; }
+-keep interface com.google.android.material.** { *; }
+-keep class org.jetbrains.annotations.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class com.fleeksoft.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.conscrypt.** { *; }
+-keep class dev.whyoleg.** { *; }
+-keep interface dev.whyoleg.** { *; }
+-keep class com.uwetrottmann.** { *; }
+-keep class io.ktor.** { *; }
+-keep interface io.ktor.** { *; }
+-keep class org.schabi.newpipe.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class retrofit2.** { *; }
+-keep interface retrofit2.** { *; }
+-keep class me.xdrop.** { *; }
 -dontwarn io.ktor.**
 -dontwarn org.schabi.newpipe.**
 -dontwarn dev.whyoleg.cryptography.**
