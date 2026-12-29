@@ -63,12 +63,14 @@ android {
       if (project.hasProperty("releaseKeyStore")) {
         signingConfig = signingConfigs.getByName("release")
       }
-      isMinifyEnabled = true
-      isShrinkResources = true
-      proguardFiles(
-        getDefaultProguardFile("proguard-android-optimize.txt"),
-        "proguard-rules.pro"
-      )
+      // CloudStream plugins link against the host runtime API by exact
+      // class/method/field name. R8 shrink/optimization strips or finalizes
+      // plugin-facing members the app itself does not use (BasePlugin.load
+      // made final, kotlin.Result.Companion stripped), and every plugin
+      // then dies at install. Compression is off totally on this branch:
+      // no minify, no resource shrink, no proguard rules.
+      isMinifyEnabled = false
+      isShrinkResources = false
       ndk {
         debugSymbolLevel = "none"
       }
