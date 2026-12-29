@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,7 +109,18 @@ private sealed interface Cs3Page {
 fun Cs3TabContent() {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var page by remember { mutableStateOf<Cs3Page>(Cs3Page.Home) }
+  // Same back stack as StreaM: system back pops one page (Links ->
+  // Details -> Search/Home, Settings -> previous) instead of falling
+  // through to MainActivity, which sent the whole app to background.
+  val stack = remember { mutableStateListOf<Cs3Page>(Cs3Page.Home) }
+  val page = stack.last()
+  fun push(next: Cs3Page) {
+    if (stack.lastOrNull() != next) stack.add(next)
+  }
+  fun pop() {
+    if (stack.size > 1) stack.removeAt(stack.lastIndex)
+  }
+  BackHandler(enabled = stack.size > 1) { pop() }
   var busy by remember { mutableStateOf<String?>(null) }
   var error by remember { mutableStateOf<String?>(null) }
   var repoUrl by remember { mutableStateOf("") }
@@ -155,12 +168,12 @@ fun Cs3TabContent() {
   }
 
   fun openDetails(item: Cs3Item) {
-    run("Loading details") { page = Cs3Page.Details(item, Cs3Runtime.details(item)) }
+    run("Loading details") { push(Cs3Page.Details(item, Cs3Runtime.details(item))) }
   }
 
   fun openLinks(title: String, providerClass: String, data: String, posterUrl: String?) {
     linksResult = Cs3LinksResult(emptyList(), emptyList())
-    page = Cs3Page.Links(title, providerClass, data, posterUrl)
+    push(Cs3Page.Links(title, providerClass, data, posterUrl))
     run("Fetching links") { linksResult = Cs3Runtime.links(providerClass, data) }
   }
 
@@ -195,15 +208,15 @@ fun Cs3TabContent() {
         isInSelectionMode = false,
         selectedCount = 0,
         totalCount = 0,
-        onBackClick = if (page !is Cs3Page.Home) {
-          { page = Cs3Page.Home }
+        onBackClick = if (stack.size > 1) {
+          { pop() }
         } else {
           null
         },
         onCancelSelection = { },
         onSortClick = null,
         onSearchClick = if (page is Cs3Page.Home) {
-          { page = Cs3Page.Search }
+          { push(Cs3Page.Search) }
         } else {
           null
         },
@@ -218,7 +231,7 @@ fun Cs3TabContent() {
         onDeselectAll = null,
         additionalActions = {
           if (page !is Cs3Page.Settings) {
-            IconButton(onClick = { page = Cs3Page.Settings }) {
+            IconButton(onClick = { push(Cs3Page.Settings) }) {
               Icon(Icons.Filled.Settings, contentDescription = "CloudStream Settings")
             }
           }
@@ -296,7 +309,7 @@ fun Cs3TabContent() {
             )
             Spacer(Modifier.height(8.dp))
             Button(
-              onClick = { page = Cs3Page.Settings },
+              onClick = { push(Cs3Page.Settings) },
               modifier = Modifier.padding(horizontal = 8.dp),
             ) { Text("Open CloudStream Settings") }
           }
