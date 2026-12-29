@@ -87,25 +87,32 @@
 # (HDhub4uPlugin.load vs BasePlugin.load, build 48 dump log).
 -keep class com.lagradost.** { *; }
 # Plugin dex also links against the host Kotlin stdlib and every shared
-# library by exact name/member. Keeping only public/protected members is
-# not enough: R8 stripped kotlin.Result.Companion (unused inside the app)
-# and every plugin then died at install with NoSuchFieldError
+# library by exact name/member. Build 49 kept NONE of kotlin/androidx/
+# material/okhttp, so R8 stripped kotlin.Result.Companion (unused inside
+# the app) and every plugin died at install with NoSuchFieldError
 # "No field Companion ... in class Lkotlin/Result;" (HDhub4u, Hdmovie2,
-# FourKHDHub, build 49 dump log). Keep the whole plugin-visible surface,
-# same proven set as StremBox.
--keep class kotlin.** { *; }
--keep interface kotlin.** { *; }
--keep class kotlinx.** { *; }
--keep interface kotlinx.** { *; }
--keep class okhttp3.** { *; }
--keep interface okhttp3.** { *; }
--keep class okio.** { *; }
--keep interface okio.** { *; }
--keep class androidx.** { *; }
--keep interface androidx.** { *; }
--keep class com.google.android.material.** { *; }
--keep interface com.google.android.material.** { *; }
--keep class org.jetbrains.annotations.** { *; }
+# FourKHDHub dump log). Build 51 kept { *; } on everything and size went
+# 61.4 -> 73.9 MB. Narrowed 2026-12-29: the big libraries (kotlin,
+# kotlinx, okhttp, okio, androidx, material) keep every class plus
+# public/protected members - that is the exact surface plugin bytecode
+# can link against (Companion fields and $default methods are public;
+# private members are unreachable from another dex). No allowoptimization,
+# so kept methods are never marked final. The smaller plugin-facing
+# libraries below (jackson/gson/jsoup/ktor/rhino/...) stay { *; } whole:
+# reflection-heavy and small. lagradost stays { *; } whole above.
+-keep class kotlin.** { public protected *; }
+-keep interface kotlin.** { public protected *; }
+-keep class kotlinx.** { public protected *; }
+-keep interface kotlinx.** { public protected *; }
+-keep class okhttp3.** { public protected *; }
+-keep interface okhttp3.** { public protected *; }
+-keep class okio.** { public protected *; }
+-keep interface okio.** { public protected *; }
+-keep class androidx.** { public protected *; }
+-keep interface androidx.** { public protected *; }
+-keep class com.google.android.material.** { public protected *; }
+-keep interface com.google.android.material.** { public protected *; }
+-keep class org.jetbrains.annotations.** { public protected *; }
 -keep class com.fasterxml.jackson.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class com.fleeksoft.** { *; }
