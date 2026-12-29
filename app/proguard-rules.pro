@@ -81,20 +81,23 @@
 # class/method name (PathClassLoader + reflection). R8 shrink/optimization
 # stays ON for the rest of the app, but the plugin-facing surface must not
 # be stripped or renamed, or provider loading/settings break at runtime.
-# dontobfuscate is already set above; these keeps only stop removal.
--keep,allowoptimization class com.lagradost.** { public protected *; }
--keep,allowoptimization class com.fasterxml.jackson.** { public protected *; }
+# dontobfuscate is already set above. NO allowoptimization here: R8 would
+# mark plugin-overridden methods final (no subclass inside the app), and
+# every .cs3 then dies with LinkageError "overrides final method"
+# (HDhub4uPlugin.load vs BasePlugin.load, build 48 dump log).
+-keep class com.lagradost.** { *; }
+-keep class com.fasterxml.jackson.** { public protected *; }
 -keep class org.jsoup.** { public protected *; }
 -keep class com.fleeksoft.ksoup.** { public protected *; }
 -keep class org.mozilla.javascript.** { public protected *; }
 -keep class org.conscrypt.** { public protected *; }
--keep,allowoptimization class dev.whyoleg.cryptography.** { public protected *; }
--keep,allowoptimization class com.uwetrottmann.tmdb2.** { public protected *; }
--keep,allowoptimization class io.ktor.** { public protected *; }
--keep,allowoptimization class org.schabi.newpipe.** { public protected *; }
--keep,allowoptimization class com.google.gson.** { public protected *; }
--keep,allowoptimization class retrofit2.** { public protected *; }
--keep,allowoptimization class me.xdrop.fuzzywuzzy.** { public protected *; }
+-keep class dev.whyoleg.cryptography.** { public protected *; }
+-keep class com.uwetrottmann.tmdb2.** { public protected *; }
+-keep class io.ktor.** { public protected *; }
+-keep class org.schabi.newpipe.** { public protected *; }
+-keep class com.google.gson.** { public protected *; }
+-keep class retrofit2.** { public protected *; }
+-keep class me.xdrop.fuzzywuzzy.** { public protected *; }
 -dontwarn io.ktor.**
 -dontwarn org.schabi.newpipe.**
 -dontwarn dev.whyoleg.cryptography.**
