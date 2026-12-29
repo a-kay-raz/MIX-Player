@@ -220,11 +220,10 @@ fun Cs3TabContent() {
         },
         onCancelSelection = { },
         onSortClick = null,
-        onSearchClick = if (page is Cs3Page.Home) {
-          { push(Cs3Page.Search) }
-        } else {
-          null
-        },
+        // Search lives in the home content row below the CloudStream
+        // title, so it scrolls up/down with the title instead of
+        // staying fixed in the top bar.
+        onSearchClick = null,
         onSettingsClick = null,
         onDeleteClick = null,
         onRenameClick = null,
@@ -290,6 +289,17 @@ fun Cs3TabContent() {
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IconButton(onClick = { push(Cs3Page.Search) }) {
+              Icon(Icons.Filled.Search, contentDescription = "Search")
+            }
+          }
+        }
         if (providerEntries.size > 1) {
           item {
             LazyRow(
@@ -365,7 +375,9 @@ fun Cs3TabContent() {
             keyboardActions = KeyboardActions(
               onSearch = {
                 if (query.isNotBlank() && providers.isNotEmpty()) {
-                  run("Searching") { results = Cs3Runtime.search(query, selectedProvider) }
+                  val searched = query
+                  query = ""
+                  run("Searching") { results = Cs3Runtime.search(searched, selectedProvider) }
                 }
               },
             ),
@@ -373,7 +385,11 @@ fun Cs3TabContent() {
           )
           Button(
             enabled = busy == null && query.isNotBlank() && providers.isNotEmpty(),
-            onClick = { run("Searching") { results = Cs3Runtime.search(query, selectedProvider) } },
+            onClick = {
+              val searched = query
+              query = ""
+              run("Searching") { results = Cs3Runtime.search(searched, selectedProvider) }
+            },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(52.dp),
             shape = MaterialTheme.shapes.large,
           ) { Text("Search") }
