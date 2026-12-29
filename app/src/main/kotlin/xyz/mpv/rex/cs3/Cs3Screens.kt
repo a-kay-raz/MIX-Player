@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
@@ -696,20 +697,25 @@ fun Cs3TabContent() {
               )
             }
             if (current.details.episodes.isEmpty()) {
-              Spacer(Modifier.height(10.dp))
-              Button(
-                enabled = busy == null,
-                onClick = {
-                  openLinks(
-                    current.details.title,
-                    current.item.providerClass,
-                    current.details.dataUrl,
-                    current.details.posterUrl,
-                  )
-                },
-              ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Text("Get links")
+              Spacer(Modifier.height(14.dp))
+              Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Button(
+                  enabled = busy == null,
+                  onClick = {
+                    openLinks(
+                      current.details.title,
+                      current.item.providerClass,
+                      current.details.dataUrl,
+                      current.details.posterUrl,
+                    )
+                  },
+                  modifier = Modifier.widthIn(min = 240.dp).height(52.dp),
+                  contentPadding = PaddingValues(horizontal = 36.dp, vertical = 12.dp),
+                ) {
+                  Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                  Spacer(Modifier.width(8.dp))
+                  Text("Get Links", textAlign = TextAlign.Center)
+                }
               }
             }
             }
