@@ -19,12 +19,19 @@ compose-markdown = "0.5.0"
 splashScreen = "1.0.1"
 junit = "4.13.2"
 mockk = "1.13.17"
-kotlinx-coroutines-test = "1.10.1"
+kotlinx-coroutines-test = "1.11.0"
 turbine = "1.2.0"
 orgJson = "20250517"
 googleMaterial = "1.12.0"
 paletteKtx = "1.0.0"
 tdlib-android = "0.1.6"
+# CS3 spike (test-cs3): versions match the vendored CloudStream runtime AAR host set
+jacksonModuleKotlin = "2.13.1"
+jsoup = "1.22.1"
+kotlinxDatetime = "0.8.0"
+conscryptAndroid = "2.5.2"
+rhino = "1.8.1"
+ksoup = "0.2.3"
 
 [libraries]
 junit = { module = "junit:junit", version.ref = "junit" }
@@ -85,6 +92,12 @@ fsaf = { module = "com.github.K1rakishou:Fuck-Storage-Access-Framework", version
 accompanist-permissions = { module = "com.google.accompanist:accompanist-permissions", version.ref = "accompanist" }
 
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+jackson-module-kotlin = { group = "com.fasterxml.jackson.module", name = "jackson-module-kotlin", version.ref = "jacksonModuleKotlin" }
+jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
+kotlinx-datetime = { group = "org.jetbrains.kotlinx", name = "kotlinx-datetime", version.ref = "kotlinxDatetime" }
+conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscryptAndroid" }
+rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
+ksoup-jvm = { group = "com.fleeksoft.ksoup", name = "ksoup-jvm", version.ref = "ksoup" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 compose-markdown = { module = "com.github.jeziellago:compose-markdown", version.ref = "compose-markdown" }
 

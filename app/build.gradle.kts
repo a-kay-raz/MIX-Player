@@ -237,6 +237,19 @@ dependencies {
   implementation(libs.tdlib.ktx)
   implementation(libs.kotlinx.coroutines.android)
 
+  // CS3 spike (test-cs3): vendored CloudStream runtime AAR (GPL-3.0, see
+  // app/src/main/kotlin/com/lagradost) + the libraries plugins link against.
+  // OkHttp is already 5.3.2 above, the version NiceHttp 0.4.18 was built for.
+  implementation(files("libs/cloudstream-runtime-api-4.8.0-3496e5f.aar"))
+  implementation(libs.jackson.module.kotlin)
+  implementation(libs.jsoup)
+  implementation(libs.kotlinx.datetime)
+  implementation("com.github.Blatzar:NiceHttp:0.4.18")
+  implementation(libs.ksoup.jvm)
+  implementation(libs.conscrypt.android)
+  implementation(libs.rhino)
+  implementation(kotlin("reflect"))
+
   // Network protocol libraries
   implementation(libs.smbj)
   implementation(libs.commons.net)

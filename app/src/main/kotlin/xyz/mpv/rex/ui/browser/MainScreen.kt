@@ -75,6 +75,7 @@ import xyz.mpv.rex.ui.browser.folderlist.FolderListScreen
 import xyz.mpv.rex.ui.browser.networkstreaming.NetworkStreamingScreen
 import xyz.mpv.rex.ui.browser.playlist.PlaylistScreen
 import xyz.mpv.rex.stream.StreamTabContent
+import xyz.mpv.rex.cs3.Cs3TabContent
 import xyz.mpv.rex.telegram.TelegramTabContent
 import xyz.mpv.rex.ui.browser.recentlyplayed.RecentlyPlayedScreen
 import xyz.mpv.rex.ui.browser.shorts.ShortsScreen
@@ -300,6 +301,12 @@ object MainScreen : Screen {
             }
           )
         }
+        // CS3 spike (test-cs3 branch only): always visible so KING can test it.
+        add(
+          VisibleTab("cs3", "CS3", Icons.Filled.PlayCircle, null) {
+            Cs3TabContent()
+          }
+        )
         if (enableTabYou) {
           add(
             VisibleTab("you", youLabel, Icons.Filled.AccountCircle, RexIcons.Person) {
