@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,6 +68,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -88,6 +91,7 @@ import xyz.mpv.rex.ui.player.PlayerActivity
  */
 private sealed interface Cs3Page {
   data object Home : Cs3Page
+  data object Search : Cs3Page
   data object Settings : Cs3Page
   data class Details(val item: Cs3Item, val details: Cs3Details) : Cs3Page
   data class Links(
@@ -181,6 +185,7 @@ fun Cs3TabContent() {
     topBar = {
       BrowserTopBar(
         title = when (val current = page) {
+          is Cs3Page.Search -> "Search"
           is Cs3Page.Settings -> "CloudStream Settings"
           is Cs3Page.Details -> current.details.title
           is Cs3Page.Links -> "Links"
@@ -197,7 +202,11 @@ fun Cs3TabContent() {
         },
         onCancelSelection = { },
         onSortClick = null,
-        onSearchClick = null,
+        onSearchClick = if (page is Cs3Page.Home) {
+          { page = Cs3Page.Search }
+        } else {
+          null
+        },
         onSettingsClick = null,
         onDeleteClick = null,
         onRenameClick = null,
@@ -277,24 +286,8 @@ fun Cs3TabContent() {
             }
           }
         }
-        item {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp),
-          ) {
-            OutlinedTextField(
-              value = query,
-              onValueChange = { query = it },
-              label = { Text("Search") },
-              singleLine = true,
-              modifier = Modifier.weight(1f),
-            )
-            IconButton(
-              enabled = busy == null && query.isNotBlank() && providers.isNotEmpty(),
-              onClick = { run("Searching") { results = Cs3Runtime.search(query, selectedProvider) } },
-            ) { Icon(Icons.Filled.Search, contentDescription = "Search") }
-          }
-          if (providers.isEmpty()) {
+        if (providers.isEmpty()) {
+          item {
             Spacer(Modifier.height(12.dp))
             Text(
               "No provider loaded yet. Open CloudStream Settings to add a repository and install a provider.",
@@ -306,12 +299,6 @@ fun Cs3TabContent() {
               onClick = { page = Cs3Page.Settings },
               modifier = Modifier.padding(horizontal = 8.dp),
             ) { Text("Open CloudStream Settings") }
-          }
-        }
-        if (results.isNotEmpty()) {
-          item { StreamSectionHeader(title = "Search results") }
-          items(results, key = { "s" + it.providerClass + it.url }) { item ->
-            Cs3ItemRow(item) { openDetails(item) }
           }
         }
         sections.forEach { (title, items) ->
@@ -328,6 +315,51 @@ fun Cs3TabContent() {
               }
               Spacer(modifier = Modifier.height(8.dp))
             }
+          }
+        }
+      }
+
+      is Cs3Page.Search -> LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+      ) {
+        item {
+          OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search CloudStream") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            singleLine = true,
+            shape = MaterialTheme.shapes.large,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+              onSearch = {
+                if (query.isNotBlank() && providers.isNotEmpty()) {
+                  run("Searching") { results = Cs3Runtime.search(query, selectedProvider) }
+                }
+              },
+            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+          )
+          Button(
+            enabled = busy == null && query.isNotBlank() && providers.isNotEmpty(),
+            onClick = { run("Searching") { results = Cs3Runtime.search(query, selectedProvider) } },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(52.dp),
+            shape = MaterialTheme.shapes.large,
+          ) { Text("Search") }
+          if (providers.isEmpty()) {
+            Text(
+              "No provider loaded yet. Open CloudStream Settings to add a repository and install a provider.",
+              style = MaterialTheme.typography.bodyMedium,
+              modifier = Modifier.padding(horizontal = 8.dp),
+            )
+          }
+        }
+        if (results.isNotEmpty()) {
+          item { StreamSectionHeader(title = "Search results") }
+          items(results, key = { "s" + it.providerClass + it.url }) { item ->
+            Cs3ItemRow(item) { openDetails(item) }
           }
         }
       }
