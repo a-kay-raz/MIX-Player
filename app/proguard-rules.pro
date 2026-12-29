@@ -88,6 +88,16 @@
 -keep class com.fleeksoft.ksoup.** { public protected *; }
 -keep class org.mozilla.javascript.** { public protected *; }
 -keep class org.conscrypt.** { public protected *; }
+-keep,allowoptimization class dev.whyoleg.cryptography.** { public protected *; }
+-keep,allowoptimization class com.uwetrottmann.tmdb2.** { public protected *; }
+-keep,allowoptimization class io.ktor.** { public protected *; }
+-keep,allowoptimization class org.schabi.newpipe.** { public protected *; }
+-keep,allowoptimization class com.google.gson.** { public protected *; }
+-keep,allowoptimization class retrofit2.** { public protected *; }
+-keep,allowoptimization class me.xdrop.fuzzywuzzy.** { public protected *; }
+-dontwarn io.ktor.**
+-dontwarn org.schabi.newpipe.**
+-dontwarn dev.whyoleg.cryptography.**
 -dontwarn com.lagradost.**
 -dontwarn org.mozilla.javascript.**
 # jsoup's optional RE2/J regex backend is not bundled; jsoup falls back to

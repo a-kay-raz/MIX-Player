@@ -256,6 +256,21 @@ dependencies {
   implementation(libs.ksoup.jvm)
   implementation(libs.conscrypt.android)
   implementation(libs.rhino)
+  // Host libraries the runtime AAR (and plugins) look up by name at
+  // runtime; missing any one dies with NoClassDefFoundError on the
+  // phone (cryptography was the first). Set matches the proven
+  // StremBox/Avio host; tmdb-java also brings retrofit2 + gson,
+  // ktor-http brings ktor-utils/io + atomicfu.
+  implementation(libs.cryptography.core)
+  implementation(libs.cryptography.provider.optimal)
+  implementation(libs.tmdb.java)
+  implementation(libs.ktor.http)
+  implementation(libs.ktor.client.android)
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.3") {
+    // Its rhino-engine conflicts with the rhino 1.8.1 above.
+    exclude(group = "org.mozilla", module = "rhino-engine")
+  }
+  implementation("me.xdrop:fuzzywuzzy:1.4.0")
   implementation(kotlin("reflect"))
 
   // Network protocol libraries

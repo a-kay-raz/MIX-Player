@@ -32,6 +32,9 @@ kotlinxDatetime = "0.8.0"
 conscryptAndroid = "2.5.2"
 rhino = "1.8.1"
 ksoup = "0.2.3"
+cryptography = "0.6.0"
+tmdbJava = "2.13.0"
+ktor = "3.5.0"
 
 [libraries]
 junit = { module = "junit:junit", version.ref = "junit" }
@@ -98,6 +101,11 @@ kotlinx-datetime = { group = "org.jetbrains.kotlinx", name = "kotlinx-datetime",
 conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscryptAndroid" }
 rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
 ksoup-jvm = { group = "com.fleeksoft.ksoup", name = "ksoup-jvm", version.ref = "ksoup" }
+cryptography-core = { group = "dev.whyoleg.cryptography", name = "cryptography-core", version.ref = "cryptography" }
+cryptography-provider-optimal = { group = "dev.whyoleg.cryptography", name = "cryptography-provider-optimal", version.ref = "cryptography" }
+tmdb-java = { group = "com.uwetrottmann.tmdb2", name = "tmdb-java", version.ref = "tmdbJava" }
+ktor-http = { group = "io.ktor", name = "ktor-http", version.ref = "ktor" }
+ktor-client-android = { group = "io.ktor", name = "ktor-client-android", version.ref = "ktor" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 compose-markdown = { module = "com.github.jeziellago:compose-markdown", version.ref = "compose-markdown" }
 
