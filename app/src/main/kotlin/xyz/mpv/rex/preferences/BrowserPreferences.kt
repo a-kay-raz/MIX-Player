@@ -201,7 +201,7 @@ class BrowserPreferences(
   val flattenFolders = preferenceStore.getBoolean("flatten_folders", false)
 
   // RexShorts preferences
-  val enableShorts = preferenceStore.getBoolean("enable_shorts", true)
+  val enableShorts = preferenceStore.getBoolean("enable_shorts", false)
   val autoSwipeShorts = preferenceStore.getBoolean("shorts_auto_swipe", false)
   val enableGlassShortsControls = preferenceStore.getBoolean("enable_glass_shorts_controls", false)
   val includeShortHorizontalVideos = preferenceStore.getBoolean("shorts_include_horizontal", false)
@@ -211,12 +211,12 @@ class BrowserPreferences(
 
   // Bottom navigation visibility and ordering preferences
   val enableTabYou = preferenceStore.getBoolean("enable_tab_you", true)
-  val enableTabRecents = preferenceStore.getBoolean("enable_tab_recents", true)
-  val enableTabPlaylists = preferenceStore.getBoolean("enable_tab_playlists", true)
+  val enableTabRecents = preferenceStore.getBoolean("enable_tab_recents", false)
+  val enableTabPlaylists = preferenceStore.getBoolean("enable_tab_playlists", false)
   val enableTabNetwork = preferenceStore.getBoolean("enable_tab_network", true)
-  val enableTabTelegram = preferenceStore.getBoolean("enable_tab_telegram", true)
-  val enableTabStream = preferenceStore.getBoolean("enable_tab_stream", true)
-  val enableTabCs3 = preferenceStore.getBoolean("enable_tab_cs3", true)
+  val enableTabTelegram = preferenceStore.getBoolean("enable_tab_telegram", false)
+  val enableTabStream = preferenceStore.getBoolean("enable_tab_stream", false)
+  val enableTabCs3 = preferenceStore.getBoolean("enable_tab_cs3", false)
   val bottomNavOrder = preferenceStore.getString("bottom_nav_order", "home,shorts,recents,playlists,network,telegram,stream,cs3,you")
   val playedNetworkLinks = preferenceStore.getString("played_network_links", "")
 
