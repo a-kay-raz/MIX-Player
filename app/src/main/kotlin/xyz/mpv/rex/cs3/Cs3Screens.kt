@@ -264,19 +264,21 @@ fun Cs3TabContent() {
     // Links page has its own MD3 loading state below; the generic
     // busy row is removed there so only one loading shows.
     busy?.takeIf { page !is Cs3Page.Links }?.let {
-      // Loading text centred with padding on every page (home, search,
-      // details, settings) -- never stuck to the left edge.
+      // Loading text centred on every page (home, search, details,
+      // settings) -- compact so it does not cover the catalogs.
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
       ) {
-        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        Spacer(Modifier.width(8.dp))
+        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(6.dp))
         Text(
           it,
-          style = MaterialTheme.typography.bodySmall,
+          style = MaterialTheme.typography.labelSmall,
           textAlign = TextAlign.Center,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
     }
