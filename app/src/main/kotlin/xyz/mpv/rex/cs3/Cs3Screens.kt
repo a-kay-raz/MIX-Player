@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -257,13 +258,20 @@ fun Cs3TabContent() {
       ) {
         Column(Modifier.fillMaxSize()) {
     busy?.let {
+      // Loading text centred with padding on every page (home, search,
+      // details, links, settings) -- never stuck to the left edge.
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
       ) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(8.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall)
+        Text(
+          it,
+          style = MaterialTheme.typography.bodySmall,
+          textAlign = TextAlign.Center,
+        )
       }
     }
     error?.let { StreamErrorBanner(it) }
