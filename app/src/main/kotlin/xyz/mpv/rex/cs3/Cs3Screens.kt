@@ -1007,15 +1007,19 @@ private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
       item.title,
       style = MaterialTheme.typography.bodyMedium,
       fontWeight = FontWeight.Medium,
+      minLines = 2,
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().height(40.dp),
     )
     Text(
       listOfNotNull(item.providerName, item.quality).joinToString(" · "),
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.outline,
+      minLines = 1,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().height(16.dp),
     )
   }
 }

@@ -347,22 +347,24 @@ internal fun MetaCard(
       text = preview.name,
       style = MaterialTheme.typography.bodyMedium,
       fontWeight = FontWeight.Medium,
+      minLines = 2,
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().height(40.dp),
     )
     val metaLine = listOfNotNull(
       preview.releaseInfo,
       preview.imdbRating?.let { "★ $it" },
     ).joinToString("  •  ")
-    if (metaLine.isNotBlank()) {
-      Text(
-        text = metaLine,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.outline,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
+    Text(
+      text = metaLine,
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.outline,
+      minLines = 1,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().height(16.dp),
+    )
   }
 }
 
