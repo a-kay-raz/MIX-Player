@@ -10,8 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,18 +21,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,18 +56,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import xyz.mpv.rex.stream.PosterImage
 import xyz.mpv.rex.ui.player.PlayerActivity
 
 /**
- * CS3 spike tab (test-cs3 branch only): add repo -> install provider ->
- * home/search -> details/episodes -> links -> MIX player.
+ * CS3 tab (test-cs3 branch only): home/search with real posters, manage
+ * repositories + plugins (install/update/remove/enable/settings),
+ * details/episodes, links with quality/language + subtitles -> MIX player.
  */
 private sealed interface Cs3Page {
   data object Home : Cs3Page
+  data object Manage : Cs3Page
   data class Details(val item: Cs3Item, val details: Cs3Details) : Cs3Page
-  data class Links(val title: String, val providerClass: String, val data: String) : Cs3Page
+  data class Links(
+    val title: String,
+    val providerClass: String,
+    val data: String,
+    val posterUrl: String?,
+  ) : Cs3Page
 }
 
 @Composable
@@ -68,13 +85,20 @@ fun Cs3TabContent() {
   var busy by remember { mutableStateOf<String?>(null) }
   var error by remember { mutableStateOf<String?>(null) }
   var repoUrl by remember { mutableStateOf("") }
+  var repos by remember { mutableStateOf(Cs3Runtime.savedRepos(context)) }
   var plugins by remember { mutableStateOf<List<Cs3PluginEntry>>(emptyList()) }
-  var installed by remember { mutableStateOf(Cs3Runtime.installedNames(context)) }
+  var installed by remember { mutableStateOf(Cs3Runtime.installed(context)) }
   var providers by remember { mutableStateOf<List<String>>(emptyList()) }
   var query by remember { mutableStateOf("") }
   var sections by remember { mutableStateOf<List<Pair<String, List<Cs3Item>>>>(emptyList()) }
   var results by remember { mutableStateOf<List<Cs3Item>>(emptyList()) }
-  var links by remember { mutableStateOf<List<Cs3Link>>(emptyList()) }
+  var linksResult by remember { mutableStateOf(Cs3LinksResult(emptyList(), emptyList())) }
+
+  fun refreshState() {
+    repos = Cs3Runtime.savedRepos(context)
+    installed = Cs3Runtime.installed(context)
+    providers = Cs3Runtime.providerNames()
+  }
 
   fun run(label: String, block: suspend () -> Unit) {
     scope.launch {
@@ -82,14 +106,25 @@ fun Cs3TabContent() {
       error = null
       runCatching { block() }
         .onFailure { error = it.message ?: it.javaClass.simpleName }
+      refreshState()
       busy = null
     }
+  }
+
+  fun openDetails(item: Cs3Item) {
+    run("Loading details") { page = Cs3Page.Details(item, Cs3Runtime.details(item)) }
+  }
+
+  fun openLinks(title: String, providerClass: String, data: String, posterUrl: String?) {
+    linksResult = Cs3LinksResult(emptyList(), emptyList())
+    page = Cs3Page.Links(title, providerClass, data, posterUrl)
+    run("Fetching links") { linksResult = Cs3Runtime.links(providerClass, data) }
   }
 
   LaunchedEffect(Unit) {
     run("Loading installed providers") {
       Cs3Runtime.loadInstalled(context)
-      providers = Cs3Runtime.providerNames()
+      refreshState()
       if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage()
     }
   }
@@ -102,11 +137,20 @@ fun Cs3TabContent() {
         }
       }
       Text(
-        "CS3 (test)",
+        when (page) {
+          is Cs3Page.Manage -> "CS3 Plugins"
+          else -> "CS3"
+        },
         style = MaterialTheme.typography.headlineSmall,
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.weight(1f),
       )
+      if (page is Cs3Page.Home) {
+        IconButton(onClick = { page = Cs3Page.Manage }) {
+          Icon(Icons.Filled.Settings, contentDescription = "Manage plugins")
+        }
+      }
     }
     busy?.let {
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -125,7 +169,77 @@ fun Cs3TabContent() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         item {
-          Spacer(Modifier.height(4.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+              value = query,
+              onValueChange = { query = it },
+              label = { Text("Search providers") },
+              singleLine = true,
+              modifier = Modifier.weight(1f),
+            )
+            IconButton(
+              enabled = busy == null && query.isNotBlank() && providers.isNotEmpty(),
+              onClick = { run("Searching") { results = Cs3Runtime.search(query) } },
+            ) { Icon(Icons.Filled.Search, contentDescription = "Search") }
+          }
+          if (providers.isEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+              "No provider loaded yet. Open plugin management to add a repository and install a provider.",
+              style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { page = Cs3Page.Manage }) { Text("Manage plugins") }
+          } else {
+            Text(
+              "Loaded: ${providers.joinToString()}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(top = 6.dp),
+            )
+          }
+        }
+        if (results.isNotEmpty()) {
+          item {
+            Text(
+              "Search results",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(top = 10.dp),
+            )
+          }
+          items(results, key = { "s" + it.providerClass + it.url }) { item ->
+            Cs3ItemRow(item) { openDetails(item) }
+          }
+        }
+        sections.forEach { (title, items) ->
+          item {
+            Text(
+              title,
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(top = 10.dp),
+            )
+          }
+          item {
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              contentPadding = PaddingValues(end = 4.dp),
+            ) {
+              items(items, key = { it.providerClass + it.url }) { item ->
+                Cs3PosterCard(item) { openDetails(item) }
+              }
+            }
+          }
+        }
+        item { Spacer(Modifier.height(96.dp)) }
+      }
+
+      is Cs3Page.Manage -> LazyColumn(
+        Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        item {
           OutlinedTextField(
             value = repoUrl,
             onValueChange = { repoUrl = it },
@@ -143,173 +257,381 @@ fun Cs3TabContent() {
               }
             },
           ) { Text("Add repository") }
-          Cs3Runtime.savedRepos(context).forEach { saved ->
+        }
+        items(repos, key = { "repo$it" }) { saved ->
+          Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+              .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+              .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
             Text(
               saved,
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.clickable {
-                repoUrl = saved
-                run("Fetching repository") { plugins = Cs3Runtime.fetchPlugins(saved) }
-              }.padding(vertical = 2.dp),
-            )
-          }
-        }
-        if (providers.isNotEmpty()) {
-          item {
-            Text(
-              "Loaded: ${providers.joinToString()}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.primary,
-            )
-          }
-        }
-        items(plugins, key = { it.internalName }) { entry ->
-          Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-              .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-              .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(Modifier.weight(1f)) {
-              Text(entry.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-              Text(
-                listOfNotNull(entry.language, "v${entry.version}", entry.description)
-                  .joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            Button(
-              enabled = busy == null,
-              onClick = {
-                run("Installing ${entry.name}") {
-                  val names = Cs3Runtime.installAndLoad(context, entry)
-                  installed = Cs3Runtime.installedNames(context)
-                  providers = Cs3Runtime.providerNames()
-                  if (names.isEmpty()) error = "Installed, but no provider registered"
-                  sections = Cs3Runtime.mainPage()
-                }
-              },
-            ) { Text(if (entry.internalName in installed) "Reinstall" else "Install") }
-          }
-        }
-        item {
-          Spacer(Modifier.height(8.dp))
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-              value = query,
-              onValueChange = { query = it },
-              label = { Text("Search providers") },
-              singleLine = true,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f),
             )
             IconButton(
-              enabled = busy == null && query.isNotBlank() && providers.isNotEmpty(),
-              onClick = { run("Searching") { results = Cs3Runtime.search(query) } },
-            ) { Icon(Icons.Filled.Search, contentDescription = "Search") }
+              enabled = busy == null,
+              onClick = {
+                repoUrl = saved
+                run("Fetching repository") { plugins = Cs3Runtime.fetchPlugins(saved) }
+              },
+            ) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh repository") }
+            IconButton(onClick = {
+              Cs3Runtime.removeRepo(context, saved)
+              refreshState()
+            }) { Icon(Icons.Filled.Delete, contentDescription = "Remove repository") }
           }
         }
-        items(results, key = { it.providerClass + it.url }) { item ->
-          Cs3ItemRow(item) {
-            run("Loading details") { page = Cs3Page.Details(item, Cs3Runtime.details(item)) }
-          }
-        }
-        sections.forEach { (title, items) ->
+        if (installed.isNotEmpty()) {
           item {
             Text(
-              title,
+              "Installed",
               style = MaterialTheme.typography.titleMedium,
               color = MaterialTheme.colorScheme.primary,
               modifier = Modifier.padding(top = 10.dp),
             )
           }
-          items(items, key = { it.providerClass + it.url }) { item ->
-            Cs3ItemRow(item) {
-              run("Loading details") { page = Cs3Page.Details(item, Cs3Runtime.details(item)) }
+          items(installed, key = { "inst" + it.internalName }) { record ->
+            val available = plugins.firstOrNull { it.internalName == record.internalName }
+            val updateAvailable = available != null && available.version > record.version
+            Column(
+              Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(12.dp),
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                  Text(record.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(
+                    listOfNotNull(
+                      "v${record.version}",
+                      if (Cs3Runtime.isLoaded(record.internalName)) "loaded" else "not loaded",
+                      if (updateAvailable) "update v${available.version} available" else null,
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                Switch(
+                  checked = record.enabled,
+                  enabled = busy == null,
+                  onCheckedChange = { enabled ->
+                    run(if (enabled) "Enabling ${record.name}" else "Disabling ${record.name}") {
+                      Cs3Runtime.setEnabled(context, record.internalName, enabled)
+                      if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage()
+                    }
+                  },
+                )
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (Cs3Runtime.hasSettings(record.internalName)) {
+                  OutlinedButton(
+                    enabled = busy == null,
+                    onClick = {
+                      // Real Activity context: plugin settings build dialogs /
+                      // ComposeViews that need the activity + host Material3 theme.
+                      val failure = Cs3Runtime.openPluginSettings(context, record.internalName)
+                      if (failure != null) {
+                        Toast.makeText(context, failure, Toast.LENGTH_LONG).show()
+                      }
+                    },
+                  ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Settings")
+                  }
+                }
+                if (updateAvailable && available != null) {
+                  Button(
+                    enabled = busy == null,
+                    onClick = {
+                      run("Updating ${available.name}") {
+                        Cs3Runtime.installAndLoad(context, available)
+                        sections = Cs3Runtime.mainPage()
+                      }
+                    },
+                  ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Update")
+                  }
+                }
+                OutlinedButton(
+                  enabled = busy == null,
+                  onClick = {
+                    Cs3Runtime.removePlugin(context, record.internalName)
+                    refreshState()
+                    run("Refreshing home") { sections = Cs3Runtime.mainPage() }
+                  },
+                ) { Text("Remove") }
+              }
+            }
+          }
+        }
+        if (plugins.isNotEmpty()) {
+          item {
+            Text(
+              "Available",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.padding(top = 10.dp),
+            )
+          }
+          items(plugins, key = { "avail" + it.internalName }) { entry ->
+            val record = installed.firstOrNull { it.internalName == entry.internalName }
+            Row(
+              Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              PosterImage(
+                url = entry.iconUrl,
+                contentDescription = entry.name,
+                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+              )
+              Spacer(Modifier.width(10.dp))
+              Column(Modifier.weight(1f)) {
+                Text(entry.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                  listOfNotNull(entry.language, "v${entry.version}", entry.description)
+                    .joinToString(" · "),
+                  style = MaterialTheme.typography.bodySmall,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Button(
+                enabled = busy == null && record == null,
+                onClick = {
+                  run("Installing ${entry.name}") {
+                    val names = Cs3Runtime.installAndLoad(context, entry)
+                    if (names.isEmpty()) error = "Installed, but no provider registered"
+                    sections = Cs3Runtime.mainPage()
+                  }
+                },
+              ) { Text(if (record != null) "Installed" else "Install") }
             }
           }
         }
         item { Spacer(Modifier.height(96.dp)) }
       }
 
-      is Cs3Page.Details -> LazyColumn(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        item {
-          Text(current.details.title, style = MaterialTheme.typography.titleLarge)
-          current.details.plot?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
-          }
-          if (current.details.episodes.isEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Button(
-              enabled = busy == null,
-              onClick = {
-                links = emptyList()
-                page = Cs3Page.Links(current.details.title, current.item.providerClass, current.details.dataUrl)
-                run("Fetching links") {
-                  links = Cs3Runtime.links(current.item.providerClass, current.details.dataUrl)
-                }
-              },
-            ) {
-              Icon(Icons.Filled.PlayArrow, contentDescription = null)
-              Text("Get links")
-            }
-          }
+      is Cs3Page.Details -> {
+        var seasonFilter by remember(current.item.url) { mutableStateOf<Int?>(null) }
+        val seasons = current.details.episodes.mapNotNull { it.season }.distinct().sorted()
+        val shownEpisodes = if (seasonFilter == null) {
+          current.details.episodes
+        } else {
+          current.details.episodes.filter { it.season == seasonFilter }
         }
-        items(current.details.episodes, key = { it.data }) { episode ->
-          Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-              .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-              .clickable(enabled = busy == null) {
-                links = emptyList()
-                val title = "${current.details.title} ${episode.name}"
-                page = Cs3Page.Links(title, current.item.providerClass, episode.data)
-                run("Fetching links") {
-                  links = Cs3Runtime.links(current.item.providerClass, episode.data)
+        LazyColumn(
+          Modifier.fillMaxSize(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          item {
+            (current.details.backgroundUrl ?: current.details.posterUrl)?.let { backdrop ->
+              PosterImage(
+                url = backdrop,
+                contentDescription = current.details.title,
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                  .clip(RoundedCornerShape(14.dp)),
+              )
+              Spacer(Modifier.height(10.dp))
+            }
+            Row {
+              PosterImage(
+                url = current.details.posterUrl,
+                contentDescription = current.details.title,
+                modifier = Modifier.width(96.dp).aspectRatio(2f / 3f)
+                  .clip(RoundedCornerShape(12.dp)),
+              )
+              Spacer(Modifier.width(12.dp))
+              Column(Modifier.weight(1f)) {
+                Text(current.details.title, style = MaterialTheme.typography.titleLarge)
+                Text(
+                  listOfNotNull(
+                    current.item.providerName,
+                    current.details.year?.toString(),
+                    current.details.duration?.let { "$it min" },
+                    current.item.type,
+                  ).joinToString(" · "),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                if (current.details.tags.isNotEmpty()) {
+                  Text(
+                    current.details.tags.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
                 }
               }
-              .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              listOfNotNull(
-                episode.season?.let { "S$it" },
-                episode.episode?.let { "E$it" },
-                episode.name,
-              ).joinToString(" · "),
-              modifier = Modifier.weight(1f),
-            )
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Links")
+            }
+            current.details.plot?.let {
+              Spacer(Modifier.height(8.dp))
+              Text(it, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (current.details.actors.isNotEmpty()) {
+              Spacer(Modifier.height(8.dp))
+              Text(
+                "Cast: " + current.details.actors.take(12).joinToString(", "),
+                style = MaterialTheme.typography.bodySmall,
+              )
+            }
+            if (current.details.episodes.isEmpty()) {
+              Spacer(Modifier.height(10.dp))
+              Button(
+                enabled = busy == null,
+                onClick = {
+                  openLinks(
+                    current.details.title,
+                    current.item.providerClass,
+                    current.details.dataUrl,
+                    current.details.posterUrl,
+                  )
+                },
+              ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Text("Get links")
+              }
+            }
           }
+          if (seasons.size > 1) {
+            item {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                  FilterChip(
+                    selected = seasonFilter == null,
+                    onClick = { seasonFilter = null },
+                    label = { Text("All seasons") },
+                  )
+                }
+                items(seasons) { season ->
+                  FilterChip(
+                    selected = seasonFilter == season,
+                    onClick = { seasonFilter = season },
+                    label = { Text("Season $season") },
+                  )
+                }
+              }
+            }
+          }
+          items(shownEpisodes, key = { it.data }) { episode ->
+            Row(
+              Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .clickable(enabled = busy == null) {
+                  openLinks(
+                    "${current.details.title} ${episode.name}",
+                    current.item.providerClass,
+                    episode.data,
+                    episode.posterUrl ?: current.details.posterUrl,
+                  )
+                }
+                .padding(12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              PosterImage(
+                url = episode.posterUrl ?: current.details.posterUrl,
+                contentDescription = episode.name,
+                modifier = Modifier.width(64.dp).aspectRatio(16f / 9f)
+                  .clip(RoundedCornerShape(8.dp)),
+              )
+              Spacer(Modifier.width(10.dp))
+              Column(Modifier.weight(1f)) {
+                Text(
+                  listOfNotNull(
+                    episode.season?.let { "S$it" },
+                    episode.episode?.let { "E$it" },
+                    episode.name,
+                  ).joinToString(" · "),
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                val sub = listOfNotNull(
+                  episode.runTime?.let { "$it min" },
+                  episode.description,
+                ).joinToString(" · ")
+                if (sub.isNotBlank()) {
+                  Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+              Icon(Icons.Filled.PlayArrow, contentDescription = "Links")
+            }
+          }
+          if (current.details.recommendations.isNotEmpty()) {
+            item {
+              Text(
+                "More like this",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 10.dp),
+              )
+            }
+            item {
+              LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(
+                  current.details.recommendations,
+                  key = { "rec" + it.providerClass + it.url },
+                ) { item ->
+                  Cs3PosterCard(item) { openDetails(item) }
+                }
+              }
+            }
+          }
+          item { Spacer(Modifier.height(96.dp)) }
         }
-        item { Spacer(Modifier.height(96.dp)) }
       }
 
       is Cs3Page.Links -> LazyColumn(
         Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        item { Text(current.title, style = MaterialTheme.typography.titleLarge) }
-        if (busy == null && links.isEmpty()) {
+        item {
+          Text(current.title, style = MaterialTheme.typography.titleLarge)
+          if (linksResult.subtitles.isNotEmpty()) {
+            Text(
+              "Subtitles: " + linksResult.subtitles.joinToString(", ") { it.lang },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+        if (busy == null && linksResult.links.isEmpty()) {
           item { Text("No playable links returned") }
         }
-        items(links, key = { it.url }) { link ->
+        items(linksResult.links, key = { it.url }) { link ->
           Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
               .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-              .clickable { playCs3Link(context, current.title, link) }
+              .clickable {
+                playCs3Link(context, current.title, current.providerClass, current.data, current.posterUrl, link, linksResult.subtitles)
+              }
               .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Column(Modifier.weight(1f)) {
               Text(link.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
               Text(
-                listOfNotNull(link.quality?.let { "${it}p" }, link.referer).joinToString(" · "),
+                listOfNotNull(
+                  link.quality?.let { "${it}p" },
+                  Cs3Runtime.languageLabel(link),
+                  link.source.takeIf { it.isNotBlank() && it != link.name },
+                  link.type.takeIf { it.isNotBlank() && !it.equals("VIDEO", true) },
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
@@ -328,6 +650,32 @@ fun Cs3TabContent() {
 }
 
 @Composable
+private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
+  Column(Modifier.width(104.dp).clickable(onClick = onClick)) {
+    PosterImage(
+      url = item.posterUrl,
+      contentDescription = item.title,
+      modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)),
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+      item.title,
+      style = MaterialTheme.typography.bodySmall,
+      fontWeight = FontWeight.Medium,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+    )
+    Text(
+      listOfNotNull(item.providerName, item.quality).joinToString(" · "),
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.primary,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+@Composable
 private fun Cs3ItemRow(item: Cs3Item, onClick: () -> Unit) {
   Row(
     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -336,23 +684,16 @@ private fun Cs3ItemRow(item: Cs3Item, onClick: () -> Unit) {
       .padding(12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Box(
-      Modifier.size(width = 44.dp, height = 60.dp).clip(RoundedCornerShape(8.dp))
-        .background(MaterialTheme.colorScheme.primaryContainer),
-      contentAlignment = Alignment.Center,
-    ) {
-      Text(
-        item.title.take(1).uppercase(),
-        color = MaterialTheme.colorScheme.onPrimaryContainer,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Bold,
-      )
-    }
+    PosterImage(
+      url = item.posterUrl,
+      contentDescription = item.title,
+      modifier = Modifier.width(44.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)),
+    )
     Spacer(Modifier.width(12.dp))
     Column(Modifier.weight(1f)) {
       Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
       Text(
-        listOfNotNull(item.providerName, item.type).joinToString(" · "),
+        listOfNotNull(item.providerName, item.type, item.quality).joinToString(" · "),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.primary,
       )
@@ -360,20 +701,35 @@ private fun Cs3ItemRow(item: Cs3Item, onClick: () -> Unit) {
   }
 }
 
-private fun playCs3Link(context: Context, title: String, link: Cs3Link) {
+private fun playCs3Link(
+  context: Context,
+  title: String,
+  providerClass: String,
+  data: String,
+  posterUrl: String?,
+  link: Cs3Link,
+  subtitles: List<Cs3Subtitle>,
+) {
   val uri = Uri.parse(link.url)
   val intent = Intent(Intent.ACTION_VIEW, uri)
   intent.setClass(context, PlayerActivity::class.java)
   intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
   intent.putExtra("internal_launch", true)
   intent.putExtra("launch_source", "cs3")
+  // Stable identity + poster: history / resume / Continue Watching work
+  // through the same player path StreaM uses.
+  intent.putExtra("stream_identity", Cs3Runtime.identity(providerClass, data))
   intent.putExtra("title", title)
+  posterUrl?.let { intent.putExtra("poster_url", it) }
   val headers = buildMap {
     putAll(link.headers)
     link.referer?.let { put("Referer", it) }
   }
   if (headers.isNotEmpty()) {
     intent.putExtra("headers", headers.entries.flatMap { listOf(it.key, it.value) }.toTypedArray())
+  }
+  if (subtitles.isNotEmpty()) {
+    intent.putExtra("subs", subtitles.map { Uri.parse(it.url) }.toTypedArray())
   }
   intent.setDataAndType(uri, "video/*")
   if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

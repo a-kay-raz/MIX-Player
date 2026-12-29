@@ -46,15 +46,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * CS3 spike host (test-cs3 branch only).
+ * CS3 host (test-cs3 branch only).
  *
- * Smallest working slice: add a CloudStream repository (repo.json ->
- * pluginLists -> plugins.json), download a .cs3 package, load it with a
- * PathClassLoader against the vendored CloudStream runtime AAR, then call
- * the provider's search / main page / load / loadLinks and hand the links
- * to the MIX player. Loading semantics follow the proven Avio host
- * (register-before-load, APIHolder diff, rollback on failure); every
- * provider call is wrapped so a broken provider cannot take the app down.
+ * Full slice: repositories (repo.json -> pluginLists -> plugins.json),
+ * install/update/remove/enable-disable of .cs3 packages, provider
+ * configuration settings (Plugin.openSettings), home/search/details/
+ * episodes, links + subtitles handed to the MIX player. Loading semantics
+ * follow the proven Avio host (register-before-load, APIHolder diff,
+ * rollback on failure); every provider call is wrapped so a broken
+ * provider cannot take the app down.
  */
 data class Cs3PluginEntry(
   val internalName: String,
@@ -64,6 +64,17 @@ data class Cs3PluginEntry(
   val description: String?,
   val language: String?,
   val fileHash: String?,
+  val iconUrl: String? = null,
+  val repoUrl: String = "",
+)
+
+data class Cs3Installed(
+  val internalName: String,
+  val name: String,
+  val url: String,
+  val version: Int,
+  val repoUrl: String,
+  val enabled: Boolean,
 )
 
 data class Cs3Item(
@@ -73,6 +84,7 @@ data class Cs3Item(
   val url: String,
   val posterUrl: String?,
   val type: String?,
+  val quality: String? = null,
 )
 
 data class Cs3Episode(
@@ -80,14 +92,23 @@ data class Cs3Episode(
   val data: String,
   val season: Int?,
   val episode: Int?,
+  val posterUrl: String? = null,
+  val description: String? = null,
+  val runTime: Int? = null,
 )
 
 data class Cs3Details(
   val title: String,
   val posterUrl: String?,
+  val backgroundUrl: String?,
   val plot: String?,
   val dataUrl: String,
   val episodes: List<Cs3Episode>,
+  val year: Int? = null,
+  val duration: Int? = null,
+  val tags: List<String> = emptyList(),
+  val actors: List<String> = emptyList(),
+  val recommendations: List<Cs3Item> = emptyList(),
 )
 
 data class Cs3Link(
@@ -96,18 +117,29 @@ data class Cs3Link(
   val quality: Int?,
   val referer: String?,
   val headers: Map<String, String>,
+  val source: String = "",
+  val type: String = "",
+)
+
+data class Cs3Subtitle(val lang: String, val url: String)
+
+data class Cs3LinksResult(
+  val links: List<Cs3Link>,
+  val subtitles: List<Cs3Subtitle>,
 )
 
 object Cs3Runtime {
-  private const val TAG = "Cs3Spike"
+  private const val TAG = "Cs3Host"
   private const val PREFS = "cs3_spike"
   private const val KEY_REPOS = "repos"
   private const val KEY_INSTALLED = "installed"
+  private const val KEY_INSTALLED_JSON = "installed_json"
   private val http = OkHttpClient()
   private var hostReady = false
   private val loadedProviders = linkedMapOf<String, List<MainAPI>>()
+  private val pluginInstances = linkedMapOf<String, BasePlugin>()
 
-  // ---------- repository ----------
+  // ---------- repositories ----------
 
   fun savedRepos(context: Context): List<String> =
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -117,6 +149,13 @@ object Cs3Runtime {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val repos = prefs.getStringSet(KEY_REPOS, emptySet()).orEmpty().toMutableSet()
     repos += normalizeRepoUrl(url)
+    prefs.edit().putStringSet(KEY_REPOS, repos).apply()
+  }
+
+  fun removeRepo(context: Context, url: String) {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val repos = prefs.getStringSet(KEY_REPOS, emptySet()).orEmpty().toMutableSet()
+    repos -= url
     prefs.edit().putStringSet(KEY_REPOS, repos).apply()
   }
 
@@ -154,6 +193,9 @@ object Cs3Runtime {
           description = obj.optString("description").takeIf { it.isNotBlank() },
           language = obj.optString("language").takeIf { it.isNotBlank() },
           fileHash = obj.optString("fileHash").takeIf { it.isNotBlank() },
+          iconUrl = obj.optString("iconUrl").takeIf { it.isNotBlank() }
+            ?.let { resolve(listUrl, it) },
+          repoUrl = repoUrl,
         )
         val old = entries[internal]
         if (old == null || entry.version > old.version) entries[internal] = entry
@@ -162,11 +204,54 @@ object Cs3Runtime {
     entries.values.sortedBy { it.name.lowercase() }
   }
 
-  // ---------- install + load ----------
+  // ---------- installed records ----------
+
+  fun installed(context: Context): List<Cs3Installed> {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val json = prefs.getString(KEY_INSTALLED_JSON, null)
+    if (json != null) {
+      return runCatching {
+        val array = JSONArray(json)
+        (0 until array.length()).mapNotNull { i ->
+          val obj = array.optJSONObject(i) ?: return@mapNotNull null
+          Cs3Installed(
+            internalName = obj.optString("internalName").takeIf { it.isNotBlank() }
+              ?: return@mapNotNull null,
+            name = obj.optString("name").ifBlank { obj.optString("internalName") },
+            url = obj.optString("url"),
+            version = obj.optInt("version", 0),
+            repoUrl = obj.optString("repoUrl"),
+            enabled = obj.optBoolean("enabled", true),
+          )
+        }
+      }.getOrDefault(emptyList())
+    }
+    // Spike migration: plain name set -> records.
+    return prefs.getStringSet(KEY_INSTALLED, emptySet()).orEmpty()
+      .map { Cs3Installed(it, it, "", 0, "", true) }
+  }
+
+  private fun saveInstalled(context: Context, list: List<Cs3Installed>) {
+    val array = JSONArray()
+    list.forEach { item ->
+      array.put(
+        JSONObject()
+          .put("internalName", item.internalName)
+          .put("name", item.name)
+          .put("url", item.url)
+          .put("version", item.version)
+          .put("repoUrl", item.repoUrl)
+          .put("enabled", item.enabled),
+      )
+    }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString(KEY_INSTALLED_JSON, array.toString())
+      .putStringSet(KEY_INSTALLED, list.map { it.internalName }.toSet())
+      .apply()
+  }
 
   fun installedNames(context: Context): Set<String> =
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .getStringSet(KEY_INSTALLED, emptySet()).orEmpty()
+    installed(context).map { it.internalName }.toSet()
 
   private fun pluginFile(context: Context, internalName: String): File =
     File(File(context.filesDir, "cs3").apply { mkdirs() }, "$internalName.cs3")
@@ -182,26 +267,108 @@ object Cs3Runtime {
           "Downloaded package hash mismatch"
         }
       }
-      file.writeBytes(bytes)
+      // Update path: unload the old copy first so providers never double up.
+      unload(context, entry.internalName)
+      val tmp = File(file.parentFile, "${entry.internalName}.tmp")
+      tmp.writeBytes(bytes)
+      if (file.exists()) file.setWritable(true)
+      check(tmp.renameTo(file) || run { file.writeBytes(bytes); tmp.delete(); true }) {
+        "Could not save package"
+      }
       val names = load(context, entry, file)
-      val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      val installed = prefs.getStringSet(KEY_INSTALLED, emptySet()).orEmpty().toMutableSet()
-      installed += entry.internalName
-      prefs.edit().putStringSet(KEY_INSTALLED, installed).apply()
+      val records = installed(context).filter { it.internalName != entry.internalName } +
+        Cs3Installed(entry.internalName, entry.name, entry.url, entry.version, entry.repoUrl, true)
+      saveInstalled(context, records)
       names
     }
 
-  /** Reload every installed package (app restart). Failures are logged, never fatal. */
+  /** Reload every enabled installed package (app restart). Failures logged, never fatal. */
   suspend fun loadInstalled(context: Context) = withContext(Dispatchers.IO) {
-    for (name in installedNames(context)) {
-      if (loadedProviders.containsKey(name)) continue
-      val file = pluginFile(context, name)
+    for (record in installed(context)) {
+      if (!record.enabled || loadedProviders.containsKey(record.internalName)) continue
+      val file = pluginFile(context, record.internalName)
       if (!file.isFile) continue
       runCatching {
-        load(context, Cs3PluginEntry(name, name, "", 0, null, null, null), file)
-      }.onFailure { Log.w(TAG, "reload $name failed: ${it.message}") }
+        load(
+          context,
+          Cs3PluginEntry(record.internalName, record.name, record.url, record.version, null, null, null, null, record.repoUrl),
+          file,
+        )
+      }.onFailure { Log.w(TAG, "reload ${record.internalName} failed: ${it.message}") }
     }
   }
+
+  suspend fun setEnabled(context: Context, internalName: String, enabled: Boolean) =
+    withContext(Dispatchers.IO) {
+      val records = installed(context).map {
+        if (it.internalName == internalName) it.copy(enabled = enabled) else it
+      }
+      saveInstalled(context, records)
+      if (!enabled) {
+        unload(context, internalName)
+      } else if (!loadedProviders.containsKey(internalName)) {
+        val record = records.firstOrNull { it.internalName == internalName } ?: return@withContext
+        val file = pluginFile(context, internalName)
+        if (file.isFile) {
+          load(
+            context,
+            Cs3PluginEntry(record.internalName, record.name, record.url, record.version, null, null, null, null, record.repoUrl),
+            file,
+          )
+        }
+      }
+    }
+
+  fun removePlugin(context: Context, internalName: String) {
+    unload(context, internalName)
+    val file = pluginFile(context, internalName)
+    if (file.exists()) {
+      file.setWritable(true)
+      file.delete()
+    }
+    saveInstalled(context, installed(context).filter { it.internalName != internalName })
+  }
+
+  private fun unload(context: Context, internalName: String) {
+    val file = pluginFile(context, internalName)
+    loadedProviders.remove(internalName)?.forEach { api ->
+      APIHolder.allProviders.remove(api)
+      runCatching { APIHolder.removePluginMapping(api) }
+    }
+    extractorApis.removeAll { it.sourcePlugin == file.absolutePath }
+    pluginInstances.remove(internalName)
+    PluginManager.unregister(file.absolutePath)
+  }
+
+  // ---------- plugin configuration settings ----------
+
+  fun hasSettings(internalName: String): Boolean =
+    (pluginInstances[internalName] as? Plugin)?.openSettings != null
+
+  /**
+   * Opens the plugin's own configuration screen.
+   *
+   * The real Activity is passed on purpose: settings screens build dialogs /
+   * BottomSheetDialogs and ComposeViews that cast the context to
+   * ComponentActivity for lifecycle owners and need the activity window
+   * token + the host Material3 theme (Theme.mpvex). A wrapper context
+   * breaks both. Settings values persist through the host DataStore prefs
+   * file (fixed name, package-independent), so what the settings screen
+   * saves is exactly what the provider reads back. Any plugin-side failure
+   * (including material3 binary mismatch) is caught and reported, never a
+   * crash.
+   */
+  fun openPluginSettings(context: Context, internalName: String): String? {
+    val plugin = pluginInstances[internalName] as? Plugin
+      ?: return "Plugin is not loaded"
+    val opener = plugin.openSettings ?: return "This plugin has no settings"
+    prepareHost(context)
+    return runCatching { opener(context) }
+      .onFailure { Log.w(TAG, "settings $internalName failed", it) }
+      .exceptionOrNull()?.let { "Settings failed: ${it.message ?: it.javaClass.simpleName}" }
+  }
+
+  // ---------- host + load ----------
 
   private fun prepareHost(context: Context) {
     (context as? Activity)?.let(CommonActivity::setActivityInstance)
@@ -262,6 +429,7 @@ object Cs3Runtime {
           }
       }
       loadedProviders[entry.internalName] = live
+      pluginInstances[entry.internalName] = instance
       Log.i(TAG, "loaded ${entry.internalName}: ${live.size} provider(s)")
       return live.map { it.name }
     } catch (error: Throwable) {
@@ -292,6 +460,8 @@ object Cs3Runtime {
 
   fun providerNames(): List<String> = loadedProviders.values.flatten().map { it.name }
 
+  fun isLoaded(internalName: String): Boolean = loadedProviders.containsKey(internalName)
+
   private fun allApis(): List<MainAPI> = loadedProviders.values.flatten()
 
   private fun apiByClass(className: String): MainAPI =
@@ -309,9 +479,7 @@ object Cs3Runtime {
           runCatching {
             withTimeout(30_000) { api.search(query, 1)?.items.orEmpty() }
           }.onSuccess { items ->
-            results += items.map {
-              Cs3Item(api.javaClass.name, api.name, it.name, it.url, it.posterUrl, it.type?.name)
-            }
+            results += items.map { it.toItem(api) }
           }.onFailure { Log.w(TAG, "search ${api.name} failed: ${it.message}") }
         }
       }.awaitAll()
@@ -335,9 +503,7 @@ object Cs3Runtime {
               }
             }.onSuccess { response ->
               response?.items.orEmpty().forEach { section ->
-                val items = section.list.map {
-                  Cs3Item(api.javaClass.name, api.name, it.name, it.url, it.posterUrl, it.type?.name)
-                }
+                val items = section.list.map { it.toItem(api) }
                 if (items.isNotEmpty()) sections += "${api.name} · ${section.name}" to items
               }
             }.onFailure { Log.w(TAG, "mainPage ${api.name} failed: ${it.message}") }
@@ -348,23 +514,44 @@ object Cs3Runtime {
     synchronized(sections) { sections.toList() }
   }
 
+  private fun com.lagradost.cloudstream3.SearchResponse.toItem(api: MainAPI): Cs3Item =
+    Cs3Item(
+      providerClass = api.javaClass.name,
+      providerName = api.name,
+      title = name,
+      url = url,
+      posterUrl = posterUrl,
+      type = type?.name,
+      quality = runCatching { quality?.name }.getOrNull(),
+    )
+
   suspend fun details(item: Cs3Item): Cs3Details = withContext(Dispatchers.IO) {
     val api = apiByClass(item.providerClass)
     val response = withTimeout(60_000) { api.load(item.url) }
       ?: error("Provider returned no details")
-    response.toDetails()
+    response.toDetails(api)
   }
 
-  suspend fun links(providerClass: String, data: String): List<Cs3Link> =
+  suspend fun links(providerClass: String, data: String): Cs3LinksResult =
     withContext(Dispatchers.IO) {
       val api = apiByClass(providerClass)
       val found = Collections.synchronizedList(mutableListOf<ExtractorLink>())
+      val subs = Collections.synchronizedList(mutableListOf<Cs3Subtitle>())
       withTimeoutOrNull(90_000) {
         runCatching {
-          api.loadLinks(data, isCasting = false, subtitleCallback = {}, callback = found::add)
+          api.loadLinks(
+            data,
+            isCasting = false,
+            subtitleCallback = { sub ->
+              if (sub.url.startsWith("http://", true) || sub.url.startsWith("https://", true)) {
+                subs += Cs3Subtitle(sub.lang.ifBlank { "Subtitle" }, sub.url)
+              }
+            },
+            callback = found::add,
+          )
         }.onFailure { Log.w(TAG, "loadLinks ${api.name} threw: ${it.message}") }
       }
-      synchronized(found) { found.toList() }
+      val links = synchronized(found) { found.toList() }
         .distinctBy { it.url }
         .filter { it.url.startsWith("http://", true) || it.url.startsWith("https://", true) }
         .map {
@@ -374,12 +561,18 @@ object Cs3Runtime {
             quality = it.quality.takeIf { q -> q > 0 },
             referer = it.referer.takeIf(String::isNotBlank),
             headers = it.headers,
+            source = it.source,
+            type = runCatching { it.type.name }.getOrDefault(""),
           )
         }
         .sortedByDescending { it.quality ?: 0 }
+      Cs3LinksResult(
+        links = links,
+        subtitles = synchronized(subs) { subs.toList() }.distinctBy { it.url }.take(50),
+      )
     }
 
-  private fun LoadResponse.toDetails(): Cs3Details {
+  private fun LoadResponse.toDetails(api: MainAPI): Cs3Details {
     val dataUrl = when (this) {
       is MovieLoadResponse -> dataUrl
       is LiveStreamLoadResponse -> dataUrl
@@ -387,20 +580,66 @@ object Cs3Runtime {
       else -> url
     }
     val episodes = when (this) {
-      is TvSeriesLoadResponse -> episodes.map {
-        Cs3Episode(it.name ?: "Episode ${it.episode ?: ""}".trim(), it.data, it.season, it.episode)
-      }
-      is AnimeLoadResponse -> episodes.values.flatten().map {
-        Cs3Episode(it.name ?: "Episode ${it.episode ?: ""}".trim(), it.data, it.season, it.episode)
-      }
+      is TvSeriesLoadResponse -> episodes.map { it.toEpisode() }
+      is AnimeLoadResponse -> episodes.values.flatten().map { it.toEpisode() }
       else -> emptyList()
     }
-    return Cs3Details(name, posterUrl, plot, dataUrl, episodes)
+    return Cs3Details(
+      title = name,
+      posterUrl = posterUrl,
+      backgroundUrl = runCatching { backgroundPosterUrl }.getOrNull(),
+      plot = plot,
+      dataUrl = dataUrl,
+      episodes = episodes,
+      year = runCatching { year }.getOrNull(),
+      duration = runCatching { duration }.getOrNull(),
+      tags = runCatching { tags.orEmpty() }.getOrDefault(emptyList()),
+      actors = runCatching { actors.orEmpty().map { it.actor.name } }.getOrDefault(emptyList()),
+      recommendations = runCatching {
+        recommendations.orEmpty().map { it.toItem(api) }
+      }.getOrDefault(emptyList()),
+    )
   }
+
+  private fun com.lagradost.cloudstream3.Episode.toEpisode(): Cs3Episode =
+    Cs3Episode(
+      name = name ?: "Episode ${episode ?: ""}".trim(),
+      data = data,
+      season = season,
+      episode = episode,
+      posterUrl = runCatching { posterUrl }.getOrNull(),
+      description = runCatching { description }.getOrNull(),
+      runTime = runCatching { runTime }.getOrNull(),
+    )
 
   private fun MainAPI.implementsBaseOnly(methodName: String): Boolean = runCatching {
     javaClass.methods.firstOrNull { it.name == methodName }?.declaringClass == MainAPI::class.java
   }.getOrDefault(false)
+
+  /** Stable playback identity so history/resume works like StreaM. */
+  fun identity(providerClass: String, data: String): String {
+    val hash = MessageDigest.getInstance("SHA-256")
+      .digest("$providerClass|$data".toByteArray())
+      .joinToString("") { "%02x".format(it) }.take(24)
+    return "cs3_$hash"
+  }
+
+  private val languageNames = listOf(
+    "Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Bengali",
+    "Marathi", "Punjabi", "Gujarati", "Urdu", "Japanese", "Korean", "Chinese",
+    "Spanish", "French", "German", "Italian", "Russian", "Arabic",
+  )
+
+  fun languageLabel(link: Cs3Link): String? {
+    val text = "${link.name} ${link.source} ${link.url}"
+    if (Regex("(?i)\\b(dual|multi)[ ._-]*audio\\b").containsMatchIn(text)) {
+      val found = languageNames.filter {
+        Regex("(?i)\\b$it\\b").containsMatchIn(text)
+      }
+      return if (found.size >= 2) found.joinToString(" + ") else "Dual Audio"
+    }
+    return languageNames.firstOrNull { Regex("(?i)\\b$it\\b").containsMatchIn(text) }
+  }
 
   // ---------- http helpers ----------
 

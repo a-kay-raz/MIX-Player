@@ -77,3 +77,16 @@
     java.lang.Object writeReplace();
     java.lang.Object readResolve();
 }
+# CS3 (test-cs3): .cs3 plugins link against the host runtime API by exact
+# class/method name (PathClassLoader + reflection). R8 shrink/optimization
+# stays ON for the rest of the app, but the plugin-facing surface must not
+# be stripped or renamed, or provider loading/settings break at runtime.
+# dontobfuscate is already set above; these keeps only stop removal.
+-keep,allowoptimization class com.lagradost.** { public protected *; }
+-keep,allowoptimization class com.fasterxml.jackson.** { public protected *; }
+-keep class org.jsoup.** { public protected *; }
+-keep class com.fleeksoft.ksoup.** { public protected *; }
+-keep class org.mozilla.javascript.** { public protected *; }
+-keep class org.conscrypt.** { public protected *; }
+-dontwarn com.lagradost.**
+-dontwarn org.mozilla.javascript.**
