@@ -90,3 +90,7 @@
 -keep class org.conscrypt.** { public protected *; }
 -dontwarn com.lagradost.**
 -dontwarn org.mozilla.javascript.**
+# jsoup's optional RE2/J regex backend is not bundled; jsoup falls back to
+# java.util.regex when it is absent. Without this R8 fails the release build
+# on the missing com.google.re2j.Matcher reference.
+-dontwarn com.google.re2j.**
