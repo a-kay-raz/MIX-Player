@@ -123,7 +123,7 @@ repository secrets. Local build:
 ## Credits
 
 - [mpvRex/REX-Player](https://github.com/mpvRex/REX-Player) — the base player
-  this fork is built on (Apache-2.0), itself based on mpvEx
+  this fork is built on (Apache-2.0), itself based on mpvEx and mpvKt
 - [mpv](https://mpv.io) / libmpv — playback engine
 - [TDLib](https://core.telegram.org/tdlib) — Telegram client library
 - [Cinemeta](https://v3-cinemeta.strem.io) — official Stremio catalog/meta
