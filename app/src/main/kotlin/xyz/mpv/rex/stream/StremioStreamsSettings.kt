@@ -32,11 +32,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -49,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -209,6 +212,7 @@ internal fun StreamStreams(
   var fetchGeneration by remember(type, id) { mutableStateOf(0) }
   var reloadKey by remember(type, id) { mutableStateOf(0) }
   var starting by remember { mutableStateOf(false) }
+  var pendingExternal by remember { mutableStateOf<StremioStream?>(null) }
 
   val lastUsedLinks by StreamLibraryStore.lastUsedStreams.collectAsState()
   val lastUsed = lastUsedLinks[lastUsedKey(type, id)]
@@ -576,10 +580,31 @@ internal fun StreamStreams(
                         context,
                         "https://www.youtube.com/watch?v=${stream.ytId}",
                       )
-                      stream.externalUrl != null &&
-                        (stream.externalUrl.startsWith("http://", true) ||
-                          stream.externalUrl.startsWith("https://", true)) ->
-                        openExternal(context, stream.externalUrl)
+                      stream.isExternalOnly -> {
+                        if (starting) return@StreamRow
+                        starting = true
+                        scope.launch {
+                          try {
+                            val external = stream.externalUrl!!
+                            // Direct video file hiding in externalUrl
+                            // plays in-app; a web page asks first, so a
+                            // tap never silently starts a browser download.
+                            if (StremioClient.probeDirectVideo(
+                                external, stream.requestHeaders,
+                              )
+                            ) {
+                              playStream(
+                                context, stream.copy(url = external),
+                                type, id, title, addons, preview, episodeLabel,
+                              )
+                            } else {
+                              pendingExternal = stream
+                            }
+                          } finally {
+                            starting = false
+                          }
+                        }
+                      }
                       stream.isTorrent -> Toast.makeText(
                         context,
                         "Torrent streams are not supported",
@@ -603,6 +628,28 @@ internal fun StreamStreams(
   // Play tap: MD3 rotating indicator over the streams UI while the
   // stream resolves (subtitle fetch) and the player opens.
   StreamStartingOverlay(visible = starting)
+  pendingExternal?.let { stream ->
+    AlertDialog(
+      onDismissRequest = { pendingExternal = null },
+      title = { Text("Open in browser?") },
+      text = {
+        Text(
+          "This link cannot play in the app. The addon gave a web " +
+            "page instead of a direct stream, so opening it goes to " +
+            "your browser and may start a download there.",
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          pendingExternal = null
+          stream.externalUrl?.let { openExternal(context, it) }
+        }) { Text("Open browser") }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingExternal = null }) { Text("Cancel") }
+      },
+    )
+  }
 }
 
 private fun qualityLabel(quality: Int): String = when (quality) {
@@ -657,10 +704,10 @@ private fun StreamRow(
           episodeBadge?.let { add(it) }
           add(stream.addonName)
           stream.videoSizeBytes?.let { if (it > 0) add(formatBytes(it)) }
-          language?.let { add(it) }
           if (stream.isTorrent) add("Torrent - not supported")
-          if (stream.ytId != null) add("YouTube - opens externally")
-          if (stream.externalUrl != null && stream.url == null) add("Opens externally")
+          if (stream.ytId != null) add("YouTube - browser")
+          if (stream.isExternalOnly) add("Browser - not direct play")
+          language?.let { add(it) }
         }
         Text(
           text = badges.joinToString("  •  "),
@@ -674,11 +721,16 @@ private fun StreamRow(
           overflow = TextOverflow.Ellipsis,
         )
       }
-      if (stream.isPlayable) {
-        Icon(
+      when {
+        stream.isPlayable -> Icon(
           Icons.Filled.PlayArrow,
-          contentDescription = "Play",
+          contentDescription = "Play in app",
           tint = MaterialTheme.colorScheme.primary,
+        )
+        stream.isExternalOnly || stream.ytId != null -> Icon(
+          Icons.Filled.OpenInNew,
+          contentDescription = "Opens in browser",
+          tint = MaterialTheme.colorScheme.error,
         )
       }
     }

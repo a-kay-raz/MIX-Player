@@ -185,6 +185,9 @@ data class StremioStream(
       return trimmed.startsWith("http://", true) ||
         trimmed.startsWith("https://", true)
     }
+  /** Addon gave no direct url, only a page/link to open outside. */
+  val isExternalOnly: Boolean
+    get() = !isPlayable && externalUrl != null
   val displayName: String
     get() = name?.takeIf { it.isNotBlank() } ?: addonName
   val displayTitle: String?
@@ -1046,6 +1049,57 @@ object StremioClient {
       )
     }.distinctBy { streamDedupeKey(it) }
   }
+
+  /**
+   * Some addons put a direct video file in externalUrl instead of url.
+   * Probe it (HEAD, redirects followed): a video content type, or a
+   * download disposition / final path naming a video file, means mpv
+   * can stream it in-app. An HTML page stays truly external.
+   */
+  suspend fun probeDirectVideo(url: String, headers: Map<String, String>): Boolean =
+    withContext(Dispatchers.IO) {
+      fun request(head: Boolean): Request {
+        val builder = Request.Builder().url(url)
+        headers.entries.take(20).forEach { (k, v) ->
+          val key = k.trim()
+          if (key.isNotEmpty() && key.none { it.isWhitespace() || it == ':' }) {
+            builder.header(key, v.trim().replace("\r", "").replace("\n", ""))
+          }
+        }
+        if (head) builder.head() else builder.header("Range", "bytes=0-0")
+        return builder.build()
+      }
+      fun isVideo(contentType: String?, disposition: String?, finalUrl: String): Boolean {
+        val type = contentType?.lowercase().orEmpty()
+        if (type.startsWith("video/") || type.contains("mpegurl")) return true
+        if (type.startsWith("text/html")) return false
+        val name = (disposition ?: finalUrl).lowercase()
+        return listOf(".mkv", ".mp4", ".webm", ".avi", ".mov", ".m4v", ".ts", ".m3u8")
+          .any { name.contains(it) }
+      }
+      try {
+        http.newCall(request(head = true)).execute().use { response ->
+          if (response.code == 405 || response.code == 501) {
+            http.newCall(request(head = false)).execute().use { ranged ->
+              ranged.isSuccessful && isVideo(
+                ranged.header("Content-Type"),
+                ranged.header("Content-Disposition"),
+                ranged.request.url.toString(),
+              )
+            }
+          } else {
+            response.isSuccessful && isVideo(
+              response.header("Content-Type"),
+              response.header("Content-Disposition"),
+              response.request.url.toString(),
+            )
+          }
+        }
+      } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        false
+      }
+    }
 
   suspend fun fetchSubtitles(
     addon: StremioAddon,
