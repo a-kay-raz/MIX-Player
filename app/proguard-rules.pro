@@ -102,32 +102,78 @@
 # reflection-heavy and small. lagradost stays { *; } whole above.
 -keep class kotlin.** { public protected *; }
 -keep interface kotlin.** { public protected *; }
--keep class kotlinx.** { public protected *; }
--keep interface kotlinx.** { public protected *; }
+# Narrowed again 2026-12-29 (size step, KING order): kotlinx/androidx keep
+# only the subpackages a plugin can plausibly link. Runtime AAR bytecode
+# scan: kotlinx serialization/coroutines/datetime/atomicfu only, androidx
+# annotation only. Sample .cs3 plugin dex scan: kotlin, coroutines,
+# serialization, jackson, okhttp - no androidx at all. Plugin settings UI
+# is the androidx surface (compose/material3, activity/fragment/lifecycle,
+# appcompat, preference, material views), so those stay public/protected.
+# Everything else androidx (media3, room, navigation, datastore, work,
+# paging, camera, ...) is app-internal: R8 may strip its unused classes,
+# used ones stay reachable from app code. Same for other kotlinx.
+-keep class kotlinx.coroutines.** { public protected *; }
+-keep interface kotlinx.coroutines.** { public protected *; }
+-keep class kotlinx.serialization.** { public protected *; }
+-keep interface kotlinx.serialization.** { public protected *; }
+-keep class kotlinx.datetime.** { public protected *; }
+-keep interface kotlinx.datetime.** { public protected *; }
+-keep class kotlinx.atomicfu.** { public protected *; }
+-keep class kotlinx.io.** { public protected *; }
+-keep interface kotlinx.io.** { public protected *; }
 -keep class okhttp3.** { public protected *; }
 -keep interface okhttp3.** { public protected *; }
 -keep class okio.** { public protected *; }
 -keep interface okio.** { public protected *; }
--keep class androidx.** { public protected *; }
--keep interface androidx.** { public protected *; }
+-keep class androidx.compose.** { public protected *; }
+-keep interface androidx.compose.** { public protected *; }
+-keep class androidx.activity.** { public protected *; }
+-keep interface androidx.activity.** { public protected *; }
+-keep class androidx.fragment.** { public protected *; }
+-keep interface androidx.fragment.** { public protected *; }
+-keep class androidx.lifecycle.** { public protected *; }
+-keep interface androidx.lifecycle.** { public protected *; }
+-keep class androidx.core.** { public protected *; }
+-keep interface androidx.core.** { public protected *; }
+-keep class androidx.appcompat.** { public protected *; }
+-keep interface androidx.appcompat.** { public protected *; }
+-keep class androidx.preference.** { public protected *; }
+-keep interface androidx.preference.** { public protected *; }
+-keep class androidx.annotation.** { public protected *; }
+-keep interface androidx.annotation.** { public protected *; }
+-keep class androidx.savedstate.** { public protected *; }
+-keep interface androidx.savedstate.** { public protected *; }
+-keep class androidx.recyclerview.** { public protected *; }
+-keep interface androidx.recyclerview.** { public protected *; }
+-keep class androidx.viewpager2.** { public protected *; }
+-keep class androidx.transition.** { public protected *; }
+-keep class androidx.customview.** { public protected *; }
+-keep class androidx.drawerlayout.** { public protected *; }
+-keep class androidx.coordinatorlayout.** { public protected *; }
+-keep class androidx.constraintlayout.** { public protected *; }
+-keep class androidx.webkit.** { public protected *; }
 -keep class com.google.android.material.** { public protected *; }
 -keep interface com.google.android.material.** { public protected *; }
 -keep class org.jetbrains.annotations.** { public protected *; }
--keep class com.fasterxml.jackson.** { *; }
--keep class org.jsoup.** { *; }
--keep class com.fleeksoft.** { *; }
+# Small plugin-facing libraries narrowed { *; } -> public/protected in
+# the same step: private members are unreachable from plugin dex, and
+# private members used internally stay reachable from the kept public
+# roots. Rhino and Conscrypt stay { *; } whole (reflection/JNI).
+-keep class com.fasterxml.jackson.** { public protected *; }
+-keep class org.jsoup.** { public protected *; }
+-keep class com.fleeksoft.** { public protected *; }
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.conscrypt.** { *; }
--keep class dev.whyoleg.** { *; }
--keep interface dev.whyoleg.** { *; }
--keep class com.uwetrottmann.** { *; }
--keep class io.ktor.** { *; }
--keep interface io.ktor.** { *; }
--keep class org.schabi.newpipe.** { *; }
--keep class com.google.gson.** { *; }
--keep class retrofit2.** { *; }
--keep interface retrofit2.** { *; }
--keep class me.xdrop.** { *; }
+-keep class dev.whyoleg.** { public protected *; }
+-keep interface dev.whyoleg.** { public protected *; }
+-keep class com.uwetrottmann.** { public protected *; }
+-keep class io.ktor.** { public protected *; }
+-keep interface io.ktor.** { public protected *; }
+-keep class org.schabi.newpipe.** { public protected *; }
+-keep class com.google.gson.** { public protected *; }
+-keep class retrofit2.** { public protected *; }
+-keep interface retrofit2.** { public protected *; }
+-keep class me.xdrop.** { public protected *; }
 -dontwarn io.ktor.**
 -dontwarn org.schabi.newpipe.**
 -dontwarn dev.whyoleg.cryptography.**
