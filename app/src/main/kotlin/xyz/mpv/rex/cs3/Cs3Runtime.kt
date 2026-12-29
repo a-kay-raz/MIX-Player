@@ -134,6 +134,7 @@ object Cs3Runtime {
   private const val KEY_REPOS = "repos"
   private const val KEY_INSTALLED = "installed"
   private const val KEY_INSTALLED_JSON = "installed_json"
+  private const val KEY_AVAILABLE_JSON = "available_json"
   private val http = OkHttpClient()
   private var hostReady = false
   private val loadedProviders = linkedMapOf<String, List<MainAPI>>()
@@ -202,6 +203,54 @@ object Cs3Runtime {
       }
     }
     entries.values.sortedBy { it.name.lowercase() }
+  }
+
+  // ---------- available plugins cache ----------
+
+  // The fetched available list is persisted so it does not vanish on
+  // tab switch / app restart; refresh replaces it per repository.
+  fun cachedPlugins(context: Context): List<Cs3PluginEntry> {
+    val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getString(KEY_AVAILABLE_JSON, null) ?: return emptyList()
+    return runCatching {
+      val array = JSONArray(json)
+      (0 until array.length()).mapNotNull { i ->
+        val obj = array.optJSONObject(i) ?: return@mapNotNull null
+        Cs3PluginEntry(
+          internalName = obj.optString("internalName").takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null,
+          name = obj.optString("name").ifBlank { obj.optString("internalName") },
+          url = obj.optString("url"),
+          version = obj.optInt("version", 0),
+          description = obj.optString("description").takeIf { it.isNotBlank() },
+          language = obj.optString("language").takeIf { it.isNotBlank() },
+          fileHash = obj.optString("fileHash").takeIf { it.isNotBlank() },
+          iconUrl = obj.optString("iconUrl").takeIf { it.isNotBlank() },
+          repoUrl = obj.optString("repoUrl"),
+        )
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  fun saveCachedPlugins(context: Context, list: List<Cs3PluginEntry>) {
+    val array = JSONArray()
+    list.forEach { item ->
+      array.put(
+        JSONObject()
+          .put("internalName", item.internalName)
+          .put("name", item.name)
+          .put("url", item.url)
+          .put("version", item.version)
+          .put("description", item.description ?: "")
+          .put("language", item.language ?: "")
+          .put("fileHash", item.fileHash ?: "")
+          .put("iconUrl", item.iconUrl ?: "")
+          .put("repoUrl", item.repoUrl),
+      )
+    }
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString(KEY_AVAILABLE_JSON, array.toString())
+      .apply()
   }
 
   // ---------- installed records ----------

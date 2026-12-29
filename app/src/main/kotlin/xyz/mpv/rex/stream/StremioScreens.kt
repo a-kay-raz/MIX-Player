@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -216,7 +217,7 @@ internal fun StreamSectionHeader(title: String, modifier: Modifier = Modifier) {
     fontWeight = FontWeight.Bold,
     modifier = modifier
       .fillMaxWidth()
-      .padding(horizontal = 8.dp, vertical = 12.dp),
+      .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
   )
 }
 
@@ -323,24 +324,49 @@ internal fun MetaCard(
           .aspectRatio(2f / 3f)
           .clip(RoundedCornerShape(14.dp)),
       )
-      val metaLine = listOfNotNull(
-        preview.releaseInfo,
-        preview.imdbRating?.let { "★ $it" },
-      ).joinToString("  •  ")
-      if (metaLine.isNotBlank()) {
-        Text(
-          text = metaLine,
-          style = MaterialTheme.typography.labelSmall,
-          color = Color.White,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
+      // Year and rating as separate pills on the poster: rating gets
+      // a gold star, both sit on a dark glass pill with a hairline
+      // border so they stay readable on bright posters too.
+      val year = preview.releaseInfo?.takeIf { it.isNotBlank() }
+      val rating = preview.imdbRating?.takeIf { it.isNotBlank() }
+      if (year != null || rating != null) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
           modifier = Modifier
             .align(Alignment.TopStart)
-            .padding(start = 6.dp, top = 6.dp, end = 34.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.Black.copy(alpha = 0.65f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+            .padding(start = 6.dp, top = 6.dp, end = 34.dp),
+        ) {
+          if (rating != null) {
+            Text(
+              text = "★ $rating",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = Color(0xFFFFC94D),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+          if (year != null) {
+            Text(
+              text = year,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Medium,
+              color = Color.White,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
       }
       if (StreamLibraryStore.watchedKey(preview.type, preview.id) in watched) {
         Box(
@@ -886,7 +912,7 @@ private fun StreamHome(
               )
             }
           }
-          Spacer(modifier = Modifier.height(8.dp))
+          Spacer(modifier = Modifier.height(2.dp))
         }
       }
     }
@@ -907,7 +933,7 @@ private fun StreamHome(
               )
             }
           }
-          Spacer(modifier = Modifier.height(8.dp))
+          Spacer(modifier = Modifier.height(2.dp))
         }
       }
     }
@@ -945,7 +971,7 @@ private fun StreamHome(
             )
           }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(2.dp))
       }
     }
   }

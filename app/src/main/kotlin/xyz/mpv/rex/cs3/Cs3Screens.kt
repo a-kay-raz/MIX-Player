@@ -131,7 +131,7 @@ fun Cs3TabContent() {
   var error by remember { mutableStateOf<String?>(null) }
   var repoUrl by remember { mutableStateOf("") }
   var repos by remember { mutableStateOf(Cs3Runtime.savedRepos(context)) }
-  var plugins by remember { mutableStateOf<List<Cs3PluginEntry>>(emptyList()) }
+  var plugins by remember { mutableStateOf(Cs3Runtime.cachedPlugins(context)) }
   var installed by remember { mutableStateOf(Cs3Runtime.installed(context)) }
   var providers by remember { mutableStateOf<List<String>>(emptyList()) }
   var providerEntries by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
@@ -142,7 +142,7 @@ fun Cs3TabContent() {
   var linksResult by remember { mutableStateOf(Cs3LinksResult(emptyList(), emptyList())) }
   var reposExpanded by remember { mutableStateOf(true) }
   var installedExpanded by remember { mutableStateOf(true) }
-  var availableExpanded by remember { mutableStateOf(false) }
+  var availableExpanded by remember { mutableStateOf(plugins.isNotEmpty()) }
 
   fun refreshState() {
     repos = Cs3Runtime.savedRepos(context)
@@ -152,6 +152,18 @@ fun Cs3TabContent() {
     if (selectedProvider == null || providerEntries.none { it.first == selectedProvider }) {
       selectedProvider = providerEntries.firstOrNull()?.first
     }
+  }
+
+  // Available plugins are cached on disk and merged per repository:
+  // refreshing one repo replaces only its own entries, the rest stay,
+  // and the list survives tab switches / app restarts instead of
+  // vanishing after a while.
+  fun mergeFetched(fetched: List<Cs3PluginEntry>, repo: String) {
+    val normalized = Cs3Runtime.normalizeRepoUrl(repo)
+    plugins = (plugins.filter { it.repoUrl != normalized } + fetched)
+      .sortedBy { it.name.lowercase() }
+    Cs3Runtime.saveCachedPlugins(context, plugins)
+    availableExpanded = true
   }
 
   fun run(label: String, showError: Boolean = true, block: suspend () -> Unit) {
@@ -221,10 +233,14 @@ fun Cs3TabContent() {
         },
         onCancelSelection = { },
         onSortClick = null,
-        // Search lives in the home content row below the CloudStream
-        // title, so it scrolls up/down with the title instead of
-        // staying fixed in the top bar.
-        onSearchClick = null,
+        // Search sits in the CloudStream header row, right before the
+        // settings gear, so both move up/down together as the header
+        // collapses/expands on scroll.
+        onSearchClick = if (page is Cs3Page.Home) {
+          { push(Cs3Page.Search) }
+        } else {
+          null
+        },
         onSettingsClick = null,
         onDeleteClick = null,
         onRenameClick = null,
@@ -290,17 +306,6 @@ fun Cs3TabContent() {
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
-        item {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            IconButton(onClick = { push(Cs3Page.Search) }) {
-              Icon(Icons.Filled.Search, contentDescription = "Search")
-            }
-          }
-        }
         if (providerEntries.size > 1) {
           item {
             LazyRow(
@@ -353,7 +358,7 @@ fun Cs3TabContent() {
                   Cs3PosterCard(item) { openDetails(item) }
                 }
               }
-              Spacer(modifier = Modifier.height(8.dp))
+              Spacer(modifier = Modifier.height(2.dp))
             }
           }
         }
@@ -446,10 +451,11 @@ fun Cs3TabContent() {
               modifier = Modifier.fillMaxWidth().height(52.dp),
               shape = MaterialTheme.shapes.large,
               onClick = {
+                val adding = repoUrl
                 run("Fetching repository") {
-                  plugins = Cs3Runtime.fetchPlugins(repoUrl)
-                  Cs3Runtime.saveRepo(context, repoUrl)
-                  availableExpanded = true
+                  mergeFetched(Cs3Runtime.fetchPlugins(adding), adding)
+                  Cs3Runtime.saveRepo(context, adding)
+                  repoUrl = ""
                 }
               },
             ) {
@@ -478,15 +484,17 @@ fun Cs3TabContent() {
               IconButton(
                 enabled = busy == null,
                 onClick = {
-                  repoUrl = saved
+                  // Refresh updates in place only -- the saved link is
+                  // never pasted into the add-repository box.
                   run("Fetching repository") {
-                    plugins = Cs3Runtime.fetchPlugins(saved)
-                    availableExpanded = true
+                    mergeFetched(Cs3Runtime.fetchPlugins(saved), saved)
                   }
                 },
               ) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh repository") }
               IconButton(onClick = {
                 Cs3Runtime.removeRepo(context, saved)
+                plugins = plugins.filter { it.repoUrl != saved }
+                Cs3Runtime.saveCachedPlugins(context, plugins)
                 refreshState()
               }) { Icon(Icons.Filled.Delete, contentDescription = "Remove repository") }
             }
@@ -831,7 +839,7 @@ fun Cs3TabContent() {
                     Cs3PosterCard(item) { openDetails(item) }
                   }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(2.dp))
               }
             }
           }
@@ -845,7 +853,7 @@ fun Cs3TabContent() {
       ) {
         item {
           Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-          Text(current.title, style = MaterialTheme.typography.titleLarge)
+          Text(current.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
           if (linksResult.subtitles.isNotEmpty()) {
             Text(
               "Subtitles: " + linksResult.subtitles.joinToString(", ") { it.lang },
@@ -904,7 +912,7 @@ fun Cs3TabContent() {
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Column(Modifier.weight(1f)) {
-              Text(link.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(link.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
               // Badges: quality, size, language, link source.
               val badges = listOfNotNull(
                 link.quality?.let { "${it}p" },
@@ -998,29 +1006,11 @@ private fun Cs3SettingsGroup(
 @Composable
 private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
   Column(Modifier.width(110.dp).clickable(onClick = onClick)) {
-    Box {
-      PosterImage(
-        url = item.posterUrl,
-        contentDescription = item.title,
-        modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)),
-      )
-      val metaLine = listOfNotNull(item.providerName, item.quality).joinToString(" · ")
-      if (metaLine.isNotBlank()) {
-        Text(
-          text = metaLine,
-          style = MaterialTheme.typography.labelSmall,
-          color = Color.White,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(start = 6.dp, top = 6.dp, end = 6.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.Black.copy(alpha = 0.65f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-      }
-    }
+    PosterImage(
+      url = item.posterUrl,
+      contentDescription = item.title,
+      modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)),
+    )
     Spacer(Modifier.height(6.dp))
     Text(
       item.title,
