@@ -27,8 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -40,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,13 +65,14 @@ import xyz.mpv.rex.stream.PosterImage
 import xyz.mpv.rex.ui.player.PlayerActivity
 
 /**
- * CS3 tab (test-cs3 branch only): home/search with real posters, manage
- * repositories + plugins (install/update/remove/enable/settings),
+ * CS3 tab (test-cs3 branch only): home/search with real posters,
  * details/episodes, links with quality/language + subtitles -> MIX player.
+ * Repository/plugin management lives in its own CS3 Settings section
+ * (gear icon), grouped like StreaM Settings.
  */
 private sealed interface Cs3Page {
   data object Home : Cs3Page
-  data object Manage : Cs3Page
+  data object Settings : Cs3Page
   data class Details(val item: Cs3Item, val details: Cs3Details) : Cs3Page
   data class Links(
     val title: String,
@@ -93,6 +98,9 @@ fun Cs3TabContent() {
   var sections by remember { mutableStateOf<List<Pair<String, List<Cs3Item>>>>(emptyList()) }
   var results by remember { mutableStateOf<List<Cs3Item>>(emptyList()) }
   var linksResult by remember { mutableStateOf(Cs3LinksResult(emptyList(), emptyList())) }
+  var reposExpanded by remember { mutableStateOf(true) }
+  var installedExpanded by remember { mutableStateOf(true) }
+  var availableExpanded by remember { mutableStateOf(false) }
 
   fun refreshState() {
     repos = Cs3Runtime.savedRepos(context)
@@ -138,7 +146,7 @@ fun Cs3TabContent() {
       }
       Text(
         when (page) {
-          is Cs3Page.Manage -> "CS3 Plugins"
+          is Cs3Page.Settings -> "CS3 Settings"
           else -> "CS3"
         },
         style = MaterialTheme.typography.headlineSmall,
@@ -146,9 +154,9 @@ fun Cs3TabContent() {
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.weight(1f),
       )
-      if (page is Cs3Page.Home) {
-        IconButton(onClick = { page = Cs3Page.Manage }) {
-          Icon(Icons.Filled.Settings, contentDescription = "Manage plugins")
+      if (page !is Cs3Page.Settings) {
+        IconButton(onClick = { page = Cs3Page.Settings }) {
+          Icon(Icons.Filled.Settings, contentDescription = "CS3 Settings")
         }
       }
     }
@@ -185,18 +193,11 @@ fun Cs3TabContent() {
           if (providers.isEmpty()) {
             Spacer(Modifier.height(12.dp))
             Text(
-              "No provider loaded yet. Open plugin management to add a repository and install a provider.",
+              "No provider loaded yet. Open CS3 Settings to add a repository and install a provider.",
               style = MaterialTheme.typography.bodyMedium,
             )
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { page = Cs3Page.Manage }) { Text("Manage plugins") }
-          } else {
-            Text(
-              "Loaded: ${providers.joinToString()}",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(top = 6.dp),
-            )
+            Button(onClick = { page = Cs3Page.Settings }) { Text("Open CS3 Settings") }
           }
         }
         if (results.isNotEmpty()) {
@@ -235,188 +236,242 @@ fun Cs3TabContent() {
         item { Spacer(Modifier.height(96.dp)) }
       }
 
-      is Cs3Page.Manage -> LazyColumn(
+      is Cs3Page.Settings -> LazyColumn(
         Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
-        item {
-          OutlinedTextField(
-            value = repoUrl,
-            onValueChange = { repoUrl = it },
-            label = { Text("Repository URL (repo.json)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Spacer(Modifier.height(6.dp))
-          Button(
-            enabled = busy == null && repoUrl.isNotBlank(),
-            onClick = {
-              run("Fetching repository") {
-                plugins = Cs3Runtime.fetchPlugins(repoUrl)
-                Cs3Runtime.saveRepo(context, repoUrl)
-              }
+        // Grouped expandable options, same pattern as StreaM Settings
+        // (Catalogs / Subtitles): one row per group with a summary,
+        // tap to expand the controls inside.
+        item(key = "repos-option") {
+          Cs3SettingsGroup(
+            title = "Repositories",
+            summary = when {
+              repos.isEmpty() -> "No repository added yet"
+              repos.size == 1 -> "1 repository"
+              else -> "${repos.size} repositories"
             },
-          ) { Text("Add repository") }
+            expanded = reposExpanded,
+            onToggle = { reposExpanded = !reposExpanded },
+          )
         }
-        items(repos, key = { "repo$it" }) { saved ->
-          Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-              .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-              .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              saved,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.primary,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-            IconButton(
-              enabled = busy == null,
-              onClick = {
-                repoUrl = saved
-                run("Fetching repository") { plugins = Cs3Runtime.fetchPlugins(saved) }
-              },
-            ) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh repository") }
-            IconButton(onClick = {
-              Cs3Runtime.removeRepo(context, saved)
-              refreshState()
-            }) { Icon(Icons.Filled.Delete, contentDescription = "Remove repository") }
-          }
-        }
-        if (installed.isNotEmpty()) {
+        if (reposExpanded) {
           item {
-            Text(
-              "Installed",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(top = 10.dp),
+            OutlinedTextField(
+              value = repoUrl,
+              onValueChange = { repoUrl = it },
+              label = { Text("Repository URL (repo.json)") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
             )
-          }
-          items(installed, key = { "inst" + it.internalName }) { record ->
-            val available = plugins.firstOrNull { it.internalName == record.internalName }
-            val updateAvailable = available != null && available.version > record.version
-            Column(
-              Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(12.dp),
+            Spacer(Modifier.height(6.dp))
+            Button(
+              enabled = busy == null && repoUrl.isNotBlank(),
+              modifier = Modifier.fillMaxWidth().height(52.dp),
+              shape = MaterialTheme.shapes.large,
+              onClick = {
+                run("Fetching repository") {
+                  plugins = Cs3Runtime.fetchPlugins(repoUrl)
+                  Cs3Runtime.saveRepo(context, repoUrl)
+                  availableExpanded = true
+                }
+              },
             ) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                  Text(record.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  Text(
-                    listOfNotNull(
-                      "v${record.version}",
-                      if (Cs3Runtime.isLoaded(record.internalName)) "loaded" else "not loaded",
-                      if (updateAvailable) "update v${available.version} available" else null,
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
-                Switch(
-                  checked = record.enabled,
-                  enabled = busy == null,
-                  onCheckedChange = { enabled ->
-                    run(if (enabled) "Enabling ${record.name}" else "Disabling ${record.name}") {
-                      Cs3Runtime.setEnabled(context, record.internalName, enabled)
-                      if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage()
-                    }
-                  },
-                )
-              }
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (Cs3Runtime.hasSettings(record.internalName)) {
-                  OutlinedButton(
-                    enabled = busy == null,
-                    onClick = {
-                      // Real Activity context: plugin settings build dialogs /
-                      // ComposeViews that need the activity + host Material3 theme.
-                      val failure = Cs3Runtime.openPluginSettings(context, record.internalName)
-                      if (failure != null) {
-                        Toast.makeText(context, failure, Toast.LENGTH_LONG).show()
-                      }
-                    },
-                  ) {
-                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Settings")
-                  }
-                }
-                if (updateAvailable && available != null) {
-                  Button(
-                    enabled = busy == null,
-                    onClick = {
-                      run("Updating ${available.name}") {
-                        Cs3Runtime.installAndLoad(context, available)
-                        sections = Cs3Runtime.mainPage()
-                      }
-                    },
-                  ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Update")
-                  }
-                }
-                OutlinedButton(
-                  enabled = busy == null,
-                  onClick = {
-                    Cs3Runtime.removePlugin(context, record.internalName)
-                    refreshState()
-                    run("Refreshing home") { sections = Cs3Runtime.mainPage() }
-                  },
-                ) { Text("Remove") }
-              }
+              Icon(Icons.Filled.Add, contentDescription = null)
+              Spacer(Modifier.width(8.dp))
+              Text("Add repository")
             }
           }
-        }
-        if (plugins.isNotEmpty()) {
-          item {
-            Text(
-              "Available",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(top = 10.dp),
-            )
-          }
-          items(plugins, key = { "avail" + it.internalName }) { entry ->
-            val record = installed.firstOrNull { it.internalName == entry.internalName }
+          items(repos, key = { "repo$it" }) { saved ->
             Row(
               Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              PosterImage(
-                url = entry.iconUrl,
-                contentDescription = entry.name,
-                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+              Text(
+                saved,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
               )
-              Spacer(Modifier.width(10.dp))
-              Column(Modifier.weight(1f)) {
-                Text(entry.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                  listOfNotNull(entry.language, "v${entry.version}", entry.description)
-                    .joinToString(" · "),
-                  style = MaterialTheme.typography.bodySmall,
-                  maxLines = 2,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-              Button(
-                enabled = busy == null && record == null,
+              IconButton(
+                enabled = busy == null,
                 onClick = {
-                  run("Installing ${entry.name}") {
-                    val names = Cs3Runtime.installAndLoad(context, entry)
-                    if (names.isEmpty()) error = "Installed, but no provider registered"
-                    sections = Cs3Runtime.mainPage()
+                  repoUrl = saved
+                  run("Fetching repository") {
+                    plugins = Cs3Runtime.fetchPlugins(saved)
+                    availableExpanded = true
                   }
                 },
-              ) { Text(if (record != null) "Installed" else "Install") }
+              ) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh repository") }
+              IconButton(onClick = {
+                Cs3Runtime.removeRepo(context, saved)
+                refreshState()
+              }) { Icon(Icons.Filled.Delete, contentDescription = "Remove repository") }
             }
           }
+        }
+        item(key = "installed-option") {
+          Cs3SettingsGroup(
+            title = "Installed plugins",
+            summary = when {
+              installed.isEmpty() -> "No plugin installed yet"
+              else -> "${installed.size} installed \u2022 " +
+                "${installed.count { it.enabled }} enabled"
+            },
+            expanded = installedExpanded,
+            onToggle = { installedExpanded = !installedExpanded },
+          )
+        }
+        if (installedExpanded) {
+          if (installed.isEmpty()) {
+            item(key = "installed-empty") {
+              Text(
+                "No plugin installed yet. Add a repository above, then install from Available plugins.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+              )
+            }
+          }
+            items(installed, key = { "inst" + it.internalName }) { record ->
+              val available = plugins.firstOrNull { it.internalName == record.internalName }
+              val updateAvailable = available != null && available.version > record.version
+              Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                  .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                  .padding(12.dp),
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Column(Modifier.weight(1f)) {
+                    Text(record.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                      listOfNotNull(
+                        "v${record.version}",
+                        if (Cs3Runtime.isLoaded(record.internalName)) "loaded" else "not loaded",
+                        if (updateAvailable) "update v${available.version} available" else null,
+                      ).joinToString(" · "),
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                  Switch(
+                    checked = record.enabled,
+                    enabled = busy == null,
+                    onCheckedChange = { enabled ->
+                      run(if (enabled) "Enabling ${record.name}" else "Disabling ${record.name}") {
+                        Cs3Runtime.setEnabled(context, record.internalName, enabled)
+                        if (providers.isNotEmpty()) sections = Cs3Runtime.mainPage()
+                      }
+                    },
+                  )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  if (Cs3Runtime.hasSettings(record.internalName)) {
+                    OutlinedButton(
+                      enabled = busy == null,
+                      onClick = {
+                        // Real Activity context: plugin settings build dialogs /
+                        // ComposeViews that need the activity + host Material3 theme.
+                        val failure = Cs3Runtime.openPluginSettings(context, record.internalName)
+                        if (failure != null) {
+                          Toast.makeText(context, failure, Toast.LENGTH_LONG).show()
+                        }
+                      },
+                    ) {
+                      Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Settings")
+                    }
+                  }
+                  if (updateAvailable && available != null) {
+                    Button(
+                      enabled = busy == null,
+                      onClick = {
+                        run("Updating ${available.name}") {
+                          Cs3Runtime.installAndLoad(context, available)
+                          sections = Cs3Runtime.mainPage()
+                        }
+                      },
+                    ) {
+                      Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Update")
+                    }
+                  }
+                  OutlinedButton(
+                    enabled = busy == null,
+                    onClick = {
+                      Cs3Runtime.removePlugin(context, record.internalName)
+                      refreshState()
+                      run("Refreshing home") { sections = Cs3Runtime.mainPage() }
+                    },
+                  ) { Text("Remove") }
+                }
+              }
+            }
+        }
+        item(key = "available-option") {
+          Cs3SettingsGroup(
+            title = "Available plugins",
+            summary = when {
+              plugins.isEmpty() -> "Add or refresh a repository to see plugins"
+              else -> "${plugins.size} plugins available"
+            },
+            expanded = availableExpanded,
+            onToggle = { availableExpanded = !availableExpanded },
+          )
+        }
+        if (availableExpanded) {
+          if (plugins.isEmpty()) {
+            item(key = "available-empty") {
+              Text(
+                "No plugins fetched yet. Add a repository above or refresh a saved one.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+              )
+            }
+          }
+            items(plugins, key = { "avail" + it.internalName }) { entry ->
+              val record = installed.firstOrNull { it.internalName == entry.internalName }
+              Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                  .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                  .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                PosterImage(
+                  url = entry.iconUrl,
+                  contentDescription = entry.name,
+                  modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                  Text(entry.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(
+                    listOfNotNull(entry.language, "v${entry.version}", entry.description)
+                      .joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Button(
+                  enabled = busy == null && record == null,
+                  onClick = {
+                    run("Installing ${entry.name}") {
+                      val names = Cs3Runtime.installAndLoad(context, entry)
+                      if (names.isEmpty()) error = "Installed, but no provider registered"
+                      sections = Cs3Runtime.mainPage()
+                    }
+                  },
+                ) { Text(if (record != null) "Installed" else "Install") }
+              }
+            }
         }
         item { Spacer(Modifier.height(96.dp)) }
       }
@@ -645,6 +700,46 @@ fun Cs3TabContent() {
         }
         item { Spacer(Modifier.height(96.dp)) }
       }
+    }
+  }
+}
+
+/**
+ * One grouped settings option row, mirroring StreaM Settings
+ * (Catalogs / Subtitles): title + summary, chevron, tap to expand.
+ */
+@Composable
+private fun Cs3SettingsGroup(
+  title: String,
+  summary: String,
+  expanded: Boolean,
+  onToggle: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(2.dp),
+    color = MaterialTheme.colorScheme.surface,
+    modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(Modifier.weight(1f)) {
+        Text(
+          title,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.Medium,
+        )
+        Text(
+          summary,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.outline,
+        )
+      }
+      Icon(
+        if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+        contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+      )
     }
   }
 }
