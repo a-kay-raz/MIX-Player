@@ -645,6 +645,18 @@ object Cs3Runtime {
     return languageNames.firstOrNull { Regex("(?i)\\b$it\\b").containsMatchIn(text) }
   }
 
+  /**
+   * File size badge from the link name/source text (e.g. "1.40 GB",
+   * "700MB"). ExtractorLink carries no size field, so when the
+   * provider writes none, no badge is shown -- never guessed.
+   */
+  fun sizeLabel(link: Cs3Link): String? {
+    val match = Regex("""(?i)(\d+(?:\.\d+)?)\s*(GB|MB|GiB|MiB)\b""")
+      .find("${link.name} ${link.source}") ?: return null
+    val unit = match.groupValues[2].uppercase().replace("IB", "B")
+    return "${match.groupValues[1]} $unit"
+  }
+
   // ---------- http helpers ----------
 
   private fun getText(url: String): String =

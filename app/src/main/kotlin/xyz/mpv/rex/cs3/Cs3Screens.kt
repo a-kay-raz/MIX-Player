@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import xyz.mpv.rex.stream.PosterImage
+import xyz.mpv.rex.stream.StreamMd3LoadingIndicator
 import xyz.mpv.rex.stream.StreamErrorBanner
 import xyz.mpv.rex.stream.StreamSectionHeader
 import xyz.mpv.rex.stream.streamScaffoldColor
@@ -106,7 +109,7 @@ private sealed interface Cs3Page {
   ) : Cs3Page
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun Cs3TabContent() {
   val context = LocalContext.current
@@ -258,9 +261,11 @@ fun Cs3TabContent() {
           .background(streamSheetColor()),
       ) {
         Column(Modifier.fillMaxSize()) {
-    busy?.let {
+    // Links page has its own MD3 loading state below; the generic
+    // busy row is removed there so only one loading shows.
+    busy?.takeIf { page !is Cs3Page.Links }?.let {
       // Loading text centred with padding on every page (home, search,
-      // details, links, settings) -- never stuck to the left edge.
+      // details, settings) -- never stuck to the left edge.
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -831,6 +836,35 @@ fun Cs3TabContent() {
           }
           }
         }
+        if (busy != null) {
+          // MD3 loading while the link sheet opens (same expressive
+          // rotating indicator as StreaM streams), old busy row gone.
+          item {
+            Column(
+              modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 48.dp, vertical = 24.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+            ) {
+              StreamMd3LoadingIndicator(description = "Loading links")
+              Spacer(modifier = Modifier.height(20.dp))
+              Text(
+                text = "Loading links",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Spacer(modifier = Modifier.height(8.dp))
+              Text(
+                text = "Asking the provider, please wait",
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
         if (busy == null && linksResult.links.isEmpty()) {
           item {
             Text(
@@ -852,18 +886,23 @@ fun Cs3TabContent() {
           ) {
             Column(Modifier.weight(1f)) {
               Text(link.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-              Text(
-                listOfNotNull(
-                  link.quality?.let { "${it}p" },
-                  Cs3Runtime.languageLabel(link),
-                  link.source.takeIf { it.isNotBlank() && it != link.name },
-                  link.type.takeIf { it.isNotBlank() && !it.equals("VIDEO", true) },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+              // Badges: quality, size, language, link source.
+              val badges = listOfNotNull(
+                link.quality?.let { "${it}p" },
+                Cs3Runtime.sizeLabel(link),
+                Cs3Runtime.languageLabel(link),
+                link.source.takeIf { it.isNotBlank() && it != link.name },
+                link.type.takeIf { it.isNotBlank() && !it.equals("VIDEO", true) },
               )
+              if (badges.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  badges.forEach { badge -> Cs3LinkBadge(badge) }
+                }
+              }
             }
             Icon(
               Icons.Filled.PlayArrow,
@@ -877,6 +916,23 @@ fun Cs3TabContent() {
         }
       }
     }
+  }
+}
+
+/** Small pill badge on a link row (quality / size / language / source). */
+@Composable
+private fun Cs3LinkBadge(text: String) {
+  Surface(
+    shape = RoundedCornerShape(999.dp),
+    color = MaterialTheme.colorScheme.primaryContainer,
+  ) {
+    Text(
+      text,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onPrimaryContainer,
+      maxLines = 1,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+    )
   }
 }
 
