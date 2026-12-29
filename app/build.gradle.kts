@@ -244,7 +244,15 @@ dependencies {
   implementation(libs.jackson.module.kotlin)
   implementation(libs.jsoup)
   implementation(libs.kotlinx.datetime)
-  implementation("com.github.Blatzar:NiceHttp:0.4.18")
+  // NiceHttp drags in the desktop org.json:json jar as a runtime dep.
+  // Android already ships org.json in the boot classpath, which shadows
+  // the bundled copy at runtime; worse, R8 treats the bundled jar as
+  // program code and inlines its internals (JSONArray.myArrayList) into
+  // our callers, which then die with NoSuchFieldError against Android's
+  // JSONArray. Exclude it so only the platform org.json is ever used.
+  implementation("com.github.Blatzar:NiceHttp:0.4.18") {
+    exclude(group = "org.json", module = "json")
+  }
   implementation(libs.ksoup.jvm)
   implementation(libs.conscrypt.android)
   implementation(libs.rhino)
