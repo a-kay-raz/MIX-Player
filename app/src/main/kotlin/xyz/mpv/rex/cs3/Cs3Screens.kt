@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -997,11 +998,29 @@ private fun Cs3SettingsGroup(
 @Composable
 private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
   Column(Modifier.width(110.dp).clickable(onClick = onClick)) {
-    PosterImage(
-      url = item.posterUrl,
-      contentDescription = item.title,
-      modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)),
-    )
+    Box {
+      PosterImage(
+        url = item.posterUrl,
+        contentDescription = item.title,
+        modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)),
+      )
+      val metaLine = listOfNotNull(item.providerName, item.quality).joinToString(" · ")
+      if (metaLine.isNotBlank()) {
+        Text(
+          text = metaLine,
+          style = MaterialTheme.typography.labelSmall,
+          color = Color.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(start = 6.dp, top = 6.dp, end = 6.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.65f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+      }
+    }
     Spacer(Modifier.height(6.dp))
     Text(
       item.title,
@@ -1011,15 +1030,6 @@ private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.fillMaxWidth().height(40.dp),
-    )
-    Text(
-      listOfNotNull(item.providerName, item.quality).joinToString(" · "),
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.outline,
-      minLines = 1,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.fillMaxWidth().height(16.dp),
     )
   }
 }
