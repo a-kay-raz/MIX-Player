@@ -336,6 +336,7 @@ object AppearancePreferencesScreen : Screen {
                         val enableTabNetwork by browserPreferences.enableTabNetwork.collectAsState()
                         val enableTabTelegram by browserPreferences.enableTabTelegram.collectAsState()
                         val enableTabStream by browserPreferences.enableTabStream.collectAsState()
+                        val enableTabCs3 by browserPreferences.enableTabCs3.collectAsState()
                         val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
 
                         val orderedTabIds = remember(bottomNavOrder) {
@@ -350,7 +351,8 @@ object AppearancePreferencesScreen : Screen {
                             enableTabPlaylists,
                             enableTabNetwork,
                             enableTabTelegram,
-                            enableTabStream
+                            enableTabStream,
+                            enableTabCs3
                         ) {
                             val items = mutableListOf<BottomNavTabItem>()
                             for (id in orderedTabIds) {
@@ -427,6 +429,16 @@ object AppearancePreferencesScreen : Screen {
                                             value = enableTabStream,
                                             enabled = true,
                                             onValueChange = { browserPreferences.enableTabStream.set(it) }
+                                        )
+                                    )
+                                    "cs3" -> items.add(
+                                        BottomNavTabItem(
+                                            id = "cs3",
+                                            titleRes = R.string.pref_appearance_tab_cs3_title,
+                                            summaryRes = R.string.pref_appearance_tab_cs3_summary,
+                                            value = enableTabCs3,
+                                            enabled = true,
+                                            onValueChange = { browserPreferences.enableTabCs3.set(it) }
                                         )
                                     )
                                     "you" -> items.add(

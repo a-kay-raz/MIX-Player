@@ -213,6 +213,7 @@ object MainScreen : Screen {
     val enableTabNetwork by browserPreferences.enableTabNetwork.collectAsState()
     val enableTabTelegram by browserPreferences.enableTabTelegram.collectAsState()
     val enableTabStream by browserPreferences.enableTabStream.collectAsState()
+    val enableTabCs3 by browserPreferences.enableTabCs3.collectAsState()
     val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
     val motionPreset by appearancePreferences.navigationMotionStyle.collectAsState()
     val showNavigationBarNames by appearancePreferences.showNavigationBarNames.collectAsState()
@@ -246,7 +247,7 @@ object MainScreen : Screen {
 
     val visibleTabs = remember(
       isShortsEnabled, enableTabYou, enableTabRecents, enableTabPlaylists, enableTabNetwork,
-      enableTabTelegram, enableTabStream,
+      enableTabTelegram, enableTabStream, enableTabCs3,
       bottomNavOrder,
       homeLabel, shortsLabel, youLabel, recentsLabel, playlistsLabel, networkLabel, telegramLabel,
       streamLabel
@@ -301,12 +302,13 @@ object MainScreen : Screen {
             }
           )
         }
-        // CS3 spike (test-cs3 branch only): always visible so KING can test it.
-        add(
-          VisibleTab("cs3", "CloudStream", Icons.Filled.PlayCircle, null) {
-            Cs3TabContent()
-          }
-        )
+        if (enableTabCs3) {
+          add(
+            VisibleTab("cs3", "CS3", Icons.Filled.PlayCircle, null) {
+              Cs3TabContent()
+            }
+          )
+        }
         if (enableTabYou) {
           add(
             VisibleTab("you", youLabel, Icons.Filled.AccountCircle, RexIcons.Person) {

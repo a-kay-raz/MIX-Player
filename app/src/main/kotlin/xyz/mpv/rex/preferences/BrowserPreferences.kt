@@ -216,11 +216,12 @@ class BrowserPreferences(
   val enableTabNetwork = preferenceStore.getBoolean("enable_tab_network", true)
   val enableTabTelegram = preferenceStore.getBoolean("enable_tab_telegram", true)
   val enableTabStream = preferenceStore.getBoolean("enable_tab_stream", true)
-  val bottomNavOrder = preferenceStore.getString("bottom_nav_order", "home,shorts,recents,playlists,network,telegram,stream,you")
+  val enableTabCs3 = preferenceStore.getBoolean("enable_tab_cs3", true)
+  val bottomNavOrder = preferenceStore.getString("bottom_nav_order", "home,shorts,recents,playlists,network,telegram,stream,cs3,you")
   val playedNetworkLinks = preferenceStore.getString("played_network_links", "")
 
   fun getBottomNavOrder(): List<String> {
-    val defaultOrder = listOf("home", "shorts", "recents", "playlists", "network", "telegram", "stream", "you")
+    val defaultOrder = listOf("home", "shorts", "recents", "playlists", "network", "telegram", "stream", "cs3", "you")
     val saved = bottomNavOrder.get().split(",").map { it.trim() }.filter { it.isNotEmpty() }
     val missing = defaultOrder.filterNot { it in saved }
     if (missing.isEmpty()) return saved
