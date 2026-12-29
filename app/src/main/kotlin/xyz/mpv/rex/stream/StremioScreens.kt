@@ -323,6 +323,25 @@ internal fun MetaCard(
           .aspectRatio(2f / 3f)
           .clip(RoundedCornerShape(14.dp)),
       )
+      val metaLine = listOfNotNull(
+        preview.releaseInfo,
+        preview.imdbRating?.let { "★ $it" },
+      ).joinToString("  •  ")
+      if (metaLine.isNotBlank()) {
+        Text(
+          text = metaLine,
+          style = MaterialTheme.typography.labelSmall,
+          color = Color.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(start = 6.dp, top = 6.dp, end = 34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.65f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+      }
       if (StreamLibraryStore.watchedKey(preview.type, preview.id) in watched) {
         Box(
           modifier = Modifier
@@ -347,22 +366,11 @@ internal fun MetaCard(
       text = preview.name,
       style = MaterialTheme.typography.bodyMedium,
       fontWeight = FontWeight.Medium,
+      minLines = 2,
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().height(40.dp),
     )
-    val metaLine = listOfNotNull(
-      preview.releaseInfo,
-      preview.imdbRating?.let { "★ $it" },
-    ).joinToString("  •  ")
-    if (metaLine.isNotBlank()) {
-      Text(
-        text = metaLine,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.outline,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
   }
 }
 

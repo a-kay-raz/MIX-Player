@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,6 +54,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +69,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import xyz.mpv.rex.R
@@ -75,6 +84,7 @@ import xyz.mpv.rex.ui.browser.folderlist.FolderListScreen
 import xyz.mpv.rex.ui.browser.networkstreaming.NetworkStreamingScreen
 import xyz.mpv.rex.ui.browser.playlist.PlaylistScreen
 import xyz.mpv.rex.stream.StreamTabContent
+import xyz.mpv.rex.cs3.Cs3TabContent
 import xyz.mpv.rex.telegram.TelegramTabContent
 import xyz.mpv.rex.ui.browser.recentlyplayed.RecentlyPlayedScreen
 import xyz.mpv.rex.ui.browser.shorts.ShortsScreen
@@ -212,6 +222,7 @@ object MainScreen : Screen {
     val enableTabNetwork by browserPreferences.enableTabNetwork.collectAsState()
     val enableTabTelegram by browserPreferences.enableTabTelegram.collectAsState()
     val enableTabStream by browserPreferences.enableTabStream.collectAsState()
+    val enableTabCs3 by browserPreferences.enableTabCs3.collectAsState()
     val bottomNavOrder by browserPreferences.bottomNavOrder.collectAsState()
     val motionPreset by appearancePreferences.navigationMotionStyle.collectAsState()
     val showNavigationBarNames by appearancePreferences.showNavigationBarNames.collectAsState()
@@ -245,7 +256,7 @@ object MainScreen : Screen {
 
     val visibleTabs = remember(
       isShortsEnabled, enableTabYou, enableTabRecents, enableTabPlaylists, enableTabNetwork,
-      enableTabTelegram, enableTabStream,
+      enableTabTelegram, enableTabStream, enableTabCs3,
       bottomNavOrder,
       homeLabel, shortsLabel, youLabel, recentsLabel, playlistsLabel, networkLabel, telegramLabel,
       streamLabel
@@ -297,6 +308,13 @@ object MainScreen : Screen {
           add(
             VisibleTab("stream", streamLabel, Icons.Filled.PlayCircle, RexIcons.Stream) {
               StreamTabContent()
+            }
+          )
+        }
+        if (enableTabCs3) {
+          add(
+            VisibleTab("cs3", "CS3", Icons.Filled.PlayCircle, null) {
+              Cs3TabContent()
             }
           )
         }
@@ -550,6 +568,12 @@ object MainScreen : Screen {
                               shape = CircleShape,
                             ),
                         )
+                      } else if (tab.id == "cs3") {
+                        Cs3NavIcon(
+                          contentDescription = tab.label,
+                          isSelected = isSelected,
+                          tint = itemColor,
+                        )
                       } else if (tab.rexIcon != null) {
                         RexIcon(
                           icon = tab.rexIcon,
@@ -653,6 +677,61 @@ val LocalBottomBarPresent = compositionLocalOf { false }
 
 // CompositionLocal for whether mini player playback is currently active
 val LocalMiniPlayerActive = compositionLocalOf { false }
+
+// CloudStream nav icon: a cloud with a play triangle, drawn instead of using
+// the icon font (whose subset has no cloud glyph) so it reads differently
+// from StreaM's play_circle at a glance. Same 24.dp slot and tint as every
+// other nav icon; filled when selected, outlined when not, like the rest.
+@Composable
+private fun Cs3NavIcon(contentDescription: String, isSelected: Boolean, tint: Color) {
+  Canvas(
+    modifier = Modifier
+      .size(24.dp)
+      .then(
+        Modifier.semantics { this.contentDescription = contentDescription }
+      )
+  ) {
+    val s = size.minDimension / 24f
+    val cloud = Path().apply {
+      moveTo(6.8f * s, 18.4f * s)
+      lineTo(17.0f * s, 18.4f * s)
+      cubicTo(19.3f * s, 18.4f * s, 20.9f * s, 16.8f * s, 20.9f * s, 14.9f * s)
+      cubicTo(20.9f * s, 13.1f * s, 19.6f * s, 11.8f * s, 18.0f * s, 11.5f * s)
+      cubicTo(17.6f * s, 9.1f * s, 15.6f * s, 7.4f * s, 13.2f * s, 7.4f * s)
+      cubicTo(11.2f * s, 7.4f * s, 9.5f * s, 8.6f * s, 8.6f * s, 10.3f * s)
+      cubicTo(6.6f * s, 10.6f * s, 5.1f * s, 12.1f * s, 5.1f * s, 14.1f * s)
+      cubicTo(5.1f * s, 16.4f * s, 5.9f * s, 18.4f * s, 6.8f * s, 18.4f * s)
+      close()
+    }
+    val play = Path().apply {
+      moveTo(10.7f * s, 11.3f * s)
+      lineTo(10.7f * s, 15.7f * s)
+      lineTo(14.5f * s, 13.5f * s)
+      close()
+    }
+    // The cloud's ink is narrower than the other glyphs' 20-unit span, so
+    // scale it up around its centre to sit at the same visual weight.
+    withTransform({ scale(1.18f, 1.18f, pivot = center) }) {
+      if (isSelected) {
+        // Even-odd fill knocks the triangle out of the filled cloud, so the
+        // selected bubble shows through it on every pill variant.
+        val filled = Path().apply {
+          fillType = PathFillType.EvenOdd
+          addPath(cloud)
+          addPath(play)
+        }
+        drawPath(filled, color = tint)
+      } else {
+        drawPath(
+          cloud,
+          color = tint,
+          style = Stroke(width = 1.8f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawPath(play, color = tint)
+      }
+    }
+  }
+}
 
 private data class VisibleTab(
   val id: String,

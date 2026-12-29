@@ -53,6 +53,14 @@ object SearchablePreferences {
                 targetIndex = 3,
             ))
             add(SearchablePreference(
+                title = "CloudStream Settings",
+                summary = "Repositories and plugins live in CloudStream Settings (gear icon on the CloudStream tab): add repository, install, update, enable, remove and plugin configuration settings.",
+                keywords = listOf("cs3", "cloudstream", "plugins", "repository", "repo", "install plugin", "plugin settings", "provider"),
+                category = "Appearance",
+                screen = AppearancePreferencesScreen,
+                targetIndex = 3,
+            ))
+            add(SearchablePreference(
                 titleRes = R.string.pref_appearance_language_title,
                 keywords = listOf("language", "locale", "translation", "english", "app language"),
                 category = "Appearance",

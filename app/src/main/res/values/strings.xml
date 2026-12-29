@@ -73,6 +73,8 @@
     <string name="pref_appearance_tab_stream_title">StreaM</string>
     <string name="pref_appearance_tab_stream_summary">Show the StreaM tab in the bottom navigation bar</string>
     <string name="stream_tab">StreaM</string>
+    <string name="pref_appearance_tab_cs3_title">CS3</string>
+    <string name="pref_appearance_tab_cs3_summary">Show the CS3 tab in the bottom navigation bar</string>
     <!-- Short description under the Appearance settings entry; it mentions dark mode and Material You. -->
     <string name="pref_appearance_summary">Dark mode, Material You</string>
     <!-- Section header for theme related appearance settings. -->

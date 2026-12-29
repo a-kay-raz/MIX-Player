@@ -237,6 +237,42 @@ dependencies {
   implementation(libs.tdlib.ktx)
   implementation(libs.kotlinx.coroutines.android)
 
+  // CS3: vendored CloudStream runtime AAR (GPL-3.0, see
+  // app/src/main/kotlin/com/lagradost) + the libraries plugins link against.
+  // OkHttp is already 5.3.2 above, the version NiceHttp 0.4.18 was built for.
+  implementation(files("libs/cloudstream-runtime-api-4.8.0-3496e5f.aar"))
+  implementation(libs.jackson.module.kotlin)
+  implementation(libs.jsoup)
+  implementation(libs.kotlinx.datetime)
+  // NiceHttp drags in the desktop org.json:json jar as a runtime dep.
+  // Android already ships org.json in the boot classpath, which shadows
+  // the bundled copy at runtime; worse, R8 treats the bundled jar as
+  // program code and inlines its internals (JSONArray.myArrayList) into
+  // our callers, which then die with NoSuchFieldError against Android's
+  // JSONArray. Exclude it so only the platform org.json is ever used.
+  implementation("com.github.Blatzar:NiceHttp:0.4.18") {
+    exclude(group = "org.json", module = "json")
+  }
+  implementation(libs.ksoup.jvm)
+  implementation(libs.conscrypt.android)
+  implementation(libs.rhino)
+  // Host libraries the runtime AAR (and plugins) look up by name at
+  // runtime; missing any one dies with NoClassDefFoundError on the
+  // phone (cryptography was the first). Set matches the proven
+  // StremBox/Avio host; tmdb-java also brings retrofit2 + gson,
+  // ktor-http brings ktor-utils/io + atomicfu.
+  implementation(libs.cryptography.core)
+  implementation(libs.cryptography.provider.optimal)
+  implementation(libs.tmdb.java)
+  implementation(libs.ktor.http)
+  implementation(libs.ktor.client.android)
+  implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.3") {
+    // Its rhino-engine conflicts with the rhino 1.8.1 above.
+    exclude(group = "org.mozilla", module = "rhino-engine")
+  }
+  implementation("me.xdrop:fuzzywuzzy:1.4.0")
+  implementation(kotlin("reflect"))
+
   // Network protocol libraries
   implementation(libs.smbj)
   implementation(libs.commons.net)
