@@ -19,13 +19,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
@@ -37,13 +39,17 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,12 +62,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import xyz.mpv.rex.stream.PosterImage
+import xyz.mpv.rex.stream.StreamErrorBanner
+import xyz.mpv.rex.stream.StreamSectionHeader
+import xyz.mpv.rex.stream.streamScaffoldColor
+import xyz.mpv.rex.stream.streamSheetColor
+import xyz.mpv.rex.ui.browser.LocalNavigationBarHeight
+import xyz.mpv.rex.ui.browser.components.BrowserTopBar
+import xyz.mpv.rex.ui.browser.components.ContentSurfaceContainer
+import xyz.mpv.rex.ui.browser.components.rememberHeaderNestedScroll
 import xyz.mpv.rex.ui.player.PlayerActivity
 
 /**
@@ -82,6 +98,7 @@ private sealed interface Cs3Page {
   ) : Cs3Page
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Cs3TabContent() {
   val context = LocalContext.current
@@ -137,47 +154,95 @@ fun Cs3TabContent() {
     }
   }
 
-  Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      if (page !is Cs3Page.Home) {
-        IconButton(onClick = { page = Cs3Page.Home }) {
-          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-        }
-      }
-      Text(
-        when (page) {
+  // Same shell as StreaM: Scaffold + BrowserTopBar (status-bar inset
+  // handled by the top bar, title never overlaps the clock) and the
+  // rounded content sheet with the same side padding as every tab.
+  val navigationBarHeight = LocalNavigationBarHeight.current
+  val topAppBarState = rememberTopAppBarState()
+  val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(topAppBarState)
+  Scaffold(
+    modifier = Modifier.nestedScroll(rememberHeaderNestedScroll(scrollBehavior)),
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    containerColor = streamScaffoldColor(),
+    topBar = {
+      BrowserTopBar(
+        title = when (val current = page) {
           is Cs3Page.Settings -> "CS3 Settings"
+          is Cs3Page.Details -> current.details.title
+          is Cs3Page.Links -> "Links"
           else -> "CS3"
         },
-        style = MaterialTheme.typography.headlineSmall,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.weight(1f),
+        scrollBehavior = scrollBehavior,
+        isInSelectionMode = false,
+        selectedCount = 0,
+        totalCount = 0,
+        onBackClick = if (page !is Cs3Page.Home) {
+          { page = Cs3Page.Home }
+        } else {
+          null
+        },
+        onCancelSelection = { },
+        onSortClick = null,
+        onSearchClick = null,
+        onSettingsClick = null,
+        onDeleteClick = null,
+        onRenameClick = null,
+        isSingleSelection = false,
+        onInfoClick = null,
+        onPlayClick = null,
+        onSelectAll = null,
+        onInvertSelection = null,
+        onDeselectAll = null,
+        additionalActions = {
+          if (page !is Cs3Page.Settings) {
+            IconButton(onClick = { page = Cs3Page.Settings }) {
+              Icon(Icons.Filled.Settings, contentDescription = "CS3 Settings")
+            }
+          }
+        },
       )
-      if (page !is Cs3Page.Settings) {
-        IconButton(onClick = { page = Cs3Page.Settings }) {
-          Icon(Icons.Filled.Settings, contentDescription = "CS3 Settings")
-        }
-      }
-    }
+    },
+  ) { padding ->
+    ContentSurfaceContainer(
+      navigationBarHeight = navigationBarHeight,
+      modifier = Modifier.padding(
+        PaddingValues(
+          start = padding.calculateStartPadding(LocalLayoutDirection.current),
+          top = padding.calculateTopPadding(),
+          end = padding.calculateEndPadding(LocalLayoutDirection.current),
+          bottom = 0.dp,
+        ),
+      ),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(streamSheetColor()),
+      ) {
+        Column(Modifier.fillMaxSize()) {
     busy?.let {
-      Row(verticalAlignment = Alignment.CenterVertically) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+      ) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Spacer(Modifier.width(8.dp))
         Text(it, style = MaterialTheme.typography.bodySmall)
       }
     }
-    error?.let {
-      Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-    }
+    error?.let { StreamErrorBanner(it) }
 
     when (val current = page) {
       is Cs3Page.Home -> LazyColumn(
         Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
         item {
-          Row(verticalAlignment = Alignment.CenterVertically) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp),
+          ) {
             OutlinedTextField(
               value = query,
               onValueChange = { query = it },
@@ -195,49 +260,42 @@ fun Cs3TabContent() {
             Text(
               "No provider loaded yet. Open CS3 Settings to add a repository and install a provider.",
               style = MaterialTheme.typography.bodyMedium,
+              modifier = Modifier.padding(horizontal = 8.dp),
             )
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { page = Cs3Page.Settings }) { Text("Open CS3 Settings") }
+            Button(
+              onClick = { page = Cs3Page.Settings },
+              modifier = Modifier.padding(horizontal = 8.dp),
+            ) { Text("Open CS3 Settings") }
           }
         }
         if (results.isNotEmpty()) {
-          item {
-            Text(
-              "Search results",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(top = 10.dp),
-            )
-          }
+          item { StreamSectionHeader(title = "Search results") }
           items(results, key = { "s" + it.providerClass + it.url }) { item ->
             Cs3ItemRow(item) { openDetails(item) }
           }
         }
         sections.forEach { (title, items) ->
           item {
-            Text(
-              title,
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.primary,
-              modifier = Modifier.padding(top = 10.dp),
-            )
-          }
-          item {
-            LazyRow(
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-              contentPadding = PaddingValues(end = 4.dp),
-            ) {
-              items(items, key = { it.providerClass + it.url }) { item ->
-                Cs3PosterCard(item) { openDetails(item) }
+            Column(modifier = Modifier.fillMaxWidth()) {
+              StreamSectionHeader(title = title)
+              LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+              ) {
+                items(items, key = { it.providerClass + it.url }) { item ->
+                  Cs3PosterCard(item) { openDetails(item) }
+                }
               }
+              Spacer(modifier = Modifier.height(8.dp))
             }
           }
         }
-        item { Spacer(Modifier.height(96.dp)) }
       }
 
       is Cs3Page.Settings -> LazyColumn(
         Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
         // Grouped expandable options, same pattern as StreaM Settings
@@ -257,6 +315,7 @@ fun Cs3TabContent() {
         }
         if (reposExpanded) {
           item {
+            Column(Modifier.padding(horizontal = 8.dp)) {
             OutlinedTextField(
               value = repoUrl,
               onValueChange = { repoUrl = it },
@@ -281,10 +340,12 @@ fun Cs3TabContent() {
               Spacer(Modifier.width(8.dp))
               Text("Add repository")
             }
+            }
           }
           items(repos, key = { "repo$it" }) { saved ->
             Row(
-              Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+              Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
               verticalAlignment = Alignment.CenterVertically,
@@ -341,7 +402,8 @@ fun Cs3TabContent() {
               val available = plugins.firstOrNull { it.internalName == record.internalName }
               val updateAvailable = available != null && available.version > record.version
               Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                  .clip(RoundedCornerShape(12.dp))
                   .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                   .padding(12.dp),
               ) {
@@ -439,7 +501,8 @@ fun Cs3TabContent() {
             items(plugins, key = { "avail" + it.internalName }) { entry ->
               val record = installed.firstOrNull { it.internalName == entry.internalName }
               Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                  .clip(RoundedCornerShape(12.dp))
                   .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                   .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -473,7 +536,6 @@ fun Cs3TabContent() {
               }
             }
         }
-        item { Spacer(Modifier.height(96.dp)) }
       }
 
       is Cs3Page.Details -> {
@@ -486,9 +548,11 @@ fun Cs3TabContent() {
         }
         LazyColumn(
           Modifier.fillMaxSize(),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+          verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
           item {
+            Column(Modifier.padding(horizontal = 8.dp)) {
             (current.details.backgroundUrl ?: current.details.posterUrl)?.let { backdrop ->
               PosterImage(
                 url = backdrop,
@@ -556,10 +620,14 @@ fun Cs3TabContent() {
                 Text("Get links")
               }
             }
+            }
           }
           if (seasons.size > 1) {
             item {
-              LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+              ) {
                 item {
                   FilterChip(
                     selected = seasonFilter == null,
@@ -579,7 +647,8 @@ fun Cs3TabContent() {
           }
           items(shownEpisodes, key = { it.data }) { episode ->
             Row(
-              Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+              Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .clickable(enabled = busy == null) {
                   openLinks(
@@ -627,33 +696,33 @@ fun Cs3TabContent() {
           }
           if (current.details.recommendations.isNotEmpty()) {
             item {
-              Text(
-                "More like this",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 10.dp),
-              )
-            }
-            item {
-              LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(
-                  current.details.recommendations,
-                  key = { "rec" + it.providerClass + it.url },
-                ) { item ->
-                  Cs3PosterCard(item) { openDetails(item) }
+              Column(modifier = Modifier.fillMaxWidth()) {
+                StreamSectionHeader(title = "More like this")
+                LazyRow(
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                  items(
+                    current.details.recommendations,
+                    key = { "rec" + it.providerClass + it.url },
+                  ) { item ->
+                    Cs3PosterCard(item) { openDetails(item) }
+                  }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
               }
             }
           }
-          item { Spacer(Modifier.height(96.dp)) }
-        }
+          }
       }
 
       is Cs3Page.Links -> LazyColumn(
         Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
       ) {
         item {
+          Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
           Text(current.title, style = MaterialTheme.typography.titleLarge)
           if (linksResult.subtitles.isNotEmpty()) {
             Text(
@@ -662,13 +731,20 @@ fun Cs3TabContent() {
               color = MaterialTheme.colorScheme.primary,
             )
           }
+          }
         }
         if (busy == null && linksResult.links.isEmpty()) {
-          item { Text("No playable links returned") }
+          item {
+            Text(
+              "No playable links returned",
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
         }
         items(linksResult.links, key = { it.url }) { link ->
           Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+              .clip(RoundedCornerShape(12.dp))
               .background(MaterialTheme.colorScheme.surfaceContainerHigh)
               .clickable {
                 playCs3Link(context, current.title, current.providerClass, current.data, current.posterUrl, link, linksResult.subtitles)
@@ -698,7 +774,9 @@ fun Cs3TabContent() {
             )
           }
         }
-        item { Spacer(Modifier.height(96.dp)) }
+      }
+    }
+        }
       }
     }
   }
@@ -746,16 +824,16 @@ private fun Cs3SettingsGroup(
 
 @Composable
 private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
-  Column(Modifier.width(104.dp).clickable(onClick = onClick)) {
+  Column(Modifier.width(110.dp).clickable(onClick = onClick)) {
     PosterImage(
       url = item.posterUrl,
       contentDescription = item.title,
-      modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)),
+      modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)),
     )
-    Spacer(Modifier.height(4.dp))
+    Spacer(Modifier.height(6.dp))
     Text(
       item.title,
-      style = MaterialTheme.typography.bodySmall,
+      style = MaterialTheme.typography.bodyMedium,
       fontWeight = FontWeight.Medium,
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
@@ -763,7 +841,7 @@ private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
     Text(
       listOfNotNull(item.providerName, item.quality).joinToString(" · "),
       style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.primary,
+      color = MaterialTheme.colorScheme.outline,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
@@ -773,7 +851,8 @@ private fun Cs3PosterCard(item: Cs3Item, onClick: () -> Unit) {
 @Composable
 private fun Cs3ItemRow(item: Cs3Item, onClick: () -> Unit) {
   Row(
-    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+      .clip(RoundedCornerShape(12.dp))
       .background(MaterialTheme.colorScheme.surfaceContainerHigh)
       .clickable(onClick = onClick)
       .padding(12.dp),
