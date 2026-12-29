@@ -214,6 +214,8 @@ class HeadlessPlaybackController(private val appContext: Context) : KoinComponen
 
     scope.launch {
       try {
+        MPVLifecycleLock.awaitTeardown()
+
         // Prepare config/scripts off the main thread BEFORE MPV init (mpv loads scripts on init).
         withContext(Dispatchers.IO) {
           runCatching { MpvConfigSync.prepare(appContext) }

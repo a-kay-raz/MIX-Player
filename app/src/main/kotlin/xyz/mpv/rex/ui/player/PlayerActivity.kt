@@ -306,9 +306,24 @@ class PlayerActivity :
         viewModel.onSkipSilenceTimePosChanged(timePosSec)
       }
 
+      override fun onDurationChanged(durationSec: Double) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onDurationChanged(durationSec)
+      }
+
       override fun onAudioDelayChanged(delaySec: Double) {
         if (!mpvInitialized || player.isExiting || isFinishing) return
         viewModel.skipSilenceManager.onAudioDelayChanged(delaySec)
+      }
+
+      override fun onSubtitleDelayChanged(delaySec: Double) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onSubtitleDelayChanged(delaySec)
+      }
+
+      override fun onSubtitleSpeedChanged(speed: Double) {
+        if (!mpvInitialized || player.isExiting || isFinishing) return
+        viewModel.skipSilenceManager.onSubtitleSpeedChanged(speed)
       }
 
       override fun onPauseStateChanged(isPaused: Boolean) {
@@ -352,8 +367,7 @@ class PlayerActivity :
       }
 
       override fun onSubtitleTextChanged(text: String) {
-        if (!mpvInitialized || player.isExiting || isFinishing) return
-        viewModel.onSkipSilenceSubtitleTextChanged(text)
+        // Subtitle gaps now use pre-scanned cue lookahead instead of live sub-text polling.
       }
 
       override fun onSubtitleVisibilityChanged(visible: Boolean) {
@@ -380,6 +394,8 @@ class PlayerActivity :
         viewModel.onSkipSilenceStartFile()
         webSubtitlesJob?.cancel()
         webSubtitlesJob = null
+        autoloadSubtitlesJob?.cancel()
+        autoloadSubtitlesJob = null
 
         if (!isQualitySwitching) {
            if (
@@ -673,6 +689,7 @@ class PlayerActivity :
   private var currentResolvedStream: ResolvedStream? = null
   private var isQualitySwitching = false
   private var webSubtitlesJob: kotlinx.coroutines.Job? = null
+  private var autoloadSubtitlesJob: kotlinx.coroutines.Job? = null
   internal var isOrientationRestored: Boolean
     get() = orientationController.isOrientationRestored
     set(value) {
@@ -1470,7 +1487,9 @@ class PlayerActivity :
 
     lifecycleScope.launch {
       Log.d(TAG, "Resolving web stream URL via REX Ytdlp: $playableUri")
-      val resolved = ytDlClient.resolveStream(playableUri, ytdlPreferences.buildExtractionOptions())
+      val mpvYtdlConfig = ytdlPreferences.getMpvYtdlConfig()
+      val extractionOptions = ytdlPreferences.buildExtractionOptions(mpvYtdlConfig)
+      val resolved = ytDlClient.resolveStream(playableUri, extractionOptions)
       awaitMpvReady()
       if (!isPlaybackLoadRequestCurrent(generation)) return@launch
       if (resolved.isSuccess && !resolved.videoUrl.isNullOrBlank()) {
@@ -1528,13 +1547,22 @@ class PlayerActivity :
 
         currentResolvedStream = resolved
         pendingWebChapters = resolved.chapters.takeIf { it.isNotEmpty() }
-        currentActiveWebSubtitles = resolved.subtitles.takeIf { it.isNotEmpty() }
+        val writeSubs = xyz.mpv.rex.domain.ytdl.MpvYtdlConfigParser.resolveWriteSubs(mpvYtdlConfig)
+        val writeAutoSubs = xyz.mpv.rex.domain.ytdl.MpvYtdlConfigParser.resolveWriteAutoSubs(mpvYtdlConfig)
+        val subLangs = mpvYtdlConfig.lastNonBlankRawOption("sub-langs", "sub-lang")
+        val resolvedSubtitles = if (writeSubs == false && writeAutoSubs != true) {
+          emptyMap()
+        } else {
+          xyz.mpv.rex.domain.ytdl.MpvYtdlConfigParser.filterSubtitlesByLangs(resolved.subtitles, subLangs)
+        }
+        currentActiveWebSubtitles = resolvedSubtitles.takeIf { it.isNotEmpty() }
         pendingWebSubtitles = currentActiveWebSubtitles
         val ytdlPref = ytdlPreferences.qualityPreference.get()
+        val hasFormatOverride = mpvYtdlConfig.effectiveFormat != null || ytdlPreferences.customFormat.get().isNotBlank()
         val matchedQuality = resolved.availableQualities.firstOrNull { it.videoUrl == resolved.videoUrl }
           ?: resolved.availableQualities.firstOrNull { it.videoUrl?.substringBefore("?") == resolved.videoUrl?.substringBefore("?") }
-          ?: (if (ytdlPref == "audio_only") resolved.availableQualities.firstOrNull { it.isAudioOnly } else null)
-          ?: (if (ytdlPref.toIntOrNull() != null) resolved.availableQualities.firstOrNull { it.height == ytdlPref.toInt() } else null)
+          ?: (if (!hasFormatOverride && ytdlPref == "audio_only") resolved.availableQualities.firstOrNull { it.isAudioOnly } else null)
+          ?: (if (!hasFormatOverride && ytdlPref.toIntOrNull() != null) resolved.availableQualities.firstOrNull { it.height == ytdlPref.toInt() } else null)
           ?: resolved.availableQualities.firstOrNull()
         viewModel.setAvailableVideoQualities(resolved.availableQualities, matchedQuality)
 
@@ -1815,6 +1843,8 @@ class PlayerActivity :
 
       webSubtitlesJob?.cancel()
       webSubtitlesJob = null
+      autoloadSubtitlesJob?.cancel()
+      autoloadSubtitlesJob = null
 
       cleanupMPV()
       cleanupAudio()
@@ -1867,31 +1897,33 @@ class PlayerActivity :
     }
 
     MPVLifecycleLock.onTeardownStart()
+    mpvInitialized = false
     // Remove the surface callback before destroy so a late
     // surfaceDestroyed cannot detach on a destroyed native handle.
     runCatching { player.holder.removeCallback(player) }
-    try {
+    runCatching {
+      MPVLib.removeObserver(playerObserver)
+
+      if (isReady) {
+        MPVLib.setPropertyBoolean("pause", true)
+        MPVLib.command("quit")
+      }
+
+      // Explicitly detach Surface and set VO to null so Android RenderThread drops ANativeWindow mutexes
       runCatching {
-        MPVLib.removeObserver(playerObserver)
+        MPVLib.setPropertyString("vo", "null")
+        MPVLib.detachSurface()
+      }
+    }.onFailure { e ->
+      Log.e(TAG, "Error preparing MPV teardown", e)
+    }
 
-        if (isReady) {
-          MPVLib.setPropertyBoolean("pause", true)
-          MPVLib.command("quit")
-        }
-
-        // Explicitly detach Surface and set VO to null so Android RenderThread drops ANativeWindow mutexes
-        runCatching {
-          MPVLib.setPropertyString("vo", "null")
-          MPVLib.detachSurface()
-        }
-
+    MPVLifecycleLock.runNativeDestroy {
+      runCatching {
         MPVLib.destroy()
-        mpvInitialized = false
       }.onFailure { e ->
         Log.e(TAG, "Error cleaning up MPV", e)
       }
-    } finally {
-      MPVLifecycleLock.onTeardownComplete()
     }
   }
 
@@ -3010,8 +3042,10 @@ class PlayerActivity :
       viewModel.playlistManager.getCurrentUri()?.let {
         xyz.mpv.rex.telegram.TelegramPlayback.identityFromUri(it)
       } != null
+    autoloadSubtitlesJob?.cancel()
+    autoloadSubtitlesJob = null
     if (subtitlesPreferences.autoloadMatchingSubtitles.get() && !isWebStream && !isTelegramOrStreamLaunch) {
-      lifecycleScope.launch {
+      autoloadSubtitlesJob = lifecycleScope.launch {
         // For network files played via proxy (SMB/WebDAV/FTP), use the original network file path
         val networkFilePath = intent.getStringExtra("network_file_path")
         val networkConnectionId = intent.getLongExtra("network_connection_id", -1L)
@@ -3344,10 +3378,17 @@ class PlayerActivity :
           ?: locale?.displayLanguage?.takeIf { it.isNotBlank() }
           ?: lang
 
+        var executed = false
         runCatching {
-          MPVLib.command("sub-add", subUrl, "auto", friendlyTitle, lang)
+          executed = MPVLifecycleLock.withNativeAccess {
+            MPVLib.command("sub-add", subUrl, "auto", friendlyTitle, lang)
+            true
+          } == true
         }.onFailure { e ->
           Log.w(TAG, "Failed to add web subtitle for $lang: ${e.message}")
+        }
+        if (!executed && (!MPVLifecycleLock.isNativeInitialized || MPVLifecycleLock.isTearingDown.value)) {
+          break
         }
         delay(40)
       }

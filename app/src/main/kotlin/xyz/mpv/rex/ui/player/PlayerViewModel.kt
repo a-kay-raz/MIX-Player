@@ -76,12 +76,15 @@ import xyz.mpv.rex.ui.player.managers.PlayerSnapshotManager
 import xyz.mpv.rex.ui.player.managers.PlaylistManager
 import xyz.mpv.rex.ui.player.managers.ScanTarget
 import xyz.mpv.rex.ui.player.managers.SkipSilenceConfig
+import xyz.mpv.rex.ui.player.managers.SkipSilenceFallbackReason
 import xyz.mpv.rex.ui.player.managers.SkipSilenceManager
 import xyz.mpv.rex.database.repository.UserStatisticsRepository
 import xyz.mpv.rex.ui.player.managers.SkipSilenceMode
 import xyz.mpv.rex.ui.player.managers.SkipSilenceSource
 import xyz.mpv.rex.ui.player.managers.SkipSilenceTimeTracker
+import xyz.mpv.rex.ui.player.managers.SubtitleCueScanner
 import xyz.mpv.rex.ui.player.managers.SubtitleGapFilter
+import xyz.mpv.rex.ui.player.managers.SubtitleScanTarget
 import xyz.mpv.rex.ui.player.managers.SubtitleTrackStatus
 import xyz.mpv.rex.ui.player.managers.isLocallyScannableUri
 import xyz.mpv.rex.ui.player.managers.SubtitleManager
@@ -668,13 +671,17 @@ class PlayerViewModel(
   private val _isSkipSilenceEnabled = MutableStateFlow(audioPreferences.skipSilenceAlwaysOn.get())
   val isSkipSilenceEnabled: StateFlow<Boolean> = _isSkipSilenceEnabled.asStateFlow()
 
-  private val _isSkipSilenceTrimSupported = MutableStateFlow(true)
-  val isSkipSilenceTrimSupported: StateFlow<Boolean> = _isSkipSilenceTrimSupported.asStateFlow()
-
   @Volatile
   private var currentSkipSilenceUri: Uri? = null
 
   private val audioEnvelopeScanner: AudioEnvelopeScanner = AudioEnvelopeScanner(
+    scope = viewModelScope,
+    openContentFd = { uri ->
+      runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+    },
+  )
+
+  private val subtitleCueScanner: SubtitleCueScanner = SubtitleCueScanner(
     scope = viewModelScope,
     openContentFd = { uri ->
       runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
@@ -690,6 +697,9 @@ class PlayerViewModel(
     onPreScanRequested = { active ->
       handleSkipSilencePreScanRequest(active)
     },
+    onSubtitlePreScanRequested = { active ->
+      handleSkipSilenceSubtitlePreScanRequest(active)
+    },
     onTrimSeekConfirmed = { skippedMediaMs ->
       skipSilenceTimeTracker.onTrimSeek(
         skippedMediaMs = skippedMediaMs,
@@ -704,7 +714,9 @@ class PlayerViewModel(
     },
   )
 
+  val isSkipSilenceTrimSupported: StateFlow<Boolean> = skipSilenceManager.isTrimAvailable
   val subtitleGapTrackStatus: StateFlow<SubtitleTrackStatus> = skipSilenceManager.subtitleTrackStatus
+  val skipSilenceFallbackReason: StateFlow<SkipSilenceFallbackReason> = skipSilenceManager.subtitleFallbackReason
 
   // Web stream video qualities
   val availableVideoQualities = MutableStateFlow<List<VideoQuality>>(emptyList())
@@ -995,18 +1007,25 @@ class PlayerViewModel(
           minDurationMs = minDurationMs,
         )
       }
-      val subtitleConfigFlow = combine(
+      val sharedConfigFlow = combine(
         audioPreferences.skipSilenceSource.changes(),
-        audioPreferences.skipSilenceSubGapDelayMs.changes(),
+        audioPreferences.skipSilenceTrimMinMs.changes(),
+        audioPreferences.skipSilenceEdgeBufferMs.changes(),
         audioPreferences.skipSilenceIgnoreSdh.changes(),
-      ) { source, subGapDelayMs, ignoreSdh ->
-        Triple(source, subGapDelayMs, ignoreSdh)
-      }
-      combine(audioConfigFlow, subtitleConfigFlow) { base, (source, subGapDelayMs, ignoreSdh) ->
-        base.copy(
+      ) { source, trimMinMs, edgeBufferMs, ignoreSdh ->
+        SkipSilenceConfig(
           source = source,
-          subGapDelayMs = subGapDelayMs,
+          trimMinMs = trimMinMs,
+          edgeBufferMs = edgeBufferMs,
           ignoreSdh = ignoreSdh,
+        )
+      }
+      combine(audioConfigFlow, sharedConfigFlow) { base, extras ->
+        base.copy(
+          source = extras.source,
+          trimMinMs = extras.trimMinMs,
+          edgeBufferMs = extras.edgeBufferMs,
+          ignoreSdh = extras.ignoreSdh,
         )
       }.collect { config ->
         skipSilenceManager.updateConfig(config)
@@ -1147,6 +1166,18 @@ class PlayerViewModel(
     if (initialAudioDelay != null) {
       skipSilenceManager.onAudioDelayChanged(initialAudioDelay)
     }
+    val initialSubDelay = runCatching { MPVLib.getPropertyDouble("sub-delay") }.getOrNull()
+    if (initialSubDelay != null) {
+      skipSilenceManager.onSubtitleDelayChanged(initialSubDelay)
+    }
+    val initialSubSpeed = runCatching { MPVLib.getPropertyDouble("sub-speed") }.getOrNull()
+    if (initialSubSpeed != null) {
+      skipSilenceManager.onSubtitleSpeedChanged(initialSubSpeed)
+    }
+    val initialDuration = runCatching { MPVLib.getPropertyInt("duration") }.getOrNull()
+    if (initialDuration != null && initialDuration > 0) {
+      skipSilenceManager.onDurationChanged(initialDuration.toDouble())
+    }
     refreshSubtitleSkipSilenceContext()
   }
 
@@ -1166,7 +1197,8 @@ class PlayerViewModel(
         boostSpeed = audioPreferences.skipSilenceSpeed.get(),
         thresholdDb = audioPreferences.skipSilenceThresholdDb.get(),
         minDurationMs = audioPreferences.skipSilenceMinDurationMs.get(),
-        subGapDelayMs = audioPreferences.skipSilenceSubGapDelayMs.get(),
+        trimMinMs = audioPreferences.skipSilenceTrimMinMs.get(),
+        edgeBufferMs = audioPreferences.skipSilenceEdgeBufferMs.get(),
         ignoreSdh = audioPreferences.skipSilenceIgnoreSdh.get(),
       ),
     )
@@ -1179,6 +1211,7 @@ class PlayerViewModel(
   fun onSkipSilenceStartFile() {
     currentSkipSilenceUri = null
     audioEnvelopeScanner.stop()
+    subtitleCueScanner.stop()
     skipSilenceManager.onStartFile()
     skipSilenceTimeTracker.flush(force = true)
   }
@@ -1190,7 +1223,18 @@ class PlayerViewModel(
   ) {
     currentSkipSilenceUri = uri
     val effectivelyNetwork = isNetwork || !isLocallyScannableUri(uri)
-    _isSkipSilenceTrimSupported.value = !effectivelyNetwork
+    val initialDuration = runCatching { MPVLib.getPropertyInt("duration") }.getOrNull()
+    if (initialDuration != null && initialDuration > 0) {
+      skipSilenceManager.onDurationChanged(initialDuration.toDouble())
+    }
+    val initialSubDelay = runCatching { MPVLib.getPropertyDouble("sub-delay") }.getOrNull()
+    if (initialSubDelay != null) {
+      skipSilenceManager.onSubtitleDelayChanged(initialSubDelay)
+    }
+    val initialSubSpeed = runCatching { MPVLib.getPropertyDouble("sub-speed") }.getOrNull()
+    if (initialSubSpeed != null) {
+      skipSilenceManager.onSubtitleSpeedChanged(initialSubSpeed)
+    }
     skipSilenceManager.onMediaContextChanged(
       isNetwork = effectivelyNetwork,
       hasVideoTrack = hasVideoTrack,
@@ -1200,10 +1244,6 @@ class PlayerViewModel(
   fun onSkipSilenceTimePosChanged(timePosSec: Double) {
     skipSilenceManager.onTimePosChanged(timePosSec)
     audioEnvelopeScanner.updatePlayhead(timePosSec)
-  }
-
-  fun onSkipSilenceSubtitleTextChanged(text: String) {
-    skipSilenceManager.onSubtitleTextChanged(text)
   }
 
   fun refreshSubtitleSkipSilenceContext(
@@ -1229,13 +1269,16 @@ class PlayerViewModel(
         visible = visible,
       )
     }
-    skipSilenceManager.onSubtitleTrackStatusChanged(status)
+    skipSilenceManager.onSubtitleTrackStatusChanged(status, sid = sid)
   }
 
   private data class SubtitleTrackMetadata(
     val codec: String? = null,
     val forced: Boolean = false,
     val title: String? = null,
+    val ffIndex: Int = -1,
+    val isExternal: Boolean = false,
+    val externalFilename: String? = null,
   )
 
   private fun resolveSubtitleTrackMetadata(sidInt: Int?): SubtitleTrackMetadata {
@@ -1247,19 +1290,24 @@ class PlayerViewModel(
         if (type != "sub") continue
         val id = MPVLib.getPropertyInt("track-list/$i/id")
         val selected = MPVLib.getPropertyBoolean("track-list/$i/selected") ?: false
+        val isExternal = MPVLib.getPropertyBoolean("track-list/$i/external") ?: false
+        val meta = SubtitleTrackMetadata(
+          codec = MPVLib.getPropertyString("track-list/$i/codec"),
+          forced = MPVLib.getPropertyBoolean("track-list/$i/forced") ?: false,
+          title = MPVLib.getPropertyString("track-list/$i/title"),
+          ffIndex = MPVLib.getPropertyInt("track-list/$i/ff-index") ?: -1,
+          isExternal = isExternal,
+          externalFilename = if (isExternal) {
+            MPVLib.getPropertyString("track-list/$i/external-filename")
+          } else {
+            null
+          },
+        )
         if (sidInt != null && id == sidInt) {
-          return@runCatching SubtitleTrackMetadata(
-            codec = MPVLib.getPropertyString("track-list/$i/codec"),
-            forced = MPVLib.getPropertyBoolean("track-list/$i/forced") ?: false,
-            title = MPVLib.getPropertyString("track-list/$i/title"),
-          )
+          return@runCatching meta
         }
         if (selected && selectedFallback == null) {
-          selectedFallback = SubtitleTrackMetadata(
-            codec = MPVLib.getPropertyString("track-list/$i/codec"),
-            forced = MPVLib.getPropertyBoolean("track-list/$i/forced") ?: false,
-            title = MPVLib.getPropertyString("track-list/$i/title"),
-          )
+          selectedFallback = meta
         }
       }
       if (selectedFallback != null) return@runCatching selectedFallback
@@ -1267,10 +1315,18 @@ class PlayerViewModel(
       val currentCodec = MPVLib.getPropertyString("current-tracks/sub/codec")
       val currentId = MPVLib.getPropertyInt("current-tracks/sub/id")
       if (currentCodec != null && (sidInt == null || currentId == sidInt)) {
+        val isExternal = MPVLib.getPropertyBoolean("current-tracks/sub/external") ?: false
         SubtitleTrackMetadata(
           codec = currentCodec,
           forced = MPVLib.getPropertyBoolean("current-tracks/sub/forced") ?: false,
           title = MPVLib.getPropertyString("current-tracks/sub/title"),
+          ffIndex = MPVLib.getPropertyInt("current-tracks/sub/ff-index") ?: -1,
+          isExternal = isExternal,
+          externalFilename = if (isExternal) {
+            MPVLib.getPropertyString("current-tracks/sub/external-filename")
+          } else {
+            null
+          },
         )
       } else {
         SubtitleTrackMetadata()
@@ -1358,6 +1414,54 @@ class PlayerViewModel(
     )
   }
 
+  private fun handleSkipSilenceSubtitlePreScanRequest(active: Boolean) {
+    if (!active) {
+      subtitleCueScanner.stop()
+      return
+    }
+
+    val sidInt = runCatching { MPVLib.getPropertyString("sid")?.trim()?.toIntOrNull() }.getOrNull()
+    val trackMeta = resolveSubtitleTrackMetadata(sidInt)
+    val scanTarget: SubtitleScanTarget? = if (trackMeta.isExternal) {
+      val extName = trackMeta.externalFilename?.takeIf { it.isNotBlank() }
+      val extUri = extName?.let {
+        if (it.contains("://") || it.startsWith("content:")) {
+          Uri.parse(it)
+        } else {
+          Uri.fromFile(java.io.File(it))
+        }
+      }
+      if (extUri != null && isLocallyScannableUri(extUri)) {
+        SubtitleScanTarget(uri = extUri, subtitleStreamIndex = -1)
+      } else {
+        null
+      }
+    } else {
+      val mediaUri = currentSkipSilenceUri ?: currentPlaybackUri()
+      if (mediaUri != null && isLocallyScannableUri(mediaUri)) {
+        SubtitleScanTarget(uri = mediaUri, subtitleStreamIndex = trackMeta.ffIndex)
+      } else {
+        null
+      }
+    }
+
+    if (scanTarget == null) {
+      skipSilenceManager.onSubtitlePreScanFailed()
+      return
+    }
+
+    subtitleCueScanner.start(
+      target = scanTarget,
+      onCueDataReady = { data ->
+        skipSilenceManager.onSubtitleCueDataReady(data)
+      },
+      onScanFailed = { reason ->
+        Log.w(TAG, "SkipSilence subtitle pre-scan failed ($reason); falling back to audio detection")
+        skipSilenceManager.onSubtitlePreScanFailed()
+      },
+    )
+  }
+
   fun setAudioChannels(channels: AudioChannels) {
     audioFilterManager.setAudioChannels(channels)
   }
@@ -1365,6 +1469,7 @@ class PlayerViewModel(
   fun teardownSkipSilenceAndSpeed() {
     _isSkipSilenceEnabled.value = audioPreferences.skipSilenceAlwaysOn.get()
     audioEnvelopeScanner.stop()
+    subtitleCueScanner.stop()
     skipSilenceManager.teardown()
     playbackSpeedController.restoreBaseSpeedForExit()
     skipSilenceTimeTracker.flush(force = true)
@@ -2985,6 +3090,7 @@ class PlayerViewModel(
   override fun onCleared() {
     super.onCleared()
     audioEnvelopeScanner.stop()
+    subtitleCueScanner.stop()
     skipSilenceManager.teardown()
     skipSilenceTimeTracker.flush(force = true)
     _playbackManager.cancelPendingJobs()
