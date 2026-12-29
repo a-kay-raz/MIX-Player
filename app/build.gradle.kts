@@ -14,7 +14,7 @@ android {
   compileSdk = 36
 
   defaultConfig {
-    applicationId = "xyz.mpv.rex.tg"
+    applicationId = "xyz.mpv.rex.tg.test"
     minSdk = 26
     targetSdk = 36
     versionCode = 220
