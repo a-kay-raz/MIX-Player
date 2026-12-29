@@ -10,6 +10,7 @@ import xyz.mpv.rex.database.repository.HybridMediaIndexRepository
 import xyz.mpv.rex.utils.storage.FileFilterUtils
 import xyz.mpv.rex.utils.storage.isPathExcluded
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
@@ -71,6 +72,8 @@ object MediaMetadataOps {
                         )
                     }
                     .distinctBy { it.bucketId }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error mapping media folders", e)
                 emptyList()
