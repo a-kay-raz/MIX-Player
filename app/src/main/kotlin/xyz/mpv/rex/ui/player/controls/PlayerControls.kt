@@ -1303,15 +1303,16 @@ fun PlayerControls(
             isPortrait = isPortrait,
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
+             compactDarkGroups = !run,
             isButtonVisible = regionContext.rememberButtonVisibility(isPortrait),
             renderButton = { button, inDock, _ ->
               val inGroup = xyz.mpv.rex.ui.player.controls.components.LocalControlsButtonShape.current != null
               val size =
                 when {
                   inGroup && run -> ControlStyle.CAPSULE_HEIGHT
-                  inGroup -> 44.dp
-                  button == PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 60.dp
-                  else -> if (run) 38.dp else 44.dp
+                  inGroup -> 40.dp
+                  button == PlayerButton.MEDIA_PLAY_PAUSE -> if (run) 46.dp else 48.dp
+                  else -> if (run) 38.dp else 40.dp
                 }
               regionContext.Render(
                 button = button,

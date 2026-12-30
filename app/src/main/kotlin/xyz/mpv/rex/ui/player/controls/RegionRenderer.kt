@@ -36,6 +36,7 @@ fun RegionRenderer(
   modifier: Modifier = Modifier,
   buttonSpacing: Dp = MaterialTheme.spacing.small,
   horizontalAlignment: Alignment.Horizontal = Alignment.Start,
+  compactDarkGroups: Boolean = false,
   // Portrait top row: the title capsule takes the row's spare width (rotation moved to the
   // bottom pill, so a wrap-content title pill left the top row looking empty). Other nodes
   // keep wrap width, so custom top buttons sit beside the expanded title as saved.
@@ -76,6 +77,7 @@ fun RegionRenderer(
           val expands = expandTitle && PlayerButton.VIDEO_TITLE in node.buttons
           ControlsGroup(
             modifier = if (expands) Modifier.weight(1f) else Modifier,
+            compactDark = compactDarkGroups,
           ) {
             node.buttons.forEach { button ->
               renderButton(
