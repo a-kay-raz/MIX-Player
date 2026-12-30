@@ -250,9 +250,6 @@ fun ControlsButton(
 fun ControlsGroup(
   modifier: Modifier = Modifier,
   shape: RoundedCornerShape = LocalControlStyle.current.shape,
-  // Centre transport pill: compact height only. Surface/glass colours are the same resolved
-  // treatment as every other pill (top/bottom) so all buttons share one glass look.
-  compactDark: Boolean = false,
   content: @Composable RowScope.() -> Unit,
 ) {
   val appearancePreferences = koinInject<AppearancePreferences>()
@@ -305,7 +302,7 @@ fun ControlsGroup(
     } else {
       Surface(
         modifier = modifier
-          .height(if (compactDark) 52.dp else ControlStyle.CAPSULE_HEIGHT)
+          .height(ControlStyle.CAPSULE_HEIGHT)
           .then(glassSurfaceModifier),
         shape = shape,
         color = surfaceColor,
