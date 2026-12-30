@@ -5,21 +5,37 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,7 +51,6 @@ import xyz.mpv.rex.ui.utils.LocalBackStack
 import xyz.mpv.rex.ui.utils.navigateBack
 import xyz.mpv.rex.ui.preferences.VulkanUtils
 import kotlinx.serialization.Serializable
-import me.zhanghai.compose.preference.ListPreference
 import me.zhanghai.compose.preference.ProvidePreferenceLocals
 import xyz.mpv.rex.ui.preferences.components.SwitchPreference
 import org.koin.compose.koinInject
@@ -84,10 +99,8 @@ object DecoderPreferencesScreen : Screen {
                 position = GroupPosition.FIRST,
                 highlightKey = listOf(R.string.pref_decoder, R.string.pref_decoder_profile_title),
               ) {
-                ListPreference(
-                  value = currentProfile,
-                  onValueChange = { preferences.profile.set(it.value) },
-                  values = MPVProfile.entries,
+                var showProfileDialog by remember { mutableStateOf(false) }
+                me.zhanghai.compose.preference.Preference(
                   title = { Text(stringResource(R.string.pref_decoder_profile_title)) },
                   summary = {
                     Text(
@@ -95,7 +108,58 @@ object DecoderPreferencesScreen : Screen {
                       color = MaterialTheme.colorScheme.outline,
                     )
                   },
+                  onClick = { showProfileDialog = true },
                 )
+                if (showProfileDialog) {
+                  AlertDialog(
+                    onDismissRequest = { showProfileDialog = false },
+                    title = { Text(stringResource(R.string.pref_decoder_profile_title)) },
+                    text = {
+                      Column(modifier = Modifier.selectableGroup()) {
+                        MPVProfile.entries.forEach { profileOption ->
+                          val isSelected = profileOption == currentProfile
+                          Row(
+                            modifier = Modifier
+                              .fillMaxWidth()
+                              .clip(RoundedCornerShape(12.dp))
+                              .selectable(
+                                selected = isSelected,
+                                onClick = {
+                                  preferences.profile.set(profileOption.value)
+                                  showProfileDialog = false
+                                },
+                                role = Role.RadioButton,
+                              )
+                              .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                          ) {
+                            RadioButton(selected = isSelected, onClick = null)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                              Text(
+                                text = profileOption.displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                              )
+                              Text(
+                                text = profileOption.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              )
+                            }
+                          }
+                        }
+                      }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                      TextButton(onClick = { showProfileDialog = false }) {
+                        Text(stringResource(R.string.generic_cancel))
+                      }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                  )
+                }
               }
 
               GroupedPreferenceCard(

@@ -126,13 +126,14 @@ enum class Debanding(
 enum class MPVProfile(
   val displayName: String,
   val value: String,
+  val description: String,
 ) {
-  Fast("Fast", "fast"),
-  Default("Default", "default"),
-  HighQuality("High Quality", "high-quality"),
-  GpuHQ("GPU HQ", "gpu-hq"),
-  LowLatency("Low Latency", "low-latency"),
-  SwFast("SW Fast", "sw-fast"),
+  Fast("Fast", "fast", "Lightest scaling, saves battery"),
+  Default("Default", "default", "Balanced quality and speed"),
+  HighQuality("High Quality", "high-quality", "Sharpest scaling, more GPU use"),
+  GpuHQ("GPU HQ", "gpu-hq", "Same as High Quality"),
+  LowLatency("Low Latency", "low-latency", "Lowest delay, may stutter"),
+  SwFast("SW Fast", "sw-fast", "Fast software scaling"),
   ;
 
   override fun toString(): String = displayName
