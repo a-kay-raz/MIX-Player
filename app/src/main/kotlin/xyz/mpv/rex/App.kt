@@ -106,6 +106,29 @@ class App : Application() {
         metadataCache.performMaintenance()
       }
     }
+    applicationScope.launch(Dispatchers.IO) {
+      runCatching { clearUnusedCacheFiles() }
+    }
+  }
+
+  // Temp/share copies in cacheDir are never cleaned up by their creators
+  // (share receivers may still read them), so stale ones are removed here.
+  // Bounded caches (thumbnails, CloudStream HTTP, Telegram) are untouched.
+  private fun clearUnusedCacheFiles() {
+    val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+    cacheDir.listFiles()?.forEach { file ->
+      val staleTemp = file.isFile && file.lastModified() < cutoff && (
+        file.name.startsWith("mediainfo_") ||
+          file.name.startsWith("temp_avatar_") ||
+          file.name.startsWith("mpv_snapshot_") ||
+          file.name == "mpvex_logs.txt" ||
+          file.name.endsWith(".lua")
+        )
+      if (staleTemp) file.delete()
+    }
+    java.io.File(cacheDir, "converted_subtitles").listFiles()?.forEach { file ->
+      if (file.isFile && file.lastModified() < cutoff) file.delete()
+    }
   }
 
   private fun registerHybridIndexObservers() {
