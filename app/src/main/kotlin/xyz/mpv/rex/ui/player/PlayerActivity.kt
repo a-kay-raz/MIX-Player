@@ -446,6 +446,10 @@ class PlayerActivity :
           }
         }
         notifySkipSilenceMediaReady()
+        // Re-sync audio filters after every load: if anything (user
+        // mpv.conf af=, per-file options) wiped the labeled chain, this
+        // rebuilds it; when it already matches, sync is a no-op.
+        lifecycleScope.launch { applyAudioPreferences() }
 
         val subs = pendingWebSubtitles
         pendingWebSubtitles = null

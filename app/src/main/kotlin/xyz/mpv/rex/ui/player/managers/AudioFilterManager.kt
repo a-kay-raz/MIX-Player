@@ -1,5 +1,6 @@
 package xyz.mpv.rex.ui.player.managers
 
+import android.util.Log
 import `is`.xyz.mpv.MPVLib
 import xyz.mpv.rex.preferences.AudioChannels
 import xyz.mpv.rex.preferences.EqPreset
@@ -36,37 +37,37 @@ object AudioFilterLabels {
   const val DYNAUDNORM_FILTER_SPEC = "$DYNAUDNORM:dynaudnorm"
   const val REVERSE_STEREO_FILTER_SPEC = "$REVERSE_STEREO:pan=[stereo|c0=c1|c1=c0]"
 
-  // Night mode compressor: threshold 0.089 = -21 dB, 6:1, makeup 1.8
-  // (+5 dB) so dialogue below the threshold gets louder while loud
-  // peaks are tamed (0 dBFS in lands near -12 dB out, no clipping).
+  // Night mode compressor: threshold 0.071 = -23 dB, 8:1, makeup 2.4
+  // (+7.6 dB) so dialogue below the threshold gets clearly louder
+  // while loud peaks are tamed (no clipping).
   // Sits before dynaudnorm so tamed peaks are not boosted back up.
   const val NIGHT_MODE_FILTER_SPEC =
-    "$NIGHT_MODE:acompressor=threshold=0.089:ratio=6:attack=10:release=300:makeup=1.8:knee=2"
+    "$NIGHT_MODE:acompressor=threshold=0.071:ratio=8:attack=10:release=300:makeup=2.4:knee=2"
 
   // Dialogue boost: voice band (1.2/3 kHz) up, low rumble down.
   // Peaking EQ keeps every channel layout (mono/stereo/5.1) intact,
   // unlike dialoguenhance which rewrites the layout.
   val DIALOGUE_BOOST_FILTER_SPEC =
-    "$DIALOGUE_BOOST:lavfi=[equalizer=f=250:width_type=o:width=1:g=-3," +
-      "equalizer=f=1200:width_type=o:width=1.2:g=5," +
-      "equalizer=f=3000:width_type=o:width=1:g=4]"
+    "$DIALOGUE_BOOST:lavfi=[equalizer=f=250:width_type=o:width=1:g=-4," +
+      "equalizer=f=1200:width_type=o:width=1.2:g=7," +
+      "equalizer=f=3000:width_type=o:width=1:g=5.5]"
 
   // Limiter last in the chain: catches peaks from boost/EQ/night/
   // normalization so high volume does not clip. level=false keeps it
   // a pure limiter (no auto-level pumping).
   const val LIMITER_FILTER_SPEC =
-    "$LIMITER:alimiter=limit=0.95:attack=5:release=50:level=false"
+    "$LIMITER:alimiter=limit=0.95:attack=2:release=50:level=false"
 
   fun eqPresetFilterSpec(preset: EqPreset): String? = when (preset) {
     EqPreset.None -> null
     EqPreset.Bass ->
-      "$EQ_PRESET:lavfi=[bass=g=7:f=110,equalizer=f=60:width_type=o:width=1:g=3]"
+      "$EQ_PRESET:lavfi=[bass=g=9:f=110,equalizer=f=60:width_type=o:width=1:g=4]"
     EqPreset.Dialogue ->
-      "$EQ_PRESET:lavfi=[equalizer=f=200:width_type=o:width=1:g=-3," +
-        "equalizer=f=1000:width_type=o:width=1.2:g=3.5," +
-        "equalizer=f=2800:width_type=o:width=1:g=3]"
+      "$EQ_PRESET:lavfi=[equalizer=f=200:width_type=o:width=1:g=-4," +
+        "equalizer=f=1000:width_type=o:width=1.2:g=5," +
+        "equalizer=f=2800:width_type=o:width=1:g=4.5]"
     EqPreset.Treble ->
-      "$EQ_PRESET:lavfi=[treble=g=6:f=8000,equalizer=f=5000:width_type=o:width=1:g=3]"
+      "$EQ_PRESET:lavfi=[treble=g=8:f=8000,equalizer=f=5000:width_type=o:width=1:g=4]"
   }
 }
 
@@ -265,6 +266,20 @@ class AudioFilterManager(
         desired.forEach { (_, spec) ->
           executeCommand(arrayOf("af", "add", spec))
         }
+      }
+      // Verify the chain actually landed: a user mpv.conf `af=` line
+      // replaces the init appends, and a failed `af add` is otherwise
+      // silent. Retry anything missing via the af-append property and
+      // log the live chain so Dump logs prove what is running.
+      val liveAf = getPropertyString("af").orEmpty()
+      val missing = desired.filter { (label, _) -> !liveAf.contains(label) }
+      missing.forEach { (_, spec) -> setPropertyString("af-append", spec) }
+      if (desired.isNotEmpty() || missing.isNotEmpty()) {
+        Log.i(
+          "AudioFilterManager",
+          "af chain desired=${desired.map { it.first }} missing=${missing.map { it.first }} " +
+            "live=${getPropertyString("af").orEmpty().take(300)}",
+        )
       }
       appliedEqPreset = eqPreset
       // Channel layout property (reverse-stereo pan itself is in the
