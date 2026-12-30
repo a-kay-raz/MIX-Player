@@ -207,6 +207,7 @@ fun Cs3TabContent() {
   var providerEntries by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
   var selectedProvider by remember { mutableStateOf<String?>(null) }
   var query by remember { mutableStateOf("") }
+  var searchedQuery by remember { mutableStateOf<String?>(null) }
   var sections by remember { mutableStateOf<List<Pair<String, List<Cs3Item>>>>(emptyList()) }
   var results by remember { mutableStateOf<List<Cs3Item>>(emptyList()) }
   var linksResult by remember { mutableStateOf(Cs3LinksResult(emptyList(), emptyList())) }
@@ -397,6 +398,7 @@ fun Cs3TabContent() {
                     if (selectedProvider != providerClass) {
                       selectedProvider = providerClass
                       results = emptyList()
+                      searchedQuery = null
                       run("Loading $name") {
                         sections = Cs3Runtime.mainPage(providerClass)
                       }
@@ -460,6 +462,8 @@ fun Cs3TabContent() {
                 if (query.isNotBlank() && providers.isNotEmpty()) {
                   val searched = query
                   query = ""
+                  searchedQuery = searched
+                  results = emptyList()
                   run("Searching") { results = Cs3Runtime.search(searched, selectedProvider) }
                 }
               },
@@ -471,6 +475,8 @@ fun Cs3TabContent() {
             onClick = {
               val searched = query
               query = ""
+              searchedQuery = searched
+              results = emptyList()
               run("Searching") { results = Cs3Runtime.search(searched, selectedProvider) }
             },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(52.dp),
@@ -481,6 +487,16 @@ fun Cs3TabContent() {
               "No provider loaded yet. Open CloudStream Settings to add a repository and install a provider.",
               style = MaterialTheme.typography.bodyMedium,
               modifier = Modifier.padding(horizontal = 8.dp),
+            )
+          }
+        }
+        if (busy == null && results.isEmpty() && searchedQuery != null) {
+          item {
+            Text(
+              "No results for \"${searchedQuery}\"",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.outline,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
             )
           }
         }

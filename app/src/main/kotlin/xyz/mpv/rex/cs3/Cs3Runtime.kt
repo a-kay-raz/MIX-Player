@@ -532,6 +532,7 @@ object Cs3Runtime {
           runCatching {
             withTimeout(30_000) { api.search(query, 1)?.items.orEmpty() }
           }.onSuccess { items ->
+            Log.i(TAG, "search ${api.name}: ${items.size} result(s)")
             results += items.map { it.toItem(api) }
           }.onFailure { Log.w(TAG, "search ${api.name} failed: ${it.message}") }
         }
@@ -665,8 +666,17 @@ object Cs3Runtime {
       runTime = runCatching { runTime }.getOrNull(),
     )
 
+  // MainAPI has overloads (search(query) and search(query, page);
+  // getMainPage property getter and getMainPage(page, request)) and
+  // plugins usually override only one of them. Checking just the
+  // first reflected method picked the base overload and skipped
+  // search entirely, so skip only when EVERY overload is still the
+  // base implementation. The base paged search delegates to
+  // search(query), so calling it is safe either way.
   private fun MainAPI.implementsBaseOnly(methodName: String): Boolean = runCatching {
-    javaClass.methods.firstOrNull { it.name == methodName }?.declaringClass == MainAPI::class.java
+    val overloads = javaClass.methods.filter { it.name == methodName }
+    overloads.isNotEmpty() &&
+      overloads.all { it.declaringClass == MainAPI::class.java }
   }.getOrDefault(false)
 
   /** Stable playback identity so history/resume works like StreaM. */
