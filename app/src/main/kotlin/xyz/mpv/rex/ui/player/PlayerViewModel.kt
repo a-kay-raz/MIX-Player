@@ -61,7 +61,20 @@ import xyz.mpv.rex.preferences.AdvancedPreferences
 import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager
 import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
-import xyz.mpv.rex.ui.player.managers.AudioEnvelopeScanner
+import `is`.xyz.mpv.skipsilence.AudioEnvelopeScanner
+import `is`.xyz.mpv.skipsilence.NativeSkipSilenceBridge
+import `is`.xyz.mpv.skipsilence.ScanTarget
+import `is`.xyz.mpv.skipsilence.SkipSilenceConfig
+import `is`.xyz.mpv.skipsilence.SkipSilenceController
+import `is`.xyz.mpv.skipsilence.SkipSilenceFallbackReason
+import `is`.xyz.mpv.skipsilence.SkipSilenceMode
+import `is`.xyz.mpv.skipsilence.SkipSilenceSource
+import `is`.xyz.mpv.skipsilence.SkipSilenceTimeTracker
+import `is`.xyz.mpv.skipsilence.SubtitleCueScanner
+import `is`.xyz.mpv.skipsilence.SubtitleGapFilter
+import `is`.xyz.mpv.skipsilence.SubtitleScanTarget
+import `is`.xyz.mpv.skipsilence.SubtitleTrackStatus
+import `is`.xyz.mpv.skipsilence.isLocallyScannableUri
 import xyz.mpv.rex.ui.player.managers.AudioFilterManager
 import xyz.mpv.rex.ui.player.managers.CustomButtonManager
 import xyz.mpv.rex.ui.player.managers.FinishedPlayback
@@ -71,17 +84,7 @@ import xyz.mpv.rex.ui.player.managers.PlaybackSpeedController
 import xyz.mpv.rex.ui.player.managers.PlayerGestureManager
 import xyz.mpv.rex.ui.player.managers.PlayerSnapshotManager
 import xyz.mpv.rex.ui.player.managers.PlaylistManager
-import xyz.mpv.rex.ui.player.managers.ScanTarget
-import xyz.mpv.rex.ui.player.managers.SkipSilenceConfig
-import xyz.mpv.rex.ui.player.managers.SkipSilenceFallbackReason
-import xyz.mpv.rex.ui.player.managers.SkipSilenceManager
 import xyz.mpv.rex.database.repository.UserStatisticsRepository
-import xyz.mpv.rex.ui.player.managers.SkipSilenceTimeTracker
-import xyz.mpv.rex.ui.player.managers.SubtitleCueScanner
-import xyz.mpv.rex.ui.player.managers.SubtitleGapFilter
-import xyz.mpv.rex.ui.player.managers.SubtitleScanTarget
-import xyz.mpv.rex.ui.player.managers.SubtitleTrackStatus
-import xyz.mpv.rex.ui.player.managers.isLocallyScannableUri
 import xyz.mpv.rex.ui.player.managers.SubtitleManager
 import xyz.mpv.rex.ui.player.managers.TrackManager
 import xyz.mpv.rex.ui.player.managers.VideoFlipFilterManager
@@ -647,13 +650,21 @@ class PlayerViewModel(
 
   private val playbackSpeedController = PlaybackSpeedController(
     initialBaseSpeed = playerPreferences.defaultSpeed.get(),
+    writeSilenceBoostToMpv = false,
+    onGestureOverrideChanged = { active ->
+      skipSilenceManager.setGestureOverrideActive(active)
+    },
     onSpeedStateChanged = { isSkippingSilence, baseSpeed, effectiveSpeed, isGestureOverridden ->
-      skipSilenceTimeTracker.onPlaybackSpeedStateChanged(
-        isSkippingSilence = isSkippingSilence,
-        baseSpeed = baseSpeed,
-        effectiveSpeed = effectiveSpeed,
-        isGestureOverridden = isGestureOverridden,
-      )
+      // Audio FF savings are tracked natively via `skip-silence-saved-ms`;
+      // subtitle FF savings continue to be accrued via PlaybackSpeedController state.
+      if (skipSilenceManager.activeEngine.value == `is`.xyz.mpv.skipsilence.SkipSilenceEngine.SUBTITLE_PRESCAN) {
+        skipSilenceTimeTracker.onPlaybackSpeedStateChanged(
+          isSkippingSilence = isSkippingSilence,
+          baseSpeed = baseSpeed,
+          effectiveSpeed = effectiveSpeed,
+          isGestureOverridden = isGestureOverridden,
+        )
+      }
     },
   )
 
@@ -683,9 +694,11 @@ class PlayerViewModel(
     },
   )
 
-  val skipSilenceManager: SkipSilenceManager = SkipSilenceManager(
+  val skipSilenceManager: SkipSilenceController = SkipSilenceController(
     scope = viewModelScope,
-    audioFilterManager = audioFilterManager,
+    onLiveFilterChanged = { enabled ->
+      audioFilterManager.setSkipSilence(enabled)
+    },
     onSilenceBoostChanged = { boostSpeed ->
       playbackSpeedController.setSilenceBoostSpeed(boostSpeed)
     },
@@ -707,6 +720,12 @@ class PlayerViewModel(
     onFlushStats = {
       skipSilenceTimeTracker.flush(force = true)
     },
+    useNativeMpvAudioFf = true,
+    nativeBridge = NativeSkipSilenceBridge.mpvDefault(
+      canAccessMpv = {
+        MPVLifecycleLock.isNativeInitialized && !MPVLifecycleLock.isTearingDown.value
+      },
+    ),
   )
 
   val isSkipSilenceTrimSupported: StateFlow<Boolean> = skipSilenceManager.isTrimAvailable
@@ -1244,6 +1263,15 @@ class PlayerViewModel(
     audioEnvelopeScanner.updatePlayhead(timePosSec)
   }
 
+  fun onNativeSkipSilenceActiveChanged(active: Boolean) {
+    skipSilenceManager.onNativeSkipSilenceActiveChanged(active)
+    skipSilenceTimeTracker.onNativeAudioActiveChanged(active)
+  }
+
+  fun onNativeSkipSilenceSavedMsChanged(savedMs: Long) {
+    skipSilenceTimeTracker.onNativeAudioSavedMsChanged(savedMs)
+  }
+
   fun refreshSubtitleSkipSilenceContext(
     sidOverride: String? = null,
     visibleOverride: Boolean? = null,
@@ -1464,13 +1492,16 @@ class PlayerViewModel(
     audioFilterManager.setAudioChannels(channels)
   }
 
-  fun teardownSkipSilenceAndSpeed() {
+  fun teardownSkipSilenceAndSpeed(preserveNativeAudioFf: Boolean = false) {
     _isSkipSilenceEnabled.value = audioPreferences.skipSilenceAlwaysOn.get()
     audioEnvelopeScanner.stop()
     subtitleCueScanner.stop()
-    skipSilenceManager.teardown()
+    skipSilenceManager.teardown(preserveNativeAudioFf = preserveNativeAudioFf)
     playbackSpeedController.restoreBaseSpeedForExit()
     skipSilenceTimeTracker.flush(force = true)
+    if (!preserveNativeAudioFf) {
+      skipSilenceTimeTracker.resetNativeCounter()
+    }
   }
 
   // ==================== Custom Buttons ====================
