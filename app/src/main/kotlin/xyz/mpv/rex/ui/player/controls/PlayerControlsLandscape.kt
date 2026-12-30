@@ -3,7 +3,6 @@ package xyz.mpv.rex.ui.player.controls
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -40,7 +39,6 @@ import xyz.mpv.rex.ui.player.Sheets
 import xyz.mpv.rex.ui.player.PlayerViewModel
 import xyz.mpv.rex.ui.player.controls.components.ControlsButton
 import xyz.mpv.rex.ui.player.controls.components.ControlsGroup
-import xyz.mpv.rex.ui.theme.spacing
 
 @Composable
 fun TopLeftPlayerControlsLandscape(

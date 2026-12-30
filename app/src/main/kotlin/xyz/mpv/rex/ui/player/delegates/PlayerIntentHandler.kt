@@ -21,7 +21,6 @@ import xyz.mpv.rex.ui.player.MPVLifecycleLock
 import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.ui.player.PlayerActivity.Companion.TAG
 import xyz.mpv.rex.ui.player.PlayerOrientation
-import xyz.mpv.rex.ui.player.ResumePlaybackMode
 import xyz.mpv.rex.ui.player.openContentFd
 import xyz.mpv.rex.ui.player.resolveUri
 import xyz.mpv.rex.utils.media.FolderPlaylistOps

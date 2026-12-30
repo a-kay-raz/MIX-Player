@@ -3,7 +3,6 @@ package xyz.mpv.rex.ui.browser.recentlyplayed
 import android.app.Application
 import android.net.Uri
 import android.util.Log
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
@@ -11,7 +10,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import xyz.mpv.rex.database.MpvExDatabase
 import xyz.mpv.rex.database.entities.RecentlyPlayedEntity
 import xyz.mpv.rex.database.repository.PlaylistRepository
-import xyz.mpv.rex.database.repository.VideoMetadataCacheRepository
 import xyz.mpv.rex.domain.media.model.Video
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
 import xyz.mpv.rex.stream.StreamLibraryStore
@@ -19,7 +17,6 @@ import xyz.mpv.rex.telegram.TelegramPlayback
 import xyz.mpv.rex.ui.browser.base.BaseBrowserViewModel
 import xyz.mpv.rex.utils.media.MediaFormatter
 import xyz.mpv.rex.utils.media.PlaybackStateIndex
-import xyz.mpv.rex.utils.permission.PermissionUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

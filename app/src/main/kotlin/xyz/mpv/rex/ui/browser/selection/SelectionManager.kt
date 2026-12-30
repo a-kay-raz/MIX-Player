@@ -1,7 +1,6 @@
 package xyz.mpv.rex.ui.browser.selection
 
 import android.content.Context
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -13,7 +12,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import xyz.mpv.rex.domain.media.model.Video
-import xyz.mpv.rex.ui.player.PlayerActivity
 import xyz.mpv.rex.utils.media.MediaUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch

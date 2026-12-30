@@ -1,6 +1,5 @@
 package xyz.mpv.rex.di
 
-import xyz.mpv.rex.database.MpvExDatabase
 import xyz.mpv.rex.domain.pinned.PinnedItemRepository
 import xyz.mpv.rex.domain.pinned.PinnedItemRepositoryImpl
 import xyz.mpv.rex.preferences.AdvancedPreferences

@@ -1,7 +1,6 @@
 package xyz.mpv.rex.ui.browser.playlist
 
 import android.app.Application
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,19 +8,15 @@ import xyz.mpv.rex.R
 import xyz.mpv.rex.database.entities.PlaylistEntity
 import xyz.mpv.rex.database.repository.MediaPlayCountRepository
 import xyz.mpv.rex.database.repository.PlaylistRepository
-import xyz.mpv.rex.repository.MediaFileRepository
 import xyz.mpv.rex.ui.browser.base.BaseBrowserViewModel
 import xyz.mpv.rex.utils.storage.VideoScanUtils
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
-import java.io.File
 
 data class PlaylistWithCount(
   val playlist: PlaylistEntity,

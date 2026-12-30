@@ -45,7 +45,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.Serializable
 import xyz.mpv.rex.R
-import xyz.mpv.rex.database.repository.UserStatisticsRepository
 import xyz.mpv.rex.presentation.MotionStyle
 import xyz.mpv.rex.presentation.Screen
 import xyz.mpv.rex.presentation.components.CollapsibleHeaderScreen

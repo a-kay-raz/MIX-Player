@@ -1,9 +1,7 @@
 package xyz.mpv.rex.utils.storage
 
-import android.util.Log
 import xyz.mpv.rex.domain.media.model.MediaFolder
 import xyz.mpv.rex.database.entities.FolderAggregateEntity
-import java.io.File
 
 /**
  * Flattened, in-memory view of the persisted folder aggregates.

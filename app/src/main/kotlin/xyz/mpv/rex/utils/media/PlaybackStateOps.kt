@@ -4,7 +4,6 @@ import android.util.Log
 import xyz.mpv.rex.database.repository.MediaPlayCountRepository
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import org.koin.java.KoinJavaComponent.inject
-import java.io.File
 
 /**
  * Utility for managing playback state when files are renamed or deleted.

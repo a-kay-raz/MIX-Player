@@ -1,7 +1,6 @@
 package xyz.mpv.rex.ui.browser.you
 
 import android.app.Application
-import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -83,7 +82,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import xyz.mpv.rex.preferences.AppearancePreferences
 import xyz.mpv.rex.presentation.components.ConfirmDialog
 import xyz.mpv.rex.presentation.components.pullrefresh.PullRefreshBox
-import xyz.mpv.rex.utils.permission.PermissionUtils
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -104,7 +102,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import xyz.mpv.rex.ui.theme.pillShape
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.filled.MusicNote

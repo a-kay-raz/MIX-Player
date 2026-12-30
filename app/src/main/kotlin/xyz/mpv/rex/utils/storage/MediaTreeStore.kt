@@ -4,15 +4,9 @@ import android.content.Context
 import android.provider.MediaStore
 import android.util.Log
 import xyz.mpv.rex.database.entities.FolderAggregateEntity
-import xyz.mpv.rex.domain.media.model.MediaFolder
-import xyz.mpv.rex.preferences.BrowserPreferences
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.koin.core.context.GlobalContext
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /**

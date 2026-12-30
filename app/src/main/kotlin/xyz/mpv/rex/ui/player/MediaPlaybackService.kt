@@ -32,7 +32,6 @@ import `is`.xyz.mpv.MPVLib
 import `is`.xyz.mpv.MPVNode
 import xyz.mpv.rex.preferences.PlayerPreferences
 import xyz.mpv.rex.preferences.GesturePreferences
-import xyz.mpv.rex.ui.player.SingleActionGesture
 import xyz.mpv.rex.ui.player.managers.PlaybackManager
 import xyz.mpv.rex.ui.player.managers.FinishedPlayback
 import xyz.mpv.rex.ui.browser.miniplayer.MiniPlayerStateManager

@@ -13,7 +13,6 @@ import kotlinx.coroutines.withContext
 import xyz.mpv.rex.R
 import xyz.mpv.rex.database.entities.BookmarkEntity
 import xyz.mpv.rex.domain.bookmark.repository.BookmarkRepository
-import xyz.mpv.rex.ui.player.PlayerUpdates
 import `is`.xyz.mpv.MPVLib
 
 /**

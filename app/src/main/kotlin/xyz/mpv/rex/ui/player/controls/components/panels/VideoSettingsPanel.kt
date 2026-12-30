@@ -1,6 +1,5 @@
 package xyz.mpv.rex.ui.player.controls.components.panels
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi

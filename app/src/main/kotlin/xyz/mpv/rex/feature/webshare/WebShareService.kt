@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import xyz.mpv.rex.MainActivity
 import xyz.mpv.rex.R
 
 class WebShareService : Service() {

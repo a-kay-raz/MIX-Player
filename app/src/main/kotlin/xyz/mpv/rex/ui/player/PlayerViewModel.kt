@@ -29,7 +29,6 @@ import xyz.mpv.rex.utils.media.ChecksumUtils
 import xyz.mpv.rex.utils.media.MediaInfoParser
 import `is`.xyz.mpv.MPVLib
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,8 +50,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -79,8 +76,6 @@ import xyz.mpv.rex.ui.player.managers.SkipSilenceConfig
 import xyz.mpv.rex.ui.player.managers.SkipSilenceFallbackReason
 import xyz.mpv.rex.ui.player.managers.SkipSilenceManager
 import xyz.mpv.rex.database.repository.UserStatisticsRepository
-import xyz.mpv.rex.ui.player.managers.SkipSilenceMode
-import xyz.mpv.rex.ui.player.managers.SkipSilenceSource
 import xyz.mpv.rex.ui.player.managers.SkipSilenceTimeTracker
 import xyz.mpv.rex.ui.player.managers.SubtitleCueScanner
 import xyz.mpv.rex.ui.player.managers.SubtitleGapFilter

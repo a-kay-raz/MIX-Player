@@ -17,8 +17,6 @@ import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
 import java.io.File
 import java.util.Locale
-import kotlin.math.log10
-import kotlin.math.pow
 
 /**
  * Video Scanning Utilities

@@ -12,8 +12,6 @@ import xyz.mpv.rex.ui.player.Decoder
 import xyz.mpv.rex.ui.player.Panels
 import xyz.mpv.rex.ui.player.Sheets
 import xyz.mpv.rex.ui.player.TrackNode
-import androidx.navigation3.runtime.NavBackStack
-import xyz.mpv.rex.presentation.Screen
 import xyz.mpv.rex.ui.browser.sheets.PlayerMediaInfoSheet
 import xyz.mpv.rex.database.entities.BookmarkEntity
 import xyz.mpv.rex.ui.player.controls.components.sheets.AspectRatioSheet

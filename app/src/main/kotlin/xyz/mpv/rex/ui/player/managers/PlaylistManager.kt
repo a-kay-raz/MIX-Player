@@ -1,12 +1,10 @@
 package xyz.mpv.rex.ui.player.managers
 
 import android.net.Uri
-import android.util.Log
 import `is`.xyz.mpv.MPVLib
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import xyz.mpv.rex.ui.player.RepeatMode
 
 /**

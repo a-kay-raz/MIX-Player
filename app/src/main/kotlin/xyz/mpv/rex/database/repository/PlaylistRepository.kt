@@ -11,7 +11,6 @@ import xyz.mpv.rex.domain.ytdl.model.ResolvedPlaylist
 import xyz.mpv.rex.preferences.YtdlPreferences
 import xyz.mpv.rex.utils.media.M3UParser
 import xyz.mpv.rex.utils.media.M3UParseResult
-import xyz.mpv.rex.utils.media.M3UPlaylistItem
 import xyz.mpv.rex.utils.media.YouTubeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow

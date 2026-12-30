@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -38,7 +37,6 @@ import xyz.mpv.rex.preferences.LayoutRegion
 import xyz.mpv.rex.preferences.PlayerButton
 import xyz.mpv.rex.preferences.PlayerLayout
 import xyz.mpv.rex.preferences.PlayerLayoutOps
-import xyz.mpv.rex.preferences.getPlayerButtonLabel
 import xyz.mpv.rex.ui.preferences.components.PlayerButtonChip
 import xyz.mpv.rex.ui.player.PlayerViewModel.LayoutSelection
 import xyz.mpv.rex.ui.theme.spacing

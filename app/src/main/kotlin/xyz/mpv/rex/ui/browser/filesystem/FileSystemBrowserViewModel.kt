@@ -10,8 +10,6 @@ import xyz.mpv.rex.domain.browser.FileSystemItem
 import xyz.mpv.rex.domain.browser.PathComponent
 import xyz.mpv.rex.domain.media.model.Video
 import xyz.mpv.rex.domain.pinned.PinScope
-import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
-import xyz.mpv.rex.preferences.BrowserPreferences
 import xyz.mpv.rex.repository.MediaFileRepository
 import xyz.mpv.rex.ui.browser.base.BaseBrowserViewModel
 import xyz.mpv.rex.utils.media.MediaLibraryEvents
@@ -27,7 +25,6 @@ import xyz.mpv.rex.utils.storage.normalizedExcludedPaths
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
