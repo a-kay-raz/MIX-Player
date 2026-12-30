@@ -110,6 +110,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
+import xyz.mpv.rex.database.entities.PlaybackStateEntity
 import xyz.mpv.rex.domain.playbackstate.repository.PlaybackStateRepository
 import xyz.mpv.rex.domain.recentlyplayed.repository.RecentlyPlayedRepository
 import xyz.mpv.rex.presentation.components.amoledAwareCardBorder
@@ -304,12 +305,54 @@ private fun TitleLogo(
   }
 }
 
+/**
+ * Watching is not watched: a saved position with time still remaining
+ * is in progress and must never carry the watched tick, even when an
+ * older auto/manual mark is still stored for the title.
+ */
+private fun PlaybackStateEntity?.isWatchingInProgress(): Boolean =
+  this != null && lastPosition > 0 && timeRemaining > 0
+
+/** Truly finished playback: reached the end, nothing remaining. */
+private fun PlaybackStateEntity?.isFinishedPlayback(): Boolean =
+  this != null && hasBeenWatched && timeRemaining <= 0
+
+/** Watched keys (meta + video) whose playback is currently in progress. */
+private fun inProgressWatchedKeys(
+  items: List<ContinueWatchingItem>,
+  progressByIdentity: Map<String, PlaybackStateEntity>,
+): Set<String> = items
+  .filter { progressByIdentity[it.identity].isWatchingInProgress() }
+  .flatMap {
+    listOf(
+      StreamLibraryStore.watchedKey(it.type, it.metaId),
+      StreamLibraryStore.watchedKey(it.type, it.videoId),
+    )
+  }
+  .toSet()
+
+/** In-progress watched keys for pages that do not already load them. */
+@Composable
+private fun rememberInProgressWatchedKeys(): Set<String> {
+  val continueItems by StreamLibraryStore.continueWatching.collectAsState()
+  val playbackRepository = koinInject<PlaybackStateRepository>()
+  val playbackStates by playbackRepository.observeAllPlaybackStates()
+    .collectAsState(initial = emptyList())
+  return remember(continueItems, playbackStates) {
+    inProgressWatchedKeys(
+      continueItems,
+      playbackStates.associateBy { it.mediaTitle },
+    )
+  }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MetaCard(
   preview: StremioMetaPreview,
   modifier: Modifier = Modifier,
   onLongClick: (() -> Unit)? = null,
+  inProgress: Boolean = false,
   onClick: () -> Unit,
 ) {
   val watched by StreamLibraryStore.watched.collectAsState()
@@ -372,7 +415,9 @@ internal fun MetaCard(
           }
         }
       }
-      if (StreamLibraryStore.watchedKey(preview.type, preview.id) in watched) {
+      if (!inProgress &&
+        StreamLibraryStore.watchedKey(preview.type, preview.id) in watched
+      ) {
         Box(
           modifier = Modifier
             .align(Alignment.TopEnd)
@@ -702,14 +747,28 @@ private fun StreamHome(
     }
   }
   // Finished titles stay in Continue Watching with a Watched mark;
-  // only the user's long-press Remove takes them out.
+  // only the user's long-press Remove takes them out. Watching (a
+  // saved position with time remaining) is not watched: no tick on
+  // the poster or the CW card, and any stale stored mark is cleared
+  // until playback truly finishes.
+  val inProgressKeys = remember(continueItems, progressByIdentity) {
+    inProgressWatchedKeys(continueItems, progressByIdentity)
+  }
   LaunchedEffect(continueItems, progressByIdentity) {
     continueItems.forEach { item ->
       val state = progressByIdentity[item.identity] ?: return@forEach
-      val total = state.lastPosition + state.timeRemaining
-      val finished = state.hasBeenWatched && state.timeRemaining <= 0 ||
-        (total > 0 && state.lastPosition.toFloat() / total >= 0.9f && state.timeRemaining <= 60)
-      if (finished && !StreamLibraryStore.isWatched(item.type, item.videoId)) {
+      if (state.isWatchingInProgress()) {
+        if (StreamLibraryStore.isWatched(item.type, item.videoId)) {
+          StreamLibraryStore.setWatched(context, item.type, item.videoId, false, manual = false)
+        }
+        if (item.metaId != item.videoId &&
+          StreamLibraryStore.isWatched(item.type, item.metaId)
+        ) {
+          StreamLibraryStore.setWatched(context, item.type, item.metaId, false, manual = false)
+        }
+      } else if (state.isFinishedPlayback() &&
+        !StreamLibraryStore.isWatched(item.type, item.videoId)
+      ) {
         // Auto mark: a manual unwatch by the user blocks this.
         StreamLibraryStore.setWatched(context, item.type, item.videoId, true, manual = false)
         if (item.type != "series") {
@@ -864,10 +923,9 @@ private fun StreamHome(
               } else {
                 0f
               }
-              val finished = (state != null && state.hasBeenWatched &&
-                state.timeRemaining <= 0) ||
-                (total > 0 && progress >= 0.9f && (state?.timeRemaining ?: 0) <= 60) ||
-                StreamLibraryStore.watchedKey(item.type, item.videoId) in watchedKeys
+              val finished = !state.isWatchingInProgress() &&
+                (state.isFinishedPlayback() ||
+                  StreamLibraryStore.watchedKey(item.type, item.videoId) in watchedKeys)
               ContinueCard(
                 item = item,
                 progress = if (finished) 1f else progress,
@@ -933,6 +991,8 @@ private fun StreamHome(
                 preview = preview,
                 modifier = Modifier.width(110.dp),
                 onLongClick = { StreamLibraryStore.removeFromLibrary(context, preview) },
+                inProgress = StreamLibraryStore.watchedKey(preview.type, preview.id) in
+                  inProgressKeys,
                 onClick = { onOpenDetails(preview) },
               )
             }
@@ -971,6 +1031,8 @@ private fun StreamHome(
             MetaCard(
               preview = preview,
               modifier = Modifier.width(110.dp),
+              inProgress = StreamLibraryStore.watchedKey(preview.type, preview.id) in
+                inProgressKeys,
               onClick = { onOpenDetails(preview) },
             )
           }
@@ -1123,6 +1185,7 @@ private fun StreamCatalogAll(
   catalog: StremioCatalogDef,
   onOpenDetails: (StremioMetaPreview) -> Unit,
 ) {
+  val inProgressKeys = rememberInProgressWatchedKeys()
   var items by remember(addon.baseUrl, catalog.type, catalog.id) {
     mutableStateOf<List<StremioMetaPreview>?>(null)
   }
@@ -1230,7 +1293,12 @@ private fun StreamCatalogAll(
           verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
           gridItems(current, key = { "${it.type}-${it.id}" }) { preview ->
-            MetaCard(preview = preview, onClick = { onOpenDetails(preview) })
+            MetaCard(
+              preview = preview,
+              inProgress = StreamLibraryStore.watchedKey(preview.type, preview.id) in
+                inProgressKeys,
+              onClick = { onOpenDetails(preview) },
+            )
           }
         }
         if (canLoadMore) {
@@ -1302,6 +1370,7 @@ private fun StreamSearch(
   var submittedQuery by remember { mutableStateOf("") }
   var typeFilter by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
+  val inProgressKeys = rememberInProgressWatchedKeys()
   val recentSearches by StremioStore.recentSearches.collectAsState()
 
   val searchCatalogs = remember(addons) {
@@ -1613,7 +1682,12 @@ private fun StreamSearch(
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
             gridItems(filtered, key = { "${it.addonBaseUrl}-${it.type}-${it.id}" }) { preview ->
-              MetaCard(preview = preview, onClick = { onOpenDetails(preview) })
+              MetaCard(
+                preview = preview,
+                inProgress = StreamLibraryStore.watchedKey(preview.type, preview.id) in
+                  inProgressKeys,
+                onClick = { onOpenDetails(preview) },
+              )
             }
           }
         }
