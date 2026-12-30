@@ -306,7 +306,8 @@ dependencies {
 // ~0.45 MB packed, dynamic symbols untouched). The build does not
 // strip it as shipped, so strip the merged
 // native libs with the NDK's llvm-strip before packaging.
-val stripLibcppDebug by tasks.registering {
+val stripLibcppDebug = tasks.register("stripLibcppDebug") {
+  notCompatibleWithConfigurationCache("strips merged native libs in place")
   dependsOn("mergeReleaseNativeLibs")
   doLast {
     val sdkRoots = listOfNotNull(
