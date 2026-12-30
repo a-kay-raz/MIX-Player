@@ -19,6 +19,9 @@ class AudioPreferences(
   val automaticBackgroundPlayback = preferenceStore.getBoolean("automatic_background_playback", false)
   val volumeNormalization = preferenceStore.getBoolean("audio_volume_normalization", false)
   val nightMode = preferenceStore.getBoolean("audio_night_mode", false)
+  val dialogueBoost = preferenceStore.getBoolean("audio_dialogue_boost", false)
+  val limiter = preferenceStore.getBoolean("audio_limiter", false)
+  val eqPreset = preferenceStore.getEnum("audio_eq_preset", EqPreset.None)
   val skipSilenceMode = preferenceStore.getEnum("audio_skip_silence_mode", SkipSilenceMode.FAST_FORWARD)
   val skipSilenceSource = preferenceStore.getEnum("audio_skip_silence_source", SkipSilenceSource.AUDIO)
   val skipSilenceAlwaysOn = preferenceStore.getBoolean("audio_skip_silence_always_on", false)
@@ -51,4 +54,13 @@ enum class AudioChannels(
   // Layout forced to stereo; the L/R swap itself is a labeled pan filter
   // managed by AudioFilterManager, never a raw `af` write.
   ReverseStereo(R.string.pref_audio_channels_stereo_reversed, "audio-channels", "stereo"),
+}
+
+enum class EqPreset(
+  @StringRes val title: Int,
+) {
+  None(R.string.pref_audio_eq_preset_none),
+  Bass(R.string.pref_audio_eq_preset_bass),
+  Dialogue(R.string.pref_audio_eq_preset_dialogue),
+  Treble(R.string.pref_audio_eq_preset_treble),
 }

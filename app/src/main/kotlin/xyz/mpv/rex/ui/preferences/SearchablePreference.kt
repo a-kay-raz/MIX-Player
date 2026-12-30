@@ -1211,6 +1211,29 @@ object SearchablePreferences {
                 targetIndex = 1,
             ))
             add(SearchablePreference(
+                titleRes = R.string.pref_audio_dialogue_boost_title,
+                summaryRes = R.string.pref_audio_dialogue_boost_summary,
+                keywords = listOf("dialogue", "boost", "voice", "volume", "audio", "sound"),
+                category = "Audio",
+                screen = AudioPreferencesScreen,
+                targetIndex = 1,
+            ))
+            add(SearchablePreference(
+                titleRes = R.string.pref_audio_limiter_title,
+                summaryRes = R.string.pref_audio_limiter_summary,
+                keywords = listOf("limiter", "clipping", "peak", "volume", "audio", "sound"),
+                category = "Audio",
+                screen = AudioPreferencesScreen,
+                targetIndex = 1,
+            ))
+            add(SearchablePreference(
+                titleRes = R.string.pref_audio_eq_preset_title,
+                keywords = listOf("equalizer", "eq", "preset", "bass", "treble", "dialogue", "audio"),
+                category = "Audio",
+                screen = AudioPreferencesScreen,
+                targetIndex = 1,
+            ))
+            add(SearchablePreference(
                 titleRes = R.string.pref_audio_channels,
                 keywords = listOf("channels", "audio", "stereo", "surround", "output", "sound"),
                 category = "Audio",

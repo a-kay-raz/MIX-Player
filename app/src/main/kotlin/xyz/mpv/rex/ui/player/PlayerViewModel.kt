@@ -1183,6 +1183,9 @@ class PlayerViewModel(
       audioChannels = audioPreferences.audioChannels.get(),
       skipSilenceEnabled = skipSilenceManager.isLiveFilterNeeded(),
       nightMode = audioPreferences.nightMode.get(),
+      dialogueBoost = audioPreferences.dialogueBoost.get(),
+      limiter = audioPreferences.limiter.get(),
+      eqPreset = audioPreferences.eqPreset.get(),
     )
     skipSilenceManager.updateConfig(
       SkipSilenceConfig(

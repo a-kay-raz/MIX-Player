@@ -432,12 +432,22 @@ class MPVView(
     // night mode, normalization, reverse stereo and any user mpv.conf
     // filters coexist; AudioFilterManager owns them at runtime and its
     // has-filter guard keeps this init append from duplicating.
-    // Order: night compressor tames peaks before dynaudnorm evens loudness.
+    // Canonical order: dialogue/EQ shaping, night compressor,
+    // dynaudnorm, limiter last for peak safety.
+    if (audioPreferences.dialogueBoost.get()) {
+      MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.DIALOGUE_BOOST_FILTER_SPEC)
+    }
+    xyz.mpv.rex.ui.player.managers.AudioFilterLabels
+      .eqPresetFilterSpec(audioPreferences.eqPreset.get())
+      ?.let { MPVLib.setOptionString("af-append", it) }
     if (audioPreferences.nightMode.get()) {
       MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.NIGHT_MODE_FILTER_SPEC)
     }
     if (audioPreferences.volumeNormalization.get()) {
       MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.DYNAUDNORM_FILTER_SPEC)
+    }
+    if (audioPreferences.limiter.get()) {
+      MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.LIMITER_FILTER_SPEC)
     }
     if (audioPreferences.audioChannels.get() == xyz.mpv.rex.preferences.AudioChannels.ReverseStereo) {
       MPVLib.setOptionString("af-append", xyz.mpv.rex.ui.player.managers.AudioFilterLabels.REVERSE_STEREO_FILTER_SPEC)

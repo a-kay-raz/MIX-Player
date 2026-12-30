@@ -1749,6 +1749,9 @@ class PlayerActivity :
       audioPreferences.audioChannels.changes(),
       audioPreferences.volumeNormalization.changes(),
       audioPreferences.nightMode.changes(),
+      audioPreferences.dialogueBoost.changes(),
+      audioPreferences.limiter.changes(),
+      audioPreferences.eqPreset.changes(),
       audioPreferences.audioPitchCorrection.changes(),
     ).forEach { flow ->
       lifecycleScope.launch {

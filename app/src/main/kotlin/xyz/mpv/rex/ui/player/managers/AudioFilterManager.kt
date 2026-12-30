@@ -2,6 +2,7 @@ package xyz.mpv.rex.ui.player.managers
 
 import `is`.xyz.mpv.MPVLib
 import xyz.mpv.rex.preferences.AudioChannels
+import xyz.mpv.rex.preferences.EqPreset
 import xyz.mpv.rex.ui.player.MPVLifecycleLock
 
 /**
@@ -17,6 +18,9 @@ object AudioFilterLabels {
   const val DYNAUDNORM = "@mpvex_dynaudnorm"
   const val REVERSE_STEREO = "@mpvex_reverse_stereo"
   const val NIGHT_MODE = "@mpvex_night_mode"
+  const val DIALOGUE_BOOST = "@mpvex_dialogue_boost"
+  const val EQ_PRESET = "@mpvex_eq_preset"
+  const val LIMITER = "@mpvex_limiter"
 
   /**
    * FFmpeg `astats` configured for peak-level-only overall measurement (`update_minmax` fast path).
@@ -32,11 +36,38 @@ object AudioFilterLabels {
   const val DYNAUDNORM_FILTER_SPEC = "$DYNAUDNORM:dynaudnorm"
   const val REVERSE_STEREO_FILTER_SPEC = "$REVERSE_STEREO:pan=[stereo|c0=c1|c1=c0]"
 
-  // Night mode compressor: threshold 0.125 = -18 dB, gentle 4:1, slow
-  // release to avoid pumping. Sits before dynaudnorm so tamed peaks are
-  // not boosted back up.
+  // Night mode compressor: threshold 0.089 = -21 dB, 6:1, makeup 1.8
+  // (+5 dB) so dialogue below the threshold gets louder while loud
+  // peaks are tamed (0 dBFS in lands near -12 dB out, no clipping).
+  // Sits before dynaudnorm so tamed peaks are not boosted back up.
   const val NIGHT_MODE_FILTER_SPEC =
-    "$NIGHT_MODE:acompressor=threshold=0.125:ratio=4:attack=20:release=250"
+    "$NIGHT_MODE:acompressor=threshold=0.089:ratio=6:attack=10:release=300:makeup=1.8:knee=2"
+
+  // Dialogue boost: voice band (1.2/3 kHz) up, low rumble down.
+  // Peaking EQ keeps every channel layout (mono/stereo/5.1) intact,
+  // unlike dialoguenhance which rewrites the layout.
+  val DIALOGUE_BOOST_FILTER_SPEC =
+    "$DIALOGUE_BOOST:lavfi=[equalizer=f=250:width_type=o:width=1:g=-3," +
+      "equalizer=f=1200:width_type=o:width=1.2:g=5," +
+      "equalizer=f=3000:width_type=o:width=1:g=4]"
+
+  // Limiter last in the chain: catches peaks from boost/EQ/night/
+  // normalization so high volume does not clip. level=false keeps it
+  // a pure limiter (no auto-level pumping).
+  const val LIMITER_FILTER_SPEC =
+    "$LIMITER:alimiter=limit=0.95:attack=5:release=50:level=false"
+
+  fun eqPresetFilterSpec(preset: EqPreset): String? = when (preset) {
+    EqPreset.None -> null
+    EqPreset.Bass ->
+      "$EQ_PRESET:lavfi=[bass=g=7:f=110,equalizer=f=60:width_type=o:width=1:g=3]"
+    EqPreset.Dialogue ->
+      "$EQ_PRESET:lavfi=[equalizer=f=200:width_type=o:width=1:g=-3," +
+        "equalizer=f=1000:width_type=o:width=1.2:g=3.5," +
+        "equalizer=f=2800:width_type=o:width=1:g=3]"
+    EqPreset.Treble ->
+      "$EQ_PRESET:lavfi=[treble=g=6:f=8000,equalizer=f=5000:width_type=o:width=1:g=3]"
+  }
 }
 
 /**
@@ -44,9 +75,11 @@ object AudioFilterLabels {
  *
  * Canonical ordering:
  *   1. `@mpvex_skipsilence` (prepended via `af pre` so loudness is measured BEFORE normalization)
- *   2. `@mpvex_night_mode` (appended via `af add`, before dynaudnorm)
- *   3. `@mpvex_dynaudnorm` (appended via `af add`)
- *   4. `@mpvex_reverse_stereo` (appended via `af add`)
+ *   2. `@mpvex_dialogue_boost`, `@mpvex_eq_preset` (voice/EQ shaping first)
+ *   3. `@mpvex_night_mode` (compressor with makeup gain)
+ *   4. `@mpvex_dynaudnorm`
+ *   5. `@mpvex_limiter` (peak safety after every gain stage)
+ *   6. `@mpvex_reverse_stereo`
  */
 class AudioFilterManager(
   private val canAccessMpv: () -> Boolean = {
@@ -84,6 +117,31 @@ class AudioFilterManager(
 
   fun removeSkipSilence() {
     setSkipSilence(false)
+  }
+
+  private fun setLabeledFilter(label: String, spec: String, enabled: Boolean) {
+    if (!canAccessMpv()) return
+    runCatching {
+      if (enabled) {
+        if (!hasFilter(label)) {
+          executeCommand(arrayOf("af", "add", spec))
+        }
+      } else if (hasFilter(label)) {
+        executeCommand(arrayOf("af", "remove", label))
+      }
+    }
+  }
+
+  fun setDialogueBoost(enabled: Boolean) {
+    setLabeledFilter(
+      AudioFilterLabels.DIALOGUE_BOOST,
+      AudioFilterLabels.DIALOGUE_BOOST_FILTER_SPEC,
+      enabled,
+    )
+  }
+
+  fun setLimiter(enabled: Boolean) {
+    setLabeledFilter(AudioFilterLabels.LIMITER, AudioFilterLabels.LIMITER_FILTER_SPEC, enabled)
   }
 
   fun setNightMode(enabled: Boolean) {
@@ -141,30 +199,96 @@ class AudioFilterManager(
     }
   }
 
+  // Last EQ preset this manager applied; null means unknown (fresh
+  // manager, filter may have come from init append or a handoff), so
+  // the first sync re-applies it to guarantee the spec matches.
+  private var appliedEqPreset: EqPreset? = null
+
   /**
    * Synchronizes all managed audio filters from current preferences in canonical order.
    * Safe to call on both fresh MPV init and handoff from [xyz.mpv.rex.ui.player.HeadlessPlaybackController].
+   *
+   * `af add` only appends, so a filter toggled on later would land
+   * after the limiter/night stages it must feed into. When the live
+   * chain order (or the EQ spec) does not match the desired one, the
+   * managed filters are removed and re-added in canonical order;
+   * when it already matches, sync is a no-op.
    */
   fun syncFromPreferences(
     volumeNormalization: Boolean,
     audioChannels: AudioChannels,
     skipSilenceEnabled: Boolean,
     nightMode: Boolean = false,
+    dialogueBoost: Boolean = false,
+    limiter: Boolean = false,
+    eqPreset: EqPreset = EqPreset.None,
   ) {
     if (!canAccessMpv()) return
-    // Night compressor first so it lands ahead of dynaudnorm in the chain.
-    setNightMode(nightMode)
-    setVolumeNormalization(volumeNormalization)
-    setAudioChannels(audioChannels)
-    // Prepend last (via `af pre`) so `@mpvex_skipsilence` is guaranteed to sit ahead of `dynaudnorm`.
+    val desired = buildList {
+      if (dialogueBoost) {
+        add(AudioFilterLabels.DIALOGUE_BOOST to AudioFilterLabels.DIALOGUE_BOOST_FILTER_SPEC)
+      }
+      AudioFilterLabels.eqPresetFilterSpec(eqPreset)?.let { spec ->
+        add(AudioFilterLabels.EQ_PRESET to spec)
+      }
+      if (nightMode) {
+        add(AudioFilterLabels.NIGHT_MODE to AudioFilterLabels.NIGHT_MODE_FILTER_SPEC)
+      }
+      if (volumeNormalization) {
+        add(AudioFilterLabels.DYNAUDNORM to AudioFilterLabels.DYNAUDNORM_FILTER_SPEC)
+      }
+      if (limiter) {
+        add(AudioFilterLabels.LIMITER to AudioFilterLabels.LIMITER_FILTER_SPEC)
+      }
+      if (audioChannels == AudioChannels.ReverseStereo) {
+        add(AudioFilterLabels.REVERSE_STEREO to AudioFilterLabels.REVERSE_STEREO_FILTER_SPEC)
+      }
+    }
+    runCatching {
+      val currentAf = getPropertyString("af").orEmpty()
+      val managedLabels = listOf(
+        AudioFilterLabels.DIALOGUE_BOOST,
+        AudioFilterLabels.EQ_PRESET,
+        AudioFilterLabels.NIGHT_MODE,
+        AudioFilterLabels.DYNAUDNORM,
+        AudioFilterLabels.LIMITER,
+        AudioFilterLabels.REVERSE_STEREO,
+      )
+      val presentInOrder = managedLabels
+        .filter { currentAf.contains(it) }
+        .sortedBy { currentAf.indexOf(it) }
+      val eqSpecStale = eqPreset != EqPreset.None && appliedEqPreset != eqPreset
+      if (presentInOrder != desired.map { it.first } || eqSpecStale) {
+        presentInOrder.forEach { label ->
+          executeCommand(arrayOf("af", "remove", label))
+        }
+        desired.forEach { (_, spec) ->
+          executeCommand(arrayOf("af", "add", spec))
+        }
+      }
+      appliedEqPreset = eqPreset
+      // Channel layout property (reverse-stereo pan itself is in the
+      // chain above; setAudioChannels would re-append it out of order).
+      if (audioChannels == AudioChannels.ReverseStereo) {
+        setPropertyString(AudioChannels.AutoSafe.property, AudioChannels.AutoSafe.value)
+      } else {
+        setPropertyString(audioChannels.property, audioChannels.value)
+      }
+    }
+    // Prepend last (via `af pre`) so `@mpvex_skipsilence` is guaranteed
+    // to measure loudness ahead of every gain stage.
     setSkipSilence(skipSilenceEnabled)
   }
 
   fun clearManagedFilters() {
     if (!canAccessMpv()) return
     removeSkipSilence()
+    setDialogueBoost(false)
+    setLabeledFilter(AudioFilterLabels.EQ_PRESET, "", false)
+    appliedEqPreset = EqPreset.None
     setNightMode(false)
     setVolumeNormalization(false)
+    setLimiter(false)
     setReverseStereo(false)
   }
 }

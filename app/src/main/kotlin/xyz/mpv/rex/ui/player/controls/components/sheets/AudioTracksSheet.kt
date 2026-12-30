@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import xyz.mpv.rex.R
 import xyz.mpv.rex.preferences.AudioChannels
+import xyz.mpv.rex.preferences.EqPreset
 import xyz.mpv.rex.preferences.AudioPreferences
 import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.ui.player.TrackNode
@@ -174,6 +175,42 @@ fun AudioTracksSheet(
               onCheckedChange = { audioPreferences.nightMode.set(it) },
             )
           }
+          val dialogueBoost by audioPreferences.dialogueBoost.collectAsState()
+          AudioEnhanceSwitchRow(
+            titleRes = R.string.pref_audio_dialogue_boost_title,
+            summaryRes = R.string.pref_audio_dialogue_boost_summary,
+            checked = dialogueBoost,
+            onCheckedChange = { audioPreferences.dialogueBoost.set(it) },
+          )
+          val limiter by audioPreferences.limiter.collectAsState()
+          AudioEnhanceSwitchRow(
+            titleRes = R.string.pref_audio_limiter_title,
+            summaryRes = R.string.pref_audio_limiter_summary,
+            checked = limiter,
+            onCheckedChange = { audioPreferences.limiter.set(it) },
+          )
+          val eqPreset by audioPreferences.eqPreset.collectAsState()
+          Text(
+            text = stringResource(id = R.string.pref_audio_eq_preset_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+          )
+          Spacer(modifier = Modifier.height(8.dp))
+          androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            EqPreset.entries.forEach {
+              FilterChip(
+                selected = eqPreset == it,
+                onClick = { audioPreferences.eqPreset.set(it) },
+                label = { Text(text = stringResource(id = it.title)) },
+                leadingIcon = null,
+              )
+            }
+          }
         }
       }
 
@@ -203,6 +240,37 @@ fun AudioTracksSheet(
     },
     modifier = modifier,
   )
+}
+
+@Composable
+private fun AudioEnhanceSwitchRow(
+  titleRes: Int,
+  summaryRes: Int,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = stringResource(id = titleRes),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      Text(
+        text = stringResource(id = summaryRes),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    Switch(
+      checked = checked,
+      onCheckedChange = onCheckedChange,
+    )
+  }
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

@@ -16,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import xyz.mpv.rex.R
 import xyz.mpv.rex.preferences.AudioChannels
+import xyz.mpv.rex.preferences.EqPreset
 import xyz.mpv.rex.preferences.AudioPreferences
 import xyz.mpv.rex.preferences.preference.collectAsState
 import xyz.mpv.rex.presentation.Screen
@@ -73,6 +74,9 @@ object AudioPreferencesScreen : Screen {
             val skipSilenceAlwaysOn by preferences.skipSilenceAlwaysOn.collectAsState()
             val volumeNormalization by preferences.volumeNormalization.collectAsState()
             val nightMode by preferences.nightMode.collectAsState()
+            val dialogueBoost by preferences.dialogueBoost.collectAsState()
+            val limiter by preferences.limiter.collectAsState()
+            val eqPreset by preferences.eqPreset.collectAsState()
             val audioChannel by preferences.audioChannels.collectAsState()
             val volumeBoostCap by preferences.volumeBoostCap.collectAsState()
 
@@ -179,6 +183,62 @@ object AudioPreferencesScreen : Screen {
                   summary = {
                     Text(
                       stringResource(R.string.pref_audio_night_mode_summary),
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                )
+              }
+
+              GroupedPreferenceCard(
+                color = cardColor, tonalElevation = 0.dp,
+                position = GroupPosition.MIDDLE,
+                highlightKey = R.string.pref_audio_dialogue_boost_title,
+              ) {
+                SwitchPreference(
+                  value = dialogueBoost,
+                  onValueChange = { preferences.dialogueBoost.set(it) },
+                  title = { Text(stringResource(R.string.pref_audio_dialogue_boost_title)) },
+                  summary = {
+                    Text(
+                      stringResource(R.string.pref_audio_dialogue_boost_summary),
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                )
+              }
+
+              GroupedPreferenceCard(
+                color = cardColor, tonalElevation = 0.dp,
+                position = GroupPosition.MIDDLE,
+                highlightKey = R.string.pref_audio_limiter_title,
+              ) {
+                SwitchPreference(
+                  value = limiter,
+                  onValueChange = { preferences.limiter.set(it) },
+                  title = { Text(stringResource(R.string.pref_audio_limiter_title)) },
+                  summary = {
+                    Text(
+                      stringResource(R.string.pref_audio_limiter_summary),
+                      color = MaterialTheme.colorScheme.outline,
+                    )
+                  },
+                )
+              }
+
+              GroupedPreferenceCard(
+                color = cardColor, tonalElevation = 0.dp,
+                position = GroupPosition.MIDDLE,
+                highlightKey = R.string.pref_audio_eq_preset_title,
+              ) {
+                ListPreference(
+                  value = eqPreset,
+                  onValueChange = { preferences.eqPreset.set(it) },
+                  values = EqPreset.entries,
+                  valueToText = { AnnotatedString(context.getString(it.title)) },
+                  title = { Text(text = stringResource(id = R.string.pref_audio_eq_preset_title)) },
+                  summary = {
+                    Text(
+                      text = context.getString(eqPreset.title),
                       color = MaterialTheme.colorScheme.outline,
                     )
                   },

@@ -775,7 +775,16 @@
     <!-- Explanation for the switch describing automatic volume adjustment for consistent loudness. -->
     <string name="pref_audio_volume_normalization_summary">Automatically adjust audio volume to maintain consistent loudness levels</string>
     <string name="pref_audio_night_mode_title">Night mode</string>
-    <string name="pref_audio_night_mode_summary">Dialogue stays clear, loud scenes stay soft</string>
+    <string name="pref_audio_night_mode_summary">Dialogue louder, loud scenes stay soft</string>
+    <string name="pref_audio_dialogue_boost_title">Dialogue boost</string>
+    <string name="pref_audio_dialogue_boost_summary">Voices clearer and louder, background softer</string>
+    <string name="pref_audio_limiter_title">Limiter</string>
+    <string name="pref_audio_limiter_summary">Stops loud peaks from clipping at high volume</string>
+    <string name="pref_audio_eq_preset_title">Equalizer preset</string>
+    <string name="pref_audio_eq_preset_none">None</string>
+    <string name="pref_audio_eq_preset_bass">Bass</string>
+    <string name="pref_audio_eq_preset_dialogue">Dialogue</string>
+    <string name="pref_audio_eq_preset_treble">Treble</string>
     <!-- Label for choosing the output speaker channel layout; also a heading for the same channel options in the player audio sheet. -->
     <string name="pref_audio_channels">Audio channels</string>
     <!-- Channel layout option for automatic speaker layout selection based on the output device. -->
