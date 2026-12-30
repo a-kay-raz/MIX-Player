@@ -80,6 +80,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -94,6 +95,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -276,13 +278,13 @@ private fun TitleLogo(
     }
   }
   val (logoLoaded, logoBitmap) = logoState
-  Box(modifier = modifier, contentAlignment = Alignment.CenterStart) {
+  Box(modifier = modifier, contentAlignment = Alignment.Center) {
     if (logoBitmap != null) {
       Image(
         bitmap = logoBitmap.asImageBitmap(),
         contentDescription = title,
         contentScale = ContentScale.Fit,
-        alignment = Alignment.CenterStart,
+        alignment = Alignment.Center,
         modifier = Modifier
           .fillMaxWidth()
           .height(64.dp),
@@ -293,8 +295,10 @@ private fun TitleLogo(
         style = MaterialTheme.typography.headlineMedium,
         fontWeight = FontWeight.Bold,
         color = Color.White,
+        textAlign = TextAlign.Center,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth(),
       )
     }
   }
@@ -1866,8 +1870,34 @@ private fun StreamDetails(
             .height(110.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF141414)),
-          contentAlignment = Alignment.CenterStart,
+          contentAlignment = Alignment.Center,
         ) {
+          // Backdrop blurred behind the centred title logo; no backdrop
+          // (or a failed load) keeps the plain header above.
+          val backdrop by produceState<android.graphics.Bitmap?>(null, shown.background) {
+            value = shown.background?.takeIf { it.isNotBlank() }
+              ?.let { StremioClient.loadPoster(it) }
+          }
+          backdrop?.let { bitmap ->
+            Image(
+              bitmap = bitmap.asImageBitmap(),
+              contentDescription = null,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize().blur(18.dp),
+            )
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .background(
+                  Brush.verticalGradient(
+                    listOf(
+                      Color.Black.copy(alpha = 0.35f),
+                      Color.Black.copy(alpha = 0.65f),
+                    ),
+                  ),
+                ),
+            )
+          }
           TitleLogo(
             logoUrl = shown.logo,
             title = shown.name,
