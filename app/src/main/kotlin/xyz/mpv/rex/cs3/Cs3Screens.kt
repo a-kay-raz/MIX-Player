@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +71,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -95,7 +104,7 @@ import xyz.mpv.rex.ui.player.PlayerActivity
  * CS3 tab: home/search with real posters,
  * details/episodes, links with quality/language + subtitles -> MIX player.
  * Repository/plugin management lives in its own CS3 Settings section
- * (gear icon), grouped like StreaM Settings.
+ * (cloud icon button), grouped like StreaM Settings.
  */
 private sealed interface Cs3Page {
   data object Home : Cs3Page
@@ -108,6 +117,67 @@ private sealed interface Cs3Page {
     val data: String,
     val posterUrl: String?,
   ) : Cs3Page
+}
+
+/**
+ * CloudStream icon: a cloud with a play triangle, drawn instead of using
+ * the icon font (whose subset has no cloud glyph) so it reads differently
+ * from StreaM's play_circle at a glance. Used by the CS3 nav tab (filled
+ * when selected, outlined when not) and by the CS3 settings button in
+ * the header (filled), same 24.dp slot as every other header/nav icon.
+ */
+@Composable
+internal fun Cs3CloudIcon(
+  contentDescription: String,
+  filled: Boolean,
+  tint: Color,
+  modifier: Modifier = Modifier.size(24.dp),
+) {
+  Canvas(
+    modifier = modifier.then(
+      Modifier.semantics { this.contentDescription = contentDescription }
+    )
+  ) {
+    val s = size.minDimension / 24f
+    val cloud = Path().apply {
+      moveTo(6.8f * s, 18.4f * s)
+      lineTo(17.0f * s, 18.4f * s)
+      cubicTo(19.3f * s, 18.4f * s, 20.9f * s, 16.8f * s, 20.9f * s, 14.9f * s)
+      cubicTo(20.9f * s, 13.1f * s, 19.6f * s, 11.8f * s, 18.0f * s, 11.5f * s)
+      cubicTo(17.6f * s, 9.1f * s, 15.6f * s, 7.4f * s, 13.2f * s, 7.4f * s)
+      cubicTo(11.2f * s, 7.4f * s, 9.5f * s, 8.6f * s, 8.6f * s, 10.3f * s)
+      cubicTo(6.6f * s, 10.6f * s, 5.1f * s, 12.1f * s, 5.1f * s, 14.1f * s)
+      cubicTo(5.1f * s, 16.4f * s, 5.9f * s, 18.4f * s, 6.8f * s, 18.4f * s)
+      close()
+    }
+    val play = Path().apply {
+      moveTo(10.7f * s, 11.3f * s)
+      lineTo(10.7f * s, 15.7f * s)
+      lineTo(14.5f * s, 13.5f * s)
+      close()
+    }
+    // The cloud's ink is narrower than the other glyphs' 20-unit span, so
+    // scale it up around its centre to sit at the same visual weight.
+    withTransform({ scale(1.18f, 1.18f, pivot = center) }) {
+      if (filled) {
+        // Even-odd fill knocks the triangle out of the filled cloud, so
+        // the background shows through it on every surface.
+        val filledPath = Path().apply {
+          fillType = PathFillType.EvenOdd
+          addPath(cloud)
+          addPath(play)
+        }
+        drawPath(filledPath, color = tint)
+      } else {
+        drawPath(
+          cloud,
+          color = tint,
+          style = Stroke(width = 1.8f * s, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawPath(play, color = tint)
+      }
+    }
+  }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -234,7 +304,7 @@ fun Cs3TabContent() {
         onCancelSelection = { },
         onSortClick = null,
         // Search sits in the CloudStream header row, right before the
-        // settings gear, so both move up/down together as the header
+        // settings button, so both move up/down together as the header
         // collapses/expands on scroll.
         onSearchClick = if (page is Cs3Page.Home) {
           { push(Cs3Page.Search) }
@@ -253,7 +323,14 @@ fun Cs3TabContent() {
         additionalActions = {
           if (page !is Cs3Page.Settings) {
             IconButton(onClick = { push(Cs3Page.Settings) }) {
-              Icon(Icons.Filled.Settings, contentDescription = "CloudStream Settings")
+              Cs3CloudIcon(
+                contentDescription = "CloudStream Settings",
+                filled = true,
+                tint = MaterialTheme.colorScheme.secondary,
+                // 32.dp like the StreaM logo button: the cloud ink is
+                // shorter than a gear glyph in the same slot.
+                modifier = Modifier.size(32.dp),
+              )
             }
           }
         },
