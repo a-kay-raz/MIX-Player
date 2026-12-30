@@ -139,6 +139,10 @@ android {
       excludes += "META-INF/NOTICE*"
       excludes += "META-INF/*.kotlin_module"
       excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+      // BouncyCastle picnic (post-quantum) parameter files arrive with
+      // smbj; nothing in the app or SMB uses the picnic algorithm, and
+      // the three lowmc properties cost ~1.2 MB in the APK.
+      excludes += "org/bouncycastle/pqc/crypto/picnic/*.bin.properties"
     }
     jniLibs {
       useLegacyPackaging = true
@@ -183,7 +187,9 @@ kotlin {
 }
 
 composeCompiler {
-  includeSourceInformation = true
+  // Source information only feeds layout-inspector tooling; dropping it
+  // keeps those strings out of the shipped dex.
+  includeSourceInformation = false
 }
 
 room {
@@ -291,6 +297,71 @@ dependencies {
   testImplementation(libs.turbine)
   // Real org.json implementation for JVM unit tests (the Android stub returns null).
   testImplementation(libs.org.json)
+}
+
+/* ---------------- libc++ debug strip ---------------- */
+
+// Every bundled .so ships stripped except libc++_shared.so, which
+// carries ~7.9 MB of .debug_* / .symtab data the phone never uses
+// (9.29 MB raw, ~2.35 MB in the APK; stripped it is 1.37 MB raw,
+// ~0.45 MB packed, dynamic symbols untouched). The build does not
+// strip it as shipped, so strip the merged
+// native libs with the NDK's llvm-strip before packaging.
+val stripLibcppDebug by tasks.registering {
+  dependsOn("mergeReleaseNativeLibs")
+  doLast {
+    val sdkRoots = listOfNotNull(
+      System.getenv("ANDROID_NDK_HOME"),
+      System.getenv("ANDROID_HOME"),
+      System.getenv("ANDROID_SDK_ROOT"),
+      "/usr/local/lib/android/sdk",
+      "${System.getProperty("user.home")}/Android/Sdk"
+    ).map { File(it) }.filter { it.isDirectory }
+    // NDK layout: <sdk>/ndk/<version>/toolchains/llvm/prebuilt/<host>/bin/llvm-strip
+    // (ANDROID_NDK_HOME points at the <version> dir itself).
+    val stripTool = sdkRoots.asSequence()
+      .flatMap { root ->
+        sequenceOf(root) +
+          (File(root, "ndk").listFiles()?.toList() ?: emptyList()).asSequence()
+      }
+      .filter { it.isDirectory }
+      .flatMap { ndkDir ->
+        val prebuilt = File(ndkDir, "toolchains/llvm/prebuilt")
+        (prebuilt.listFiles()?.toList() ?: emptyList()).asSequence()
+          .map { host -> File(host, "bin/llvm-strip") }
+      }
+      .firstOrNull { it.isFile && it.canExecute() }
+      ?: File("/usr/bin/llvm-strip").takeIf { it.canExecute() }
+      ?: throw GradleException("llvm-strip not found under Android SDK/NDK; cannot strip libc++_shared.so")
+
+    val intermediates = layout.buildDirectory.dir("intermediates").get().asFile
+    val targets = intermediates.walkTopDown()
+      .filter {
+        it.isFile && it.name == "libc++_shared.so" &&
+          (it.path.contains("merged_native_libs") || it.path.contains("stripped_native_libs"))
+      }
+      .toList()
+    if (targets.isEmpty()) {
+      throw GradleException("libc++_shared.so not found in merged native libs")
+    }
+    targets.forEach { so ->
+      val before = so.length()
+      val proc = ProcessBuilder(
+        stripTool.absolutePath, "--strip-debug", "--strip-unneeded", so.absolutePath
+      ).redirectErrorStream(true).start()
+      val output = proc.inputStream.readBytes().decodeToString()
+      if (proc.waitFor() != 0) {
+        throw GradleException("llvm-strip failed on $so: $output")
+      }
+      logger.lifecycle("Stripped ${so.path}: $before -> ${so.length()} bytes")
+    }
+  }
+}
+
+tasks.configureEach {
+  if (name == "stripReleaseDebugSymbols" || name == "packageRelease") {
+    dependsOn(stripLibcppDebug)
+  }
 }
 
 /* ---------------- Git helpers ---------------- */
